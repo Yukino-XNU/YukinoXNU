@@ -36,6 +36,7 @@ int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer 
     console->present = 0;
     console->present_context = 0;
     console->dirty = 0;
+    console->clear_from = 0;
     if (lk_simplefb_validate(fb) || !mapping || !scale || scale > 4 ||
         fb->width < LK_FONT_WIDTH * scale || fb->height < LK_FONT_HEIGHT * scale ||
         (lk_u64)fb->stride * fb->height > mapping_size ||
@@ -105,13 +106,28 @@ void lk_simplefb_flush(struct lk_fb_console *console)
     if (!console || !console->pixels || !console->dirty) return;
     console->dirty = 0;
     if (console->present) console->present(console->present_context);
+    if (console->clear_from) {
+        lk_u32 first = console->clear_from;
+        console->clear_from = 0;
+        clear_rows(console, first, console->framebuffer.height);
+    }
 }
 
 void lk_simplefb_clear(struct lk_fb_console *console)
 {
     if (!console || !console->pixels) return;
+    console->clear_from = 0;
     clear_rows(console, 0, console->framebuffer.height);
     console->column = console->row = 0;
+}
+
+void lk_simplefb_begin(struct lk_fb_console *console)
+{
+    if (!console || !console->pixels) return;
+    lk_u32 line = LK_FONT_HEIGHT * console->scale;
+    console->column = console->row = 0;
+    clear_rows(console, 0, line);
+    console->clear_from = line < console->framebuffer.height ? line : 0;
 }
 
 static void newline(struct lk_fb_console *console)
@@ -135,17 +151,15 @@ static void newline(struct lk_fb_console *console)
     lk_simplefb_flush(console);
 }
 
-void lk_simplefb_puts(const char *text, void *context)
+static void render_text(const char *text, struct lk_fb_console *console)
 {
-    struct lk_fb_console *console = context;
-    if (!text || !console || !console->pixels) return;
     while (*text) {
         unsigned char ch = *text++;
         if (ch == '\n') { newline(console); continue; }
         if (ch == '\r') { console->column = 0; continue; }
         if (ch == '\t') {
             lk_u32 spaces = 4 - console->column % 4;
-            while (spaces--) lk_simplefb_puts(" ", context);
+            while (spaces--) render_text(" ", console);
             continue;
         }
         if (ch < 32 || ch > 126) ch = '?';
@@ -161,4 +175,12 @@ void lk_simplefb_puts(const char *text, void *context)
         console->dirty = 1;
         ++console->column;
     }
+}
+
+void lk_simplefb_puts(const char *text, void *context)
+{
+    struct lk_fb_console *console = context;
+    if (!text || !console || !console->pixels) return;
+    render_text(text, console);
+    lk_simplefb_flush(console);
 }

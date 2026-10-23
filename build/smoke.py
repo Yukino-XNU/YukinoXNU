@@ -128,7 +128,10 @@ def main():
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
                                       if not line.startswith("YukinoXNU: debug "))
-                if args.framebuffer: expected += ("YukinoXNU: simplefb console attached",)
+                if args.framebuffer:
+                    expected += ("YukinoXNU: simplefb console attached",)
+                    if text.find("YukinoXNU: simplefb console attached") >= text.find("YukinoXNU: CPU MIDR="):
+                        raise ValueError("CPU reporting ran before the early console attached")
                 if args.reject_framebuffer:
                     expected += ("YukinoXNU: framebuffer description refused",)
                     if "YukinoXNU: simplefb console attached" in text:

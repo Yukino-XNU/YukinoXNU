@@ -21,6 +21,7 @@ struct lk_fb_console {
     void (*present)(void *context);
     void *present_context;
     int dirty;
+    lk_u32 clear_from;
 };
 
 /* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
@@ -43,9 +44,15 @@ int lk_simplefb_join_horizontal(const struct lk_framebuffer *left,
 int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer *framebuffer,
                      void *mapping, lk_u64 mapping_size, lk_u32 scale);
 void lk_simplefb_clear(struct lk_fb_console *console);
-/* Optional command-panel update. Called after complete lines or soft wraps;
- * ordinary continuously scanned simplefb needs no callback. Set after clear.
- * Callback must not call the console. Flush publishes a pending partial line.
+/* First-paint startup: clear the top text row, publish its first output, then
+ * clear the remaining background without erasing the visible banner. Normal
+ * puts/flush completes this one-time initialization; bind still writes nothing.
+ */
+void lk_simplefb_begin(struct lk_fb_console *console);
+/* Optional command-panel update. Called for each puts, line or soft wrap;
+ * ordinary continuously scanned simplefb needs no callback. Set before begin.
+ * Callback must not call the console. Each puts publishes its final fragment
+ * immediately, including text without a newline; flush also publishes clears.
  */
 void lk_simplefb_set_present(struct lk_fb_console *console,
                              void (*present)(void *), void *context);

@@ -20,8 +20,13 @@ static lk_u32 console_frames;
 static void present_console(void *context)
 {
     (void)context;
+    if (!console_frames) lk_debug_event("display.first_frame.begin", lk_boot_status.stage);
     int status = lk_device_framebuffer_present();
-    if (!status) { ++console_frames; return; }
+    if (!status) {
+        if (!console_frames) lk_debug_event("display.first_frame.done", lk_boot_status.stage);
+        ++console_frames;
+        return;
+    }
     /* No sink recursion or repeated long waits if the panel stops responding.
      * RAM/pstore logging continues without further command-panel submissions.
      */
@@ -136,16 +141,6 @@ static void inspect_fdt(lk_u64 address)
         }
     }
 #endif
-    lk_boot_status.ram_bytes = memory_map.total_ram;
-    lk_boot_status.usable_bytes = memory_map.total_usable;
-    lk_boot_status.reserved_ranges = memory_map.reserved_count;
-    lk_boot_status.dynamic_requests = memory_map.dynamic_count;
-    struct lk_memory_range candidate;
-    if (!lk_device_memory_candidate(&memory_map, &candidate)) {
-        lk_boot_status.candidate_base = candidate.base;
-        lk_boot_status.candidate_size = candidate.size;
-    }
-    lk_puts("YukinoXNU: memory map planned (no allocation)\n");
     if (!framebuffer_status) {
         int in_ram = 0;
         for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
@@ -158,15 +153,15 @@ static void inspect_fdt(lk_u64 address)
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
         } else {
-            lk_debug_event("framebuffer.clear.begin", framebuffer.base);
-            lk_simplefb_clear(&framebuffer_console);
-            lk_debug_event("framebuffer.clear.end", framebuffer.size);
 #ifdef LK_DIAGNOSTIC_DISPLAY
             if (native_present_needed)
                 lk_simplefb_set_present(&framebuffer_console, present_console, 0);
 #endif
+            lk_debug_event("framebuffer.first_row.begin", framebuffer.base);
+            lk_simplefb_begin(&framebuffer_console);
             framebuffer_status = lk_log_attach(lk_simplefb_puts, &framebuffer_console);
             lk_simplefb_flush(&framebuffer_console);
+            lk_debug_event("framebuffer.background.complete", !framebuffer_console.clear_from);
         }
     }
     if (lk_boot_status.framebuffer_status != 4)
@@ -177,6 +172,16 @@ static void inspect_fdt(lk_u64 address)
     }
     else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
     else lk_puts("YukinoXNU: framebuffer description refused\n");
+    lk_boot_status.ram_bytes = memory_map.total_ram;
+    lk_boot_status.usable_bytes = memory_map.total_usable;
+    lk_boot_status.reserved_ranges = memory_map.reserved_count;
+    lk_boot_status.dynamic_requests = memory_map.dynamic_count;
+    struct lk_memory_range candidate;
+    if (!lk_device_memory_candidate(&memory_map, &candidate)) {
+        lk_boot_status.candidate_base = candidate.base;
+        lk_boot_status.candidate_size = candidate.size;
+    }
+    lk_puts("YukinoXNU: memory map planned (no allocation)\n");
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -197,10 +202,6 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.sctlr = sctlr;
     lk_boot_status.image_base = (lk_uptr)__image_start;
     lk_boot_status.image_size = (lk_uptr)__image_end - (lk_uptr)__image_start;
-    lk_cpu_log_boot_info();
-
-    lk_puts("YukinoXNU: entered at ");
-    lk_puts(exception_level == 2 ? "EL2\n" : "EL1\n");
 #ifdef LK_DIAGNOSTIC_RAMOOPS
     lk_log_write("YukinoXNU: image="); lk_log_hex(lk_boot_status.image_base);
     lk_log_write(" size="); lk_log_hex(lk_boot_status.image_size);
@@ -213,6 +214,9 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 #endif
     /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
     inspect_fdt(x0);
+    /* Console ownership and first paint precede optional CPU reporting. */
+    lk_puts(exception_level == 2 ? "YukinoXNU: entered at EL2\n" : "YukinoXNU: entered at EL1\n");
+    lk_cpu_log_boot_info();
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY

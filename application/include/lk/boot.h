@@ -31,7 +31,7 @@ struct lk_boot_status {
     lk_u64 dynamic_requests;
     lk_u64 candidate_base;
     lk_u64 candidate_size;
-    /* 0: not attempted, 1: attached, 2: absent, 3: refused. */
+    /* 0: not attempted, 1: attached, 2: absent, 3: refused, 4: refresh failed. */
     lk_u64 framebuffer_status;
 };
 
