@@ -1,5 +1,6 @@
 #include <platform/display.h>
 #include <lk/memory.h>
+#include <lk/log.h>
 
 static int equal(const char *a, const char *b)
 {
@@ -100,11 +101,60 @@ static void barrier(void)
 #endif
 }
 
+static int refuse(struct mt6985_display_scanout *s, enum mt6985_display_refusal reason)
+{
+    s->refusal = reason;
+    return reason == MT6985_DISPLAY_BUSY ? -4 : -3;
+}
+
+const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason)
+{
+    static const char names[][64] = {
+        "accepted", "OVL disabled", "unsupported physical layer mask", "extended layers enabled",
+        "DSI disabled", "dual DSI or video mode", "unsupported linear layout or alpha",
+        "unsupported pixel format", "framebuffer outside reservation or invalid geometry",
+        "ambiguous or unsupported mutex", "scanout changed before submission", "DSI busy timeout",
+        "unsupported DSI start mode",
+    };
+    return (lk_u32)reason < sizeof(names) / sizeof(names[0]) ? names[reason] : "unknown";
+}
+
+#ifdef LK_DEBUG
+static void dump_bank(const char *name, volatile lk_u32 *base, const lk_u32 *offsets, lk_u32 count)
+{
+    lk_debug_event(name, (lk_uptr)base);
+    for (lk_u32 i = 0; i < count; ++i) {
+        /* The preceding address survives even if the following MMIO read faults. */
+        lk_debug_event("display.read", (lk_uptr)base + offsets[i]);
+        lk_debug_event("display.value", read_reg(base, offsets[i]));
+    }
+}
+
+void mt6985_display_debug_dump(const struct mt6985_display_view *v)
+{
+    if (!v || !v->ovl || !v->dsi || !v->mutex || !v->ovl_mutex) return;
+    static const lk_u32 ovl[] = {
+        0x0c,0x20,0x24,0x2c,0x2d0,0x324,
+        0x30,0x38,0x3c,0x40,0x44,0x4c,0xc0,0xf40,0xf4c,
+        0x50,0x58,0x5c,0x60,0x64,0x6c,0xe0,0xf60,0xf6c,
+    };
+    static const lk_u32 dsi[] = {0,0x0c,0x10,0x14,0x18,0x1c,0x38,0x60,0x6c,0x104,0xd00};
+    dump_bank("display.OVL0_2L",v->ovl,ovl,sizeof(ovl)/sizeof(ovl[0]));
+    dump_bank("display.DSI0",v->dsi,dsi,sizeof(dsi)/sizeof(dsi[0]));
+    for (lk_u32 id = 0; id < 10; ++id) {
+        lk_u32 offsets[] = {0x20+id*0x20,0x2c+id*0x20,0x30+id*0x20};
+        dump_bank("display.mutex",v->mutex,offsets,3);
+        dump_bank("display.OVL_mutex",v->ovl_mutex,offsets,3);
+    }
+}
+#endif
+
 int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *s)
 {
-    if (!view || !reserved || !s) return -1;
+    if (!s) return -1;
+    if (!view || !reserved) { s->valid = 0; return -1; }
     struct mt6985_display_view v = *view;
     memset(s, 0, sizeof(*s));
     if (!v.ovl || !v.dsi || !v.mutex || !v.ovl_mutex ||
@@ -119,8 +169,11 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     r[16] = read_reg(v.dsi, 0x0c); r[17] = read_reg(v.dsi, 0x60);
     r[20] = read_reg(v.mutex, 0x30); r[21] = read_reg(v.ovl_mutex, 0x30);
     r[22] = read_reg(v.mutex, 0x2c); r[23] = read_reg(v.ovl_mutex, 0x2c);
-    if (!(r[0] & 1) || ((r[1] & 0x1ff) != 1 && (r[1] & 0x1ff) != 2) ||
-        (r[4] & 7) || !(r[14] & 2) || (r[14] & 0x10) || (r[15] & 3)) return -3;
+    if (!(r[0] & 1)) return refuse(s, MT6985_DISPLAY_OVL_OFF);
+    if ((r[1] & 0x1ff) != 1 && (r[1] & 0x1ff) != 2) return refuse(s, MT6985_DISPLAY_LAYERS);
+    if (r[4] & 7) return refuse(s, MT6985_DISPLAY_EXT_LAYERS);
+    if (!(r[14] & 2)) return refuse(s, MT6985_DISPLAY_DSI_OFF);
+    if ((r[14] & 0x10) || (r[15] & 3)) return refuse(s, MT6985_DISPLAY_DSI_MODE);
     s->layer = (r[1] & 1) ? 0 : 1;
     lk_u32 layer = s->layer, delta = 0x20 * layer;
     r[5] = read_reg(v.ovl, 0x30 + delta); r[6] = read_reg(v.ovl, 0x38 + delta);
@@ -134,7 +187,7 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
      */
     if ((r[2] & (1U << (layer + 4))) || (r[5] & 0xfaf00e00U) || !(r[24] & 1) ||
         ((r[5] & 0x100) && (r[5] & 255) != 255) ||
-        r[7] || r[8] || r[3] != r[6] || ((r[13] >> (layer * 4)) & 3)) return -3;
+        r[7] || r[8] || r[3] != r[6] || ((r[13] >> (layer * 4)) & 3)) return refuse(s, MT6985_DISPLAY_LAYOUT);
     lk_u32 format = (r[5] >> 12) & 15, swapped = (r[5] >> 24) & 1;
     struct lk_framebuffer fb = {
         .base = ((lk_u64)(r[12] & 15) << 32) | r[11],
@@ -143,10 +196,10 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     };
     if (format == 2) fb.format = swapped ? LK_PIXEL_ABGR8888 : LK_PIXEL_ARGB8888;
     else if (format == 3) fb.format = swapped ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888;
-    else return -3;
+    else return refuse(s, MT6985_DISPLAY_FORMAT);
     fb.size = (lk_u64)fb.stride * fb.height;
     if (lk_simplefb_validate(&fb) || fb.base < reserved->base || fb.size > reserved->size ||
-        fb.base - reserved->base > reserved->size - fb.size) return -3;
+        fb.base - reserved->base > reserved->size - fb.size) return refuse(s, MT6985_DISPLAY_BOUNDS);
     for (lk_u32 id = 0; id < 10; ++id) {
         lk_u32 offset = id * 0x20;
         if (!(read_reg(v.mutex, 0x30 + offset) & (1U << 20)) ||
@@ -156,7 +209,7 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
             (read_reg(v.ovl_mutex, 0x2c + offset) & 7)) { r[19] |= 1U << id; continue; }
         s->mutex_id = id;
     }
-    if (!r[18] || (r[18] & (r[18] - 1)) || r[19]) return -3;
+    if (!r[18] || (r[18] & (r[18] - 1)) || r[19]) return refuse(s, MT6985_DISPLAY_MUTEX);
     s->framebuffer = fb; s->valid = 1;
     return 0;
 }
@@ -175,11 +228,11 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     if (mt6985_display_capture(&s->view, &range, &current) || current.mutex_id != s->mutex_id ||
         current.framebuffer.base != s->framebuffer.base || current.framebuffer.width != s->framebuffer.width ||
         current.framebuffer.height != s->framebuffer.height || current.framebuffer.stride != s->framebuffer.stride ||
-        current.framebuffer.format != s->framebuffer.format) return -3;
+        current.framebuffer.format != s->framebuffer.format) return refuse(s, MT6985_DISPLAY_CHANGED);
     volatile lk_u32 *dsi = s->view.dsi;
-    if (wait_idle(dsi)) return -4;
+    if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
-    if (start & ~1U) return -3;
+    if (start & ~1U) return refuse(s, MT6985_DISPLAY_START_MODE);
     barrier(); /* Publish rendered pixels before DMA starts (entry D-cache off). */
     /* MT6985 uses CMDQ0=0xd00. BL2_EXT +0x34c20 and the corot kernel both
      * submit this DCS memory-write packet before toggling DSI START.
@@ -195,5 +248,7 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     barrier();
     write_reg(dsi, 0, start | 1U);
     barrier();
-    return wait_idle(dsi);
+    if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
+    s->refusal = MT6985_DISPLAY_ACCEPTED;
+    return 0;
 }

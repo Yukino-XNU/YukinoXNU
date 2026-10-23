@@ -3,6 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <platform/display.h>
+#include <lk/log.h>
+
+#ifdef LK_DEBUG
+void lk_platform_puts(const char *text) { (void)text; assert(!"debug MMIO trace must not call the console"); }
+#endif
 
 static unsigned char structure[4096], strings[2048], blob[8192];
 static unsigned int used, strings_used;
@@ -130,6 +135,15 @@ int main(int argc,char **argv)
     }
     struct mt6985_display_scanout s;
     setup(); memcpy(saved,words,sizeof(words));
+#ifdef LK_DEBUG
+    lk_log_init(); mt6985_display_debug_dump(&view);
+    assert(!lk_log_record.dropped && lk_log_record.length < LK_LOG_CAPACITY - 3000);
+    assert(!memcmp(saved,words,sizeof(words)));
+    printf("Read-only display trace: %u bytes, remaining capacity %u\n", lk_log_record.length,
+           LK_LOG_CAPACITY - lk_log_record.length);
+#else
+    unsigned int ignored = 0; lk_debug_event("disabled", ++ignored); assert(!ignored);
+#endif
     assert(!mt6985_display_capture(&view,&reservation,&s));
     assert(!memcmp(saved,words,sizeof(words)) && s.valid && s.layer==0 && s.mutex_id==0);
     assert(s.framebuffer.base==reservation.base && s.framebuffer.stride==4992 &&
@@ -162,7 +176,7 @@ int main(int argc,char **argv)
     saved[1][1+0x6c/4]=0x10005; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
     assert(!memcmp(saved,words,sizeof(words)));
     setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); D(0xc)=1U<<31;
-    memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)==-4);
+    memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)==-4 && s.refusal==MT6985_DISPLAY_BUSY);
     assert(!memcmp(saved,words,sizeof(words)));
     setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); O(0x44)+=4;
     memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)<0);
@@ -170,7 +184,7 @@ int main(int argc,char **argv)
     setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); D(0)=2;
     memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)<0);
     assert(!memcmp(saved,words,sizeof(words)));
-    assert(mt6985_display_capture(NULL,&reservation,&s)<0);
+    assert(mt6985_display_capture(NULL,&reservation,&s)<0 && !s.valid);
     assert(mt6985_display_present(NULL)<0);
     puts("MT6985 display: resource guards, scanout decoding, unsupported modes refused, bounded submission and write guards passed");
     return 0;

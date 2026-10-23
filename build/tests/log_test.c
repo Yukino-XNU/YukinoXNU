@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <lk/log.h>
+#include <lk/pstore.h>
 
 static unsigned int console_calls;
 static char captured[LK_LOG_CAPACITY + 64];
@@ -27,6 +28,13 @@ static void persistent_tests(void)
     assert(!lk_log_persist_attach(zone.words, sizeof(zone.words)));
     assert(zone.words[0] == 0x43474244 && zone.words[1] == 8 && zone.words[2] == 8);
     assert(!memcmp((unsigned char *)zone.words + 12, "entered\n", 8));
+#ifdef LK_DEBUG
+    assert(!lk_pstore_console_check(lk_log_record.text, lk_log_record.length));
+    ((unsigned char *)zone.words)[12] ^= 1;
+    assert(lk_pstore_console_check(lk_log_record.text, lk_log_record.length) == -2);
+    ((unsigned char *)zone.words)[12] ^= 1;
+    assert(lk_pstore_console_check(lk_log_record.text, lk_log_record.length + 1) == -1);
+#endif
     lk_log_write("exception="); lk_log_hex(0x1234);
     assert(zone.words[2] == 36);
     assert(!memcmp((unsigned char *)zone.words + 12,
@@ -57,6 +65,32 @@ static void persistent_tests(void)
     assert(lk_log_persist_attach(zone.words, 1024U * 1024U + 1) < 0);
     lk_log_init();
 }
+
+#ifdef LK_DEBUG
+static void snapshot_tests(void)
+{
+    static lk_u32 zone[1024];
+    memset(zone, 0, sizeof(zone)); zone[0] = 0x43474244;
+    lk_log_init(); lk_log_write("123456789");
+    assert(!lk_log_persist_attach(zone, sizeof(zone)));
+    lk_u32 calls = console_calls;
+    lk_log_debug_snapshot();
+    assert(console_calls == calls && lk_log_record.length == 9 && !lk_log_record.dropped);
+    const char expected[] = "YXS1 0 00000009 cbf43926\n313233343536373839\nYXE1\n";
+    const char *text = (const char *)zone + 12 + 9;
+    assert(!memcmp(text, expected, sizeof(expected) - 1));
+    lk_u32 frame_size = sizeof(expected) - 1;
+    for (lk_u32 i = 0; i < 5; ++i) {
+        assert(!memcmp(text + frame_size * i, "YXS1 ", 5));
+        assert(text[frame_size * i + 5] == (char)('0' + i));
+    }
+    assert(zone[2] == 9 + frame_size * 5);
+    lk_log_init(); lk_debug_event("fixture", 0x1234);
+    assert(!memcmp((const void *)lk_log_record.text,
+                   "YukinoXNU: debug fixture=0x0000000000001234\n", lk_log_record.length));
+    lk_log_init();
+}
+#endif
 
 void lk_platform_puts(const char *text)
 {
@@ -105,6 +139,9 @@ int main(void)
     lk_puts("reset\n");
     assert(captured_size == 4); /* init detaches the previous backend */
     persistent_tests();
+#ifdef LK_DEBUG
+    snapshot_tests();
+#endif
     puts("RAM log: console ordering, hex, capacity, overflow and reset passed");
     return 0;
 }

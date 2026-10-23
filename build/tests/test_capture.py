@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("capture_device", Path(__file__).parents[1] / "capture-device.py")
@@ -152,6 +153,31 @@ class CaptureTest(unittest.TestCase):
             root = Path(directory)
             self.run_capture(root, FakeAdb(pstore=b"lk: corot ramoops diagnostic v1 attached\n"), "--pstore")
             self.assertTrue(json.loads((root / "device.json").read_text())["pstore"]["lk_diagnostic_marker"])
+
+    def test_verified_snapshot_is_saved_separately(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            text = b"YukinoXNU: corot ramoops diagnostic v1 attached\n"
+            data = (f"YXS1 0 {len(text):08x} {zlib.crc32(text):08x}\n".encode() +
+                    b"".join(text[at:at+32].hex().encode()+b"\n" for at in range(0,len(text),32)) + b"YXE1\n")
+            self.run_capture(root, FakeAdb(pstore=data), "--pstore")
+            self.assertEqual((root / "console-ramoops-0").read_bytes(), data)
+            self.assertEqual((root / "console-ramoops-0.verified.txt").read_bytes(), text)
+            info = json.loads((root / "device.json").read_text())["pstore"]
+            self.assertTrue(info["lk_diagnostic_marker"])
+            self.assertEqual(info["debug_snapshot"]["status"], "verified")
+            self.assertEqual(info["debug_snapshot"]["sha256"], hashlib.sha256(text).hexdigest())
+
+    def test_corrupt_snapshot_is_never_silently_repaired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"YXS1 0 00000001 00000000\n41\nYXE1\n\x00"
+            self.run_capture(root, FakeAdb(pstore=data), "--pstore")
+            self.assertEqual((root / "console-ramoops-0").read_bytes(), data)
+            self.assertFalse((root / "console-ramoops-0.verified.txt").exists())
+            info = json.loads((root / "device.json").read_text())["pstore"]
+            self.assertEqual(info["debug_snapshot"]["status"], "unverified")
+            self.assertEqual(info["non_ascii_or_control_bytes"], 1)
 
     def test_oversized_pstore_is_not_saved(self):
         with tempfile.TemporaryDirectory() as directory:

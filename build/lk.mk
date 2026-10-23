@@ -2,6 +2,18 @@
 
 DEVICE ?= corot
 DIAGNOSTIC ?= none
+LK_DEBUG ?= 0
+DEBUG_SUFFIX :=
+ifeq ($(LK_DEBUG),1)
+BUILD_MODE := debug
+DEBUG_SUFFIX := -debug
+DEBUG_FLAGS := -DLK_DEBUG -Og -g3 -fno-omit-frame-pointer
+else ifeq ($(LK_DEBUG),0)
+BUILD_MODE := release
+DEBUG_FLAGS := -O2 -g
+else
+$(error LK_DEBUG must be 0 or 1)
+endif
 ifneq ($(DIAGNOSTIC),none)
 ifeq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog ramoops-display),)
 $(error Unsupported DIAGNOSTIC: $(DIAGNOSTIC))
@@ -47,14 +59,16 @@ TARGET_FLAGS := --target=aarch64-none-elf
 else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
-OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)
+OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(DEBUG_SUFFIX)
+QEMU_OUT := out/qemu-virt/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d
-CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
+CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
+          -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
-          -Wall -Wextra -Werror -O2 -g $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
+          -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
 .PHONY: all toolchain check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
@@ -76,23 +90,23 @@ $(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MO
 
 $(OUT)/lk.elf: $(OBJECTS) application/arch/arm64/link.ld | toolchain
 	$(LINKER) -T application/arch/arm64/link.ld --no-undefined \
-		--fatal-warnings -Map=$(OUT)/lk.map $(OBJECTS) -o $@
+		--fatal-warnings --emit-relocs -Map=$(OUT)/lk.map $(OBJECTS) -o $@
 
-$(OUT)/lk.bin: $(OUT)/lk.elf | toolchain
+$(OUT)/lk.bin: $(OUT)/lk.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
-	python3 build/check-image.py $@
+	python3 build/check-image.py $@ --elf $<
 
 # An isolated QEMU fixture exercises the same vectors and exception handler.
 $(OUT)/exception.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/exception_entry.c.o application/arch/arm64/link.ld | toolchain
-	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings \
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs \
 		$(filter %.o,$^) -o $@
 
-$(OUT)/exception.bin: $(OUT)/exception.elf | toolchain
+$(OUT)/exception.bin: $(OUT)/exception.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
-	python3 build/check-image.py $@
+	python3 build/check-image.py $@ --elf $<
 
 check: all
-	python3 build/check-image.py $(OUT)/lk.bin
+	python3 build/check-image.py $(OUT)/lk.bin --elf $(OUT)/lk.elf
 
 HOST_CC ?= cc
 out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
@@ -122,11 +136,22 @@ out/tests/log_test: build/tests/log_test.c application/log/log.c application/pst
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
 
+out/tests/debug_log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
+
 DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c application/fdt/fdt.c application/simplefb/console.c
 out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) -o $@
+
+out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c application/pstore/console.c platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) \
+		application/log/log.c application/pstore/console.c -o $@
 
 SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c \
                          application/fdt/fdt.c application/log/log.c application/pstore/console.c \
@@ -136,19 +161,23 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/log_test out/tests/simplefb_test
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
 	./out/tests/fdt_test
 	./out/tests/memory_test
 	./out/tests/bootinfo_test
 	./out/tests/watchdog_test
 	./out/tests/display_test
+	./out/tests/debug_display_test
 	./out/tests/log_test
+	./out/tests/debug_log_test
 	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py
 	python3 build/tests/test_boot_v2.py
 	python3 build/tests/test_capture.py
 	python3 build/tests/test_inspect_lk.py
 	python3 build/tests/test_log.py
+	python3 build/tests/test_image.py
+	python3 build/tests/test_pstore_log.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
@@ -162,13 +191,13 @@ boot-v2: all
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test
-	$(MAKE) DEVICE=qemu-virt all out/qemu-virt/$(TOOLCHAIN)/exception.bin
-	python3 build/smoke.py out/qemu-virt/$(TOOLCHAIN)/lk.bin
-	python3 build/smoke.py --exception out/qemu-virt/$(TOOLCHAIN)/exception.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
-	python3 build/smoke.py --framebuffer --dtb out/tests/simplefb.dtb out/qemu-virt/$(TOOLCHAIN)/lk.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --framebuffer --dtb out/tests/simplefb.dtb $(QEMU_OUT)/lk.bin
 	./out/tests/simplefb_test --overlap-dtb out/tests/simplefb-overlap.dtb
-	python3 build/smoke.py --reject-framebuffer --dtb out/tests/simplefb-overlap.dtb out/qemu-virt/$(TOOLCHAIN)/lk.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --reject-framebuffer --dtb out/tests/simplefb-overlap.dtb $(QEMU_OUT)/lk.bin
 
 clean:
 	rm -rf -- $(OUT)

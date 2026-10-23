@@ -7,8 +7,8 @@ log = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(log)
 
 
-def record(text=b"hello\n", dropped=0):
-    return log.HEADER.pack(log.MAGIC, 1, 32, 4096, len(text), dropped) + text.ljust(4096, b"\0")
+def record(text=b"hello\n", dropped=0, capacity=4096):
+    return log.HEADER.pack(log.MAGIC, 1, 32, capacity, len(text), dropped) + text.ljust(capacity, b"\0")
 
 
 class LogTest(unittest.TestCase):
@@ -25,6 +25,10 @@ class LogTest(unittest.TestCase):
     def test_ambiguous_or_absent(self):
         for data in (b"", record() + record(), log.HEADER.pack(log.MAGIC, 2, 32, 4096, 0, 0) + bytes(4096)):
             with self.assertRaises(ValueError): log.decode(data)
+
+    def test_debug_capacity(self):
+        self.assertEqual(log.decode(record(capacity=16384))["text"], "hello\n")
+        with self.assertRaises(ValueError): log.decode(record(capacity=8192))
 
     def test_control_bytes(self):
         with self.assertRaises(ValueError): log.decode(record(b"\x1b[2J"))

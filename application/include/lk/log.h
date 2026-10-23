@@ -3,7 +3,11 @@
 #include <lk/types.h>
 
 #define LK_LOG_MAGIC 0x31474f4c4b4c5859ULL /* YXLKLOG1, little endian */
+#ifdef LK_DEBUG
+#define LK_LOG_CAPACITY 16384U
+#else
 #define LK_LOG_CAPACITY 4096U
+#endif
 
 /* Versioned, single-CPU diagnostic snapshot inside lk's own image allocation.
  * Valid only after init and while execution is stopped; not persistent storage.
@@ -36,3 +40,16 @@ int lk_log_attach(void (*sink)(const char *text, void *context), void *context);
 int lk_log_persist_attach(volatile void *mapping, lk_u32 zone_size);
 /* Record first, then send to the platform console. */
 void lk_puts(const char *text);
+
+/* Debug trace goes to RAM/pstore only, never back into a display backend.
+ * Disabled builds do not evaluate arguments, including MMIO expressions.
+ */
+#ifdef LK_DEBUG
+void lk_debug_event(const char *name, lk_u64 value);
+/* Freeze the current RAM prefix as five hex copies plus CRC32 in pstore.
+ * Does not append the copies to RAM or call any display/UART backend.
+ */
+void lk_log_debug_snapshot(void);
+#else
+#define lk_debug_event(name, value) ((void)0)
+#endif

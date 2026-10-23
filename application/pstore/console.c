@@ -53,3 +53,19 @@ int lk_pstore_console_bind(volatile void *mapping, lk_u32 zone_size)
     persistent_header = header;
     return 0;
 }
+
+#ifdef LK_DEBUG
+int lk_pstore_console_check(const volatile unsigned char *expected, lk_u32 length)
+{
+    volatile lk_u32 *header = persistent_header;
+    if (!header || !expected || length > persistent_length) return -1;
+    persistent_header = 0;
+    volatile unsigned char *data = (volatile unsigned char *)header + 12;
+    int status = 0;
+    publish();
+    for (lk_u32 i = 0; i < length; ++i) if (data[i] != expected[i]) { status = -2; break; }
+    publish();
+    persistent_header = header;
+    return status;
+}
+#endif

@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,28 @@ def main():
                                 "lk_diagnostic_marker": any(marker in data for marker in (
                                     b"YukinoXNU: corot ramoops diagnostic v1 attached\n",
                                     b"lk: corot ramoops diagnostic v1 attached\n"))}
+            report["pstore"]["non_ascii_or_control_bytes"] = sum(
+                byte not in (9, 10, 13) and not 32 <= byte <= 126 for byte in data)
+            report["pstore"]["debug_snapshot"] = {"status": "not_detected"}
+            if b"YXS1 " in data:
+                spec = importlib.util.spec_from_file_location("pstore_log", Path(__file__).with_name("pstore_log.py"))
+                decoder = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(decoder)
+                try:
+                    verified = decoder.decode(data)
+                except ValueError:
+                    report["pstore"]["debug_snapshot"] = {"status": "unverified"}
+                else:
+                    text = verified.pop("text").encode("ascii")
+                    verified_path = args.output / "console-ramoops-0.verified.txt"
+                    with verified_path.open("xb") as file:
+                        file.write(text)
+                        file.flush()
+                        os.fsync(file.fileno())
+                    report["pstore"]["debug_snapshot"] = dict(verified, status="verified",
+                        file=verified_path.name, sha256=hashlib.sha256(text).hexdigest())
+                    report["pstore"]["lk_diagnostic_marker"] |= (
+                        b"YukinoXNU: corot ramoops diagnostic v1 attached\n" in text)
             # A missing marker does not prove non-entry; RAM may not survive reset.
     report["images"] = {}
     slots = ("_a", "_b") if args.slots == "both" else (slot if args.slots == "active" else "_" + args.slots,)

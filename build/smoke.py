@@ -45,6 +45,7 @@ def snapshot(qmp_path, destination, image, framebuffer=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
+    parser.add_argument("--debug", action="store_true", help="require the debug RAM layout and trace")
     parser.add_argument("--exception", action="store_true", help="test the isolated BRK fixture")
     parser.add_argument("--framebuffer", action="store_true", help="test the synthetic RAM framebuffer")
     parser.add_argument("--reject-framebuffer", action="store_true", help="test refusal of the overlapping fixture")
@@ -73,7 +74,9 @@ def main():
     for level, virt in ((1, "off"), (2, "on")):
         dump = args.image.parent / f"{prefix}-el{level}.ram"
         framebuffer = args.image.parent / f"{prefix}-el{level}.fb" if args.framebuffer else None
-        with tempfile.TemporaryDirectory(prefix="lk-qmp-", dir="/tmp") as temporary:
+        scratch = root / "out/qmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="lk-qmp-", dir=scratch) as temporary:
             qmp_path = Path(temporary) / "qmp.sock"
             command = [qemu, "-machine", f"virt,virtualization={virt}",
                        "-cpu", "cortex-a57", "-m", "128M", "-smp", "1",
@@ -107,6 +110,8 @@ def main():
             record = decoder.decode(dump.read_bytes())
             if dump.read_bytes()[:64] != args.image.read_bytes()[:64]:
                 raise ValueError("guest Image header was overwritten")
+            if args.debug and record["capacity"] != 16384:
+                raise ValueError("debug RAM log capacity not selected")
             if record["dropped"]: raise ValueError("RAM log overflowed")
             text = record["text"]
             if args.exception:
@@ -119,7 +124,9 @@ def main():
                 expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
                             "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
                             "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader")
-                serial_text = text
+                if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
+                serial_text = "".join(line for line in text.splitlines(keepends=True)
+                                      if not line.startswith("YukinoXNU: debug "))
                 if args.framebuffer: expected += ("YukinoXNU: simplefb console attached",)
                 if args.reject_framebuffer:
                     expected += ("YukinoXNU: framebuffer description refused",)
@@ -134,7 +141,16 @@ def main():
             if args.framebuffer:
                 text_path = dump.with_suffix(".txt")
                 expected_path = dump.with_suffix(".expected")
-                text_path.write_text(text)
+                # Debug events bypass an attached sink. Earlier events were
+                # replayed at attach, so only filter traces after that point.
+                attached = False
+                rendered = []
+                for line in text.splitlines(keepends=True):
+                    if attached and line.startswith("YukinoXNU: debug "):
+                        continue
+                    rendered.append(line)
+                    if line == "YukinoXNU: simplefb console attached\n": attached = True
+                text_path.write_text("".join(rendered))
                 subprocess.run([str(root / "out/tests/simplefb_test"), "--render",
                                 str(text_path), str(expected_path)], check=True, timeout=3)
                 if framebuffer.read_bytes() != expected_path.read_bytes():

@@ -12,3 +12,10 @@
  */
 int lk_pstore_console_bind(volatile void *mapping, lk_u32 zone_size);
 void lk_pstore_console_write(const char *text);
+
+#ifdef LK_DEBUG
+/* Read-only prefix comparison before reset: 0 match, -2 mismatch, -1 unavailable.
+ * A fault disables this mapping before the exception handler can reuse it.
+ */
+int lk_pstore_console_check(const volatile unsigned char *expected, lk_u32 length);
+#endif

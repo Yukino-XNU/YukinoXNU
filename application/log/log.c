@@ -107,3 +107,52 @@ int lk_log_attach(void (*sink)(const char *text, void *context), void *context)
     console_sink = sink;
     return 0;
 }
+
+#ifdef LK_DEBUG
+void lk_debug_event(const char *name, lk_u64 value)
+{
+    lk_log_write("YukinoXNU: debug ");
+    lk_log_write(name);
+    lk_log_write("=");
+    lk_log_hex(value);
+    lk_log_write("\n");
+}
+#endif
+
+#ifdef LK_DEBUG
+static void hex32(lk_u32 value, char out[8])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (lk_u32 i = 0; i < 8; ++i) out[i] = digits[(value >> (28 - 4 * i)) & 15];
+}
+
+void lk_log_debug_snapshot(void)
+{
+    if (lk_log_record.magic != LK_LOG_MAGIC || lk_log_record.length > LK_LOG_CAPACITY) return;
+    lk_u32 length = lk_log_record.length, crc = ~0U;
+    for (lk_u32 i = 0; i < length; ++i) {
+        crc ^= lk_log_record.text[i];
+        for (lk_u32 bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1)));
+    }
+    crc = ~crc;
+    static const char digits[] = "0123456789abcdef";
+    for (lk_u32 copy = 0; copy < 5; ++copy) {
+        char header[] = "YXS1 0 00000000 00000000\n";
+        header[5] = '0' + copy; hex32(length, header + 7); hex32(crc, header + 16);
+        lk_pstore_console_write(header);
+        for (lk_u32 at = 0; at < length;) {
+            char line[66];
+            lk_u32 count = length - at;
+            if (count > 32) count = 32;
+            for (lk_u32 i = 0; i < count; ++i) {
+                unsigned char byte = lk_log_record.text[at + i];
+                line[i * 2] = digits[byte >> 4]; line[i * 2 + 1] = digits[byte & 15];
+            }
+            line[count * 2] = '\n'; line[count * 2 + 1] = 0;
+            lk_pstore_console_write(line);
+            at += count;
+        }
+        lk_pstore_console_write("YXE1\n");
+    }
+}
+#endif

@@ -11,11 +11,20 @@ struct mt6985_display_view {
     volatile lk_u32 *ovl, *dsi, *mutex, *ovl_mutex;
 };
 
+enum mt6985_display_refusal {
+    MT6985_DISPLAY_ACCEPTED, MT6985_DISPLAY_OVL_OFF, MT6985_DISPLAY_LAYERS,
+    MT6985_DISPLAY_EXT_LAYERS, MT6985_DISPLAY_DSI_OFF, MT6985_DISPLAY_DSI_MODE,
+    MT6985_DISPLAY_LAYOUT, MT6985_DISPLAY_FORMAT, MT6985_DISPLAY_BOUNDS,
+    MT6985_DISPLAY_MUTEX, MT6985_DISPLAY_CHANGED, MT6985_DISPLAY_BUSY,
+    MT6985_DISPLAY_START_MODE,
+};
+
 struct mt6985_display_scanout {
     struct mt6985_display_view view;
     struct lk_framebuffer framebuffer;
     lk_u32 raw[25]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
     lk_u32 layer, mutex_id;
+    enum mt6985_display_refusal refusal;
     int valid;
 };
 
@@ -31,3 +40,9 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
  * Busy waits are bounded. Zero means submitted, not proof the panel showed it.
  */
 int mt6985_display_present(struct mt6985_display_scanout *scanout);
+
+const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason);
+#ifdef LK_DEBUG
+/* Read-only bank/layer evidence, independent of adoption/refusal. */
+void mt6985_display_debug_dump(const struct mt6985_display_view *view);
+#endif

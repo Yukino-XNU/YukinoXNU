@@ -36,9 +36,19 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     scanout.valid = 0;
     struct mt6985_boot_framebuffer info;
     struct mt6985_display_resources resources;
-    if (!framebuffer || mt6985_boot_framebuffer(tree, &info) || info.panel_flags != 0x10001 ||
-        !equal(info.panel_name, "m12_42_02_0a_dsc_cmd_lcm_drv") ||
-        mt6985_display_resources(tree, &resources)) return -3;
+    if (!framebuffer) return -3;
+    int status = mt6985_boot_framebuffer(tree, &info);
+    lk_debug_event("display.vendor_tag.status", (lk_u64)status);
+    if (status) return -3;
+    lk_debug_event("display.vendor_tag.base", info.base);
+    lk_debug_event("display.vendor_tag.size", info.size);
+    lk_debug_event("display.vendor_tag.flags", info.panel_flags);
+    if (info.panel_flags != 0x10001 || !equal(info.panel_name, "m12_42_02_0a_dsc_cmd_lcm_drv")) {
+        lk_puts("YukinoXNU: display panel profile refused\n"); return -3;
+    }
+    status = mt6985_display_resources(tree, &resources);
+    lk_debug_event("display.resources.status", (lk_u64)status);
+    if (status) { lk_puts("YukinoXNU: display FDT resources refused\n"); return -3; }
     struct mt6985_display_view view = {
         .ovl = (volatile lk_u32 *)(lk_uptr)resources.ovl.base,
         .dsi = (volatile lk_u32 *)(lk_uptr)resources.dsi.base,
@@ -47,12 +57,23 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     };
     struct lk_memory_range reservation = {info.base, info.size};
     lk_puts("YukinoXNU: probing inherited MT6985 display\n");
-    int status = mt6985_display_capture(&view, &reservation, &scanout);
+#ifdef LK_DEBUG
+    mt6985_display_debug_dump(&view);
+#endif
+    status = mt6985_display_capture(&view, &reservation, &scanout);
     lk_log_write("YukinoXNU: display handoff registers:");
     for (lk_u32 i = 0; i < 25; ++i) { lk_log_write(" "); lk_log_hex(scanout.raw[i]); }
     lk_log_write("\n");
-    if (!status && (scanout.framebuffer.width != 1220 || scanout.framebuffer.height != 2712)) status = -3;
-    if (status) { scanout.valid = 0; return status; }
+    if (!status && (scanout.framebuffer.width != 1220 || scanout.framebuffer.height != 2712)) {
+        lk_puts("YukinoXNU: display geometry differs from corot panel\n");
+        scanout.valid = 0; return -3;
+    }
+    if (status) {
+        lk_puts("YukinoXNU: display refused: ");
+        lk_puts(mt6985_display_refusal_name(scanout.refusal)); lk_puts("\n");
+        lk_debug_event("display.refusal", scanout.refusal);
+        scanout.valid = 0; return status;
+    }
     *framebuffer = scanout.framebuffer;
     lk_log_write("YukinoXNU: inherited framebuffer base="); lk_log_hex(framebuffer->base);
     lk_log_write(" stride="); lk_log_hex(framebuffer->stride);
@@ -63,6 +84,11 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
 
 int lk_device_framebuffer_present(void)
 {
-    return mt6985_display_present(&scanout);
+    int status = mt6985_display_present(&scanout);
+    if (status) {
+        lk_log_write("YukinoXNU: display submission refused: ");
+        lk_log_write(mt6985_display_refusal_name(scanout.refusal)); lk_log_write("\n");
+    }
+    return status;
 }
 #endif

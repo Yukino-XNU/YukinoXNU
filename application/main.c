@@ -3,6 +3,7 @@
 #include <lk/platform.h>
 #include <lk/device.h>
 #include <lk/log.h>
+#include <lk/pstore.h>
 #include <lk/cpu.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
@@ -25,6 +26,7 @@ static _Noreturn void lk_halt(void)
 
 static void inspect_fdt(lk_u64 address)
 {
+    lk_debug_event("fdt.address", address);
     struct lk_fdt tree;
     lk_boot_status.fdt_status = 1;
     lk_boot_status.memory_status = 1;
@@ -57,6 +59,7 @@ static void inspect_fdt(lk_u64 address)
     }
     struct lk_framebuffer framebuffer;
     int framebuffer_status = lk_device_framebuffer(&tree, &framebuffer);
+    lk_debug_event("framebuffer.metadata.status", (lk_u64)framebuffer_status);
     if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
     if (!framebuffer_status) {
         for (lk_u32 i = 0; i < extra_count; ++i) {
@@ -75,6 +78,7 @@ static void inspect_fdt(lk_u64 address)
         return;
     }
     lk_boot_status.memory_status = 0;
+    lk_debug_event("memory.planned", memory_map.total_ram);
 #ifdef LK_DIAGNOSTIC_RAMOOPS
     struct lk_memory_range persistent;
     int persistent_status = lk_device_persistent_console(&tree, &persistent);
@@ -96,13 +100,16 @@ static void inspect_fdt(lk_u64 address)
     }
     lk_puts(persistent_status ? "YukinoXNU: persistent console refused\n" :
             "YukinoXNU: corot ramoops diagnostic v1 attached\n");
+    lk_debug_event("pstore.status", (lk_u64)persistent_status);
 #endif
 #ifdef LK_DIAGNOSTIC_WATCHDOG
     lk_platform_watchdog_diagnostic(&tree);
 #endif
 #ifdef LK_DIAGNOSTIC_DISPLAY
     if (framebuffer_status == -2) {
+        lk_debug_event("display.handoff.begin", 0);
         framebuffer_status = lk_device_framebuffer_handoff(&tree, &framebuffer);
+        lk_debug_event("display.handoff.status", (lk_u64)framebuffer_status);
         if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
         if (!framebuffer_status) {
             for (lk_u32 i = 0; i < extra_count; ++i) {
@@ -137,7 +144,9 @@ static void inspect_fdt(lk_u64 address)
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
         } else {
+            lk_debug_event("framebuffer.clear.begin", framebuffer.base);
             lk_simplefb_clear(&framebuffer_console);
+            lk_debug_event("framebuffer.clear.end", framebuffer.size);
             framebuffer_status = lk_log_attach(lk_simplefb_puts, &framebuffer_console);
         }
     }
@@ -152,6 +161,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 {
     lk_log_init();
     lk_puts("YukinoXNU Booted\n");
+    lk_puts("YukinoXNU: build " LK_BUILD_PROFILE "\n");
+    lk_debug_event("entry.el", exception_level);
     lk_boot_status.magic = 0x4c4b424f4f543031ULL;
     lk_boot_status.stage = LK_STAGE_ENTERED;
     lk_boot_status.args[0] = x0;
@@ -183,12 +194,20 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 #ifdef LK_DIAGNOSTIC_DISPLAY
     if (lk_boot_status.framebuffer_status == 1 && native_present_needed) {
         lk_puts("YukinoXNU: submitting boot console frame\n");
+        lk_debug_event("display.present.begin", 0);
         int status = lk_device_framebuffer_present();
+        lk_debug_event("display.present.status", (lk_u64)status);
         if (status) {
             lk_boot_status.framebuffer_status = 4;
             lk_log_write("YukinoXNU: display submission refused or timed out\n");
         } else lk_log_write("YukinoXNU: boot console frame submitted\n");
     }
+#endif
+    lk_debug_event("halt.stage", lk_boot_status.stage);
+#ifdef LK_DEBUG
+    lk_debug_event("pstore.readback.status", (lk_u64)lk_pstore_console_check(
+        lk_log_record.text, lk_log_record.length));
+    lk_log_debug_snapshot();
 #endif
     lk_halt();
 }
