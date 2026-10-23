@@ -6,6 +6,17 @@ static lk_u32 pixel_bytes(enum lk_pixel_format format)
     return format == LK_PIXEL_RGB565 ? 2 : 4;
 }
 
+static lk_u32 glyph_color(lk_u32 coverage)
+{
+    /* White glyphs over the console's fixed background. No destination read
+     * or RGB subpixel assumptions; all pixel formats share this blend.
+     */
+    lk_u32 red = 0x10 + ((255 - 0x10) * coverage + 127) / 255;
+    lk_u32 green = 0x18 + ((255 - 0x18) * coverage + 127) / 255;
+    lk_u32 blue = 0x20 + ((255 - 0x20) * coverage + 127) / 255;
+    return red << 16 | green << 8 | blue;
+}
+
 int lk_simplefb_validate(const struct lk_framebuffer *fb)
 {
     if (!fb || fb->format < LK_PIXEL_XRGB8888 || fb->format > LK_PIXEL_BGRA8888 ||
@@ -22,6 +33,9 @@ int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer 
 {
     if (!console) return -1;
     console->pixels = 0;
+    console->present = 0;
+    console->present_context = 0;
+    console->dirty = 0;
     if (lk_simplefb_validate(fb) || !mapping || !scale || scale > 4 ||
         fb->width < LK_FONT_WIDTH * scale || fb->height < LK_FONT_HEIGHT * scale ||
         (lk_u64)fb->stride * fb->height > mapping_size ||
@@ -35,30 +49,62 @@ int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer 
     return 0;
 }
 
+static lk_u32 pack_color(enum lk_pixel_format format, lk_u32 rgb)
+{
+    if (format == LK_PIXEL_RGB565)
+        return ((rgb >> 8) & 0xf800) | ((rgb >> 5) & 0x7e0) | ((rgb >> 3) & 0x1f);
+    if (format == LK_PIXEL_XBGR8888 || format == LK_PIXEL_ABGR8888)
+        return 0xff000000U | ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255);
+    if (format == LK_PIXEL_RGBA8888) return (rgb << 8) | 255;
+    if (format == LK_PIXEL_BGRA8888)
+        return ((rgb & 255) << 24) | ((rgb & 0xff00) << 8) | ((rgb >> 16) << 8) | 255;
+    return 0xff000000U | rgb;
+}
+
+static void store_pixel(volatile unsigned char *p, lk_u32 bytes, lk_u32 value)
+{
+    if (bytes == 4 && !((lk_uptr)p & 3)) *(volatile lk_u32 *)p = value;
+    else if (bytes == 2 && !((lk_uptr)p & 1)) *(volatile unsigned short *)p = (unsigned short)value;
+    else for (lk_u32 i = 0; i < bytes; ++i) p[i] = value >> (8 * i);
+}
+
 static void pixel(struct lk_fb_console *console, lk_u32 x, lk_u32 y, lk_u32 rgb)
 {
-    enum lk_pixel_format format = console->framebuffer.format;
-    lk_u32 bytes = pixel_bytes(format), value;
-    if (format == LK_PIXEL_RGB565) {
-        value = ((rgb >> 8) & 0xf800) | ((rgb >> 5) & 0x7e0) | ((rgb >> 3) & 0x1f);
-    } else if (format == LK_PIXEL_XBGR8888 || format == LK_PIXEL_ABGR8888) {
-        value = 0xff000000U | ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255);
-    } else if (format == LK_PIXEL_RGBA8888) {
-        value = (rgb << 8) | 255;
-    } else if (format == LK_PIXEL_BGRA8888) {
-        value = ((rgb & 255) << 24) | ((rgb & 0xff00) << 8) | ((rgb >> 16) << 8) | 255;
-    } else {
-        value = 0xff000000U | rgb;
-    }
-    lk_u64 offset = (lk_u64)y * console->framebuffer.stride + x * bytes;
-    for (lk_u32 i = 0; i < bytes; ++i) console->pixels[offset + i] = value >> (8 * i);
+    lk_u32 bytes = pixel_bytes(console->framebuffer.format);
+    volatile unsigned char *p = console->pixels + (lk_u64)y * console->framebuffer.stride + x * bytes;
+    store_pixel(p, bytes, pack_color(console->framebuffer.format, rgb));
 }
 
 static void clear_rows(struct lk_fb_console *console, lk_u32 first, lk_u32 end)
 {
+    lk_u32 bytes = pixel_bytes(console->framebuffer.format);
+    lk_u32 value = pack_color(console->framebuffer.format, 0x101820);
+    lk_u64 wide = bytes == 2 ? (lk_u64)value * 0x0001000100010001ULL :
+                              (lk_u64)value << 32 | value;
+    lk_u32 width = console->framebuffer.width * bytes;
     for (lk_u32 y = first; y < end; ++y) {
-        for (lk_u32 x = 0; x < console->framebuffer.width; ++x) pixel(console, x, y, 0x101820);
+        volatile unsigned char *p = console->pixels + (lk_u64)y * console->framebuffer.stride;
+        lk_u32 x = 0;
+        if (!((lk_uptr)p & 7))
+            for (; x + 8 <= width; x += 8) *(volatile lk_u64 *)(p + x) = wide;
+        for (; x < width; x += bytes) store_pixel(p + x, bytes, value);
     }
+    console->dirty = 1;
+}
+
+void lk_simplefb_set_present(struct lk_fb_console *console,
+                             void (*present)(void *), void *context)
+{
+    if (!console) return;
+    console->present = present;
+    console->present_context = context;
+}
+
+void lk_simplefb_flush(struct lk_fb_console *console)
+{
+    if (!console || !console->pixels || !console->dirty) return;
+    console->dirty = 0;
+    if (console->present) console->present(console->present_context);
 }
 
 void lk_simplefb_clear(struct lk_fb_console *console)
@@ -71,17 +117,22 @@ void lk_simplefb_clear(struct lk_fb_console *console)
 static void newline(struct lk_fb_console *console)
 {
     console->column = 0;
-    if (++console->row < console->rows) return;
+    if (++console->row < console->rows) { lk_simplefb_flush(console); return; }
     lk_u32 line = LK_FONT_HEIGHT * console->scale, end = console->rows * line;
     lk_u32 width_bytes = console->framebuffer.width * pixel_bytes(console->framebuffer.format);
     for (lk_u32 y = 0; y < end - line; ++y) {
-        for (lk_u32 x = 0; x < width_bytes; ++x) {
-            console->pixels[(lk_u64)y * console->framebuffer.stride + x] =
-                console->pixels[(lk_u64)(y + line) * console->framebuffer.stride + x];
-        }
+        volatile unsigned char *to = console->pixels + (lk_u64)y * console->framebuffer.stride;
+        volatile unsigned char *from = to + (lk_u64)line * console->framebuffer.stride;
+        lk_u32 x = 0;
+        /* Forward copy is safe for upward scrolling. Never copy row padding. */
+        if (!(((lk_uptr)to | (lk_uptr)from) & 7))
+            for (; x + 8 <= width_bytes; x += 8)
+                *(volatile lk_u64 *)(to + x) = *(volatile lk_u64 *)(from + x);
+        for (; x < width_bytes; ++x) to[x] = from[x];
     }
     clear_rows(console, end - line, end);
     console->row = console->rows - 1;
+    lk_simplefb_flush(console);
 }
 
 void lk_simplefb_puts(const char *text, void *context)
@@ -102,11 +153,12 @@ void lk_simplefb_puts(const char *text, void *context)
         for (lk_u32 y = 0; y < LK_FONT_HEIGHT * console->scale; ++y) {
             for (lk_u32 x = 0; x < LK_FONT_WIDTH * console->scale; ++x) {
                 lk_u32 gx = x / console->scale, gy = y / console->scale;
-                int foreground = lk_font_8x16[ch - 32][gy] & (0x80U >> gx);
+                lk_u32 coverage = lk_font_alpha[ch - 32][gy][gx];
                 pixel(console, console->column * LK_FONT_WIDTH * console->scale + x,
-                      console->row * LK_FONT_HEIGHT * console->scale + y, foreground ? 0xffffff : 0x101820);
+                      console->row * LK_FONT_HEIGHT * console->scale + y, glyph_color(coverage));
             }
         }
+        console->dirty = 1;
         ++console->column;
     }
 }

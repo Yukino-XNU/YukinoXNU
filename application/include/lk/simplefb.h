@@ -18,6 +18,9 @@ struct lk_fb_console {
     struct lk_framebuffer framebuffer;
     volatile unsigned char *pixels;
     lk_u32 column, row, columns, rows, scale;
+    void (*present)(void *context);
+    void *present_context;
+    int dirty;
 };
 
 /* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
@@ -40,5 +43,14 @@ int lk_simplefb_join_horizontal(const struct lk_framebuffer *left,
 int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer *framebuffer,
                      void *mapping, lk_u64 mapping_size, lk_u32 scale);
 void lk_simplefb_clear(struct lk_fb_console *console);
-/* Suitable for lk_log_attach; single CPU, no allocation, no hardware refresh. */
+/* Optional command-panel update. Called after complete lines or soft wraps;
+ * ordinary continuously scanned simplefb needs no callback. Set after clear.
+ * Callback must not call the console. Flush publishes a pending partial line.
+ */
+void lk_simplefb_set_present(struct lk_fb_console *console,
+                             void (*present)(void *), void *context);
+void lk_simplefb_flush(struct lk_fb_console *console);
+/* Suitable for lk_log_attach; single CPU, no allocation. Full screen scrolls
+ * upward by one text row; it is never cleared between log messages.
+ */
 void lk_simplefb_puts(const char *text, void *context) __attribute__((visibility("hidden")));

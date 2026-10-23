@@ -61,9 +61,6 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     };
     struct lk_memory_range reservation = {info.base, info.size};
     lk_puts("YukinoXNU: probing inherited MT6985 display\n");
-#ifdef LK_DEBUG
-    mt6985_display_debug_dump(&view);
-#endif
     status = mt6985_display_capture(&view, &reservation, &scanout);
     /* Physical panel width is 1220; the verified boot path feeds it a
      * 629-pixel OVL ROI through the inherited processing/DSC chain.
@@ -75,6 +72,9 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
         scanout.valid = 0; return -3;
     }
     if (status) {
+#ifdef LK_DEBUG
+        mt6985_display_debug_dump(&view);
+#endif
         lk_puts("YukinoXNU: display refused: ");
         lk_puts(mt6985_display_refusal_name(scanout.refusal)); lk_puts("\n");
         lk_debug_event("display.refusal", scanout.refusal);
@@ -101,13 +101,21 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
 int lk_device_framebuffer_present(void)
 {
     int status = mt6985_display_present(&scanout);
-#ifdef LK_DEBUG
-    mt6985_display_debug_submission(&scanout);
-#endif
     if (status) {
         lk_log_write("YukinoXNU: display submission refused: ");
         lk_log_write(mt6985_display_refusal_name(scanout.refusal)); lk_log_write("\n");
     }
     return status;
+}
+
+void lk_device_framebuffer_diagnostics(void)
+{
+#ifdef LK_DEBUG
+    if (scanout.valid) {
+        lk_debug_event("display.post_console_dump", 1);
+        mt6985_display_debug_dump(&scanout.view);
+        mt6985_display_debug_submission(&scanout);
+    }
+#endif
 }
 #endif

@@ -38,11 +38,13 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
 #ifdef LK_DISPLAY_TEST
 /* Host fixtures model hardware status changes; never used in device builds. */
 extern lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset);
+extern void mt6985_display_test_write(volatile lk_u32 *base, lk_u32 offset, lk_u32 value);
 static lk_u32 read_reg(volatile lk_u32 *base, lk_u32 offset) { return mt6985_display_test_read(base, offset); }
+static void write_reg(volatile lk_u32 *base, lk_u32 offset, lk_u32 value) { mt6985_display_test_write(base, offset, value); }
 #else
 static lk_u32 read_reg(volatile lk_u32 *base, lk_u32 offset) { return base[offset / 4]; }
-#endif
 static void write_reg(volatile lk_u32 *base, lk_u32 offset, lk_u32 value) { base[offset / 4] = value; }
+#endif
 static void barrier(void)
 {
 #if defined(__aarch64__)
@@ -317,7 +319,14 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
     if (start & ~1U) return refuse(s, MT6985_DISPLAY_START_MODE);
     s->irq_before = read_reg(dsi, 0x0c);
-    lk_debug_event("display.present.intsta_before", s->irq_before);
+    /* INTSTA is write-zero-to-clear in the corot vendor driver. Consume only
+     * our prior CMD_DONE/FRAME_DONE; preserve TE and unrelated status. A new
+     * submission must start with FRAME_DONE clear, including on later lines.
+     */
+    write_reg(dsi, 0x0c, ~0x12U);
+    barrier();
+    if (read_reg(dsi, 0x0c) & 0x10)
+        return refuse(s, MT6985_DISPLAY_FRAME_UNCONFIRMED);
     barrier(); /* Publish rendered pixels before DMA starts (entry D-cache off). */
     /* MT6985 uses CMDQ0=0xd00. BL2_EXT +0x34c20 and the corot kernel both
      * submit this DCS memory-write packet before toggling DSI START.
@@ -340,6 +349,8 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     write_reg(s->view.mutex, 0x20 + offset, 1);
     write_reg(s->view.ovl_mutex, 8, 0);
     write_reg(s->view.ovl_mutex, 0x20 + offset, 1);
+    s->mutex_cfg[0] = s->mutex_cfg[2] = 0;
+    if (s->side_active) s->mutex_cfg[1] = s->mutex_cfg[3] = 0;
     barrier();
     write_reg(dsi, 0, start & ~1U);
     barrier();
@@ -348,17 +359,15 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     int idle_status = wait_idle(dsi);
     s->irq_after = read_reg(dsi, 0x0c);
     if (idle_status) return refuse(s, MT6985_DISPLAY_BUSY);
-    /* A command-done flag is insufficient for pixel transfer. Require a fresh
-     * FRAME_DONE, excluding inherited latched status. Do not acknowledge old
-     * flags or reset the controller just to turn an unknown result into success.
+    /* A command-done flag is insufficient for pixel transfer. FRAME_DONE
+     * was cleared before START, so only a fresh completion is accepted.
      */
     for (lk_u32 i = 0; i < 2000000U; ++i) {
         s->irq_after = read_reg(dsi, 0x0c);
         if (s->irq_after & 0x10) break;
     }
-    lk_debug_event("display.present.intsta", s->irq_after);
     if (s->irq_after & (1U << 31)) return refuse(s, MT6985_DISPLAY_BUSY);
-    if (!(s->irq_after & 0x10) || (s->irq_before & 0x10))
+    if (!(s->irq_after & 0x10))
         return refuse(s, MT6985_DISPLAY_FRAME_UNCONFIRMED);
     s->refusal = MT6985_DISPLAY_ACCEPTED;
     return 0;

@@ -91,6 +91,7 @@ static unsigned int fixture(unsigned int flags)
 static lk_u32 words[7][1026], saved[7][1026];
 static struct mt6985_display_view view;
 static lk_u32 completion_irq;
+static int frame_armed, acknowledge_stuck;
 static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
 #define O(off) words[0][1+(off)/4]
 #define D(off) words[1][1+(off)/4]
@@ -102,21 +103,31 @@ static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
 
 lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset)
 {
-    if (base==view.dsi && offset==0xc && D(0)==1) {
+    if (base==view.dsi && offset==0xc && frame_armed && D(0)==1) {
         for (unsigned int id=0;id<10;++id)
             if (M(0x20+id*0x20)==1 && V(0x20+id*0x20)==1) {
                 int side = S(0x30+id*0x20) || S(0x34+id*0x20);
-                if (!side || (S(0x20+id*0x20)==1 && T(0x20+id*0x20)==1)) D(0xc)|=completion_irq;
+                if (!side || (S(0x20+id*0x20)==1 && T(0x20+id*0x20)==1)) { D(0xc)|=completion_irq; frame_armed=0; }
                 else D(0xc)|=1U<<31;
             }
     }
     return base[offset/4];
 }
 
+void mt6985_display_test_write(volatile lk_u32 *base, lk_u32 offset, lk_u32 value)
+{
+    if (base==view.dsi && offset==0xc) {
+        if (!acknowledge_stuck) D(0xc) &= value; /* W0C, not normal RAM semantics. */
+        return;
+    }
+    if (base==view.dsi && offset==0) frame_armed = !!(value & 1);
+    base[offset/4] = value;
+}
+
 static void setup(void)
 {
     memset(words,0,sizeof(words));
-    completion_irq=0x10;
+    completion_irq=0x10; frame_armed=acknowledge_stuck=0;
     for (unsigned int i=0;i<7;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
     view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1,words[4]+1,words[5]+1,words[6]+1};
     O(0xc)=1; O(0x2c)=1; O(0x20)=O(0x38)=(2712U<<16)|1220;
@@ -299,7 +310,31 @@ int main(int argc,char **argv)
     assert(mt6985_display_present(&s)==-5 && s.irq_after==6); /* CMD_DONE alone is not a frame. */
     corot_handoff(); D(0xc)|=0x10;
     assert(!mt6985_display_capture(&view,&reservation,&s));
-    assert(mt6985_display_present(&s)==-5 && s.irq_before==0x14); /* Stale completion. */
+    assert(!mt6985_display_present(&s) && s.irq_before==0x14 && s.irq_after==0x14);
+    /* Clearing stale completion must not manufacture success when no new frame arrives. */
+    completion_irq=0;
+    assert(mt6985_display_present(&s)==-5 && s.irq_after==4);
+    corot_handoff(); D(0xc)=0x116; acknowledge_stuck=1;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_present(&s)==-5 && D(0xc)==0x116 && !frame_armed);
+    /* Many lines, including a complete log replay: each requires a new IRQ,
+     * preserves TE/unrelated flags and accepts only our CFG changes.
+     */
+    dual_canvas(); M(8)=V(8)=S(8)=T(8)=1; D(0xc)=0x116;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(!mt6985_display_canvas(&s,1220,2712,&canvas));
+#ifdef LK_DEBUG
+    lk_log_init();
+#endif
+    for (unsigned int line=0;line<200;++line) {
+        assert(!mt6985_display_present(&s) && s.irq_after==0x114);
+        /* Hardware consumes mutex EN after a single-frame trigger. */
+        M(0x20)=V(0x20)=S(0x20)=T(0x20)=0;
+    }
+    assert(M(0x30)==0xbc7423ff && R(0xf60)==0xfe612000+(1220-629)*4);
+#ifdef LK_DEBUG
+    assert(!lk_log_record.length && !lk_log_record.dropped); /* No per-line debug flood. */
+#endif
     corot_handoff(); completion_irq=0x80000010;
     assert(!mt6985_display_capture(&view,&reservation,&s));
     assert(mt6985_display_present(&s)==-4 && s.irq_after==0x80000014);

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <lk/simplefb.h>
+#include <lk/font.h>
 #include <lk/device.h>
 #include <lk/log.h>
 #include <platform/bootinfo.h>
@@ -114,36 +115,45 @@ static void metadata(void)
 
 static void renderer(void)
 {
+    for (unsigned int alignment=0;alignment<3;++alignment)
     for (unsigned int format=LK_PIXEL_XRGB8888;format<=LK_PIXEL_BGRA8888;++format) {
         lk_u32 bytes=format==LK_PIXEL_RGB565 ? 2 : 4;
-        struct lk_framebuffer fb={.base=0x1000,.width=31,.height=32,
-            .stride=31*bytes+3,.size=(31*bytes+3)*32,.format=format};
-        unsigned char memory[4300]; memset(memory,0xa5,sizeof(memory));
+        struct lk_framebuffer fb={.base=0x1000,.width=32,.height=48,
+            .stride=32*bytes+(alignment ? 3 : 0),.size=(32*bytes+(alignment ? 3 : 0))*48,.format=format};
+        unsigned char backing[6600];
+        unsigned char *memory=backing+(alignment==2);
+        const lk_u32 memory_size=sizeof(backing)-(alignment==2); memset(backing,0xa5,sizeof(backing));
         struct lk_fb_console console;
         assert(!lk_simplefb_bind(&console,&fb,memory+16,fb.size,1));
-        for (lk_u32 i=0;i<sizeof(memory);++i) assert(memory[i]==0xa5); /* bind writes nothing */
+        for (lk_u32 i=0;i<memory_size;++i) assert(memory[i]==0xa5); /* bind writes nothing */
         lk_simplefb_clear(&console);
         const unsigned char bgr[]={0x20,0x18,0x10,0xff}, rgb[]={0x10,0x18,0x20,0xff}, rgb565[]={0xc4,0x10};
         const unsigned char rgba[]={0xff,0x20,0x18,0x10}, bgra[]={0xff,0x10,0x18,0x20};
         const unsigned char *background=bytes==2 ? rgb565 : format==LK_PIXEL_RGBA8888 ? rgba :
             format==LK_PIXEL_BGRA8888 ? bgra : format>=LK_PIXEL_XBGR8888 ? rgb : bgr;
         assert(!memcmp(memory+16,background,bytes));
-        lk_simplefb_puts("A",&console);
-        for (lk_u32 i=0;i<bytes;++i) assert(memory[16+2*bytes+i]==0xff); /* VGA A, first row x=2. */
+        lk_simplefb_puts("!",&console);
+        for (lk_u32 i=0;i<bytes;++i) assert(memory[16+5*fb.stride+5*bytes+i]==0xff);
+        /* Native gray edge at ! x=4,y=5 has coverage 120, unlike a scaled bitmap. */
+        const unsigned char edge[][4]={{0x89,0x85,0x80,0xff},{0x80,0x85,0x89,0xff},
+            {0x31,0x84,0,0},{0xff,0x89,0x85,0x80},{0xff,0x80,0x85,0x89}};
+        const unsigned char *aa=bytes==2 ? edge[2] : format==LK_PIXEL_RGBA8888 ? edge[3] :
+            format==LK_PIXEL_BGRA8888 ? edge[4] : format>=LK_PIXEL_XBGR8888 ? edge[1] : edge[0];
+        assert(!memcmp(memory+16+5*fb.stride+4*bytes,aa,bytes));
         assert(!memcmp(memory+16,background,bytes));
         lk_simplefb_clear(&console);
         lk_simplefb_puts("A\nB",&console);
-        unsigned char expected[16*128];
-        for (lk_u32 y=0;y<16;++y) memcpy(expected+y*31*bytes,memory+16+(16+y)*fb.stride,31*bytes);
+        unsigned char expected[24*128];
+        for (lk_u32 y=0;y<24;++y) memcpy(expected+y*32*bytes,memory+16+(24+y)*fb.stride,32*bytes);
         lk_simplefb_puts("\nC",&console); /* row B scrolls to the first line */
-        for (lk_u32 y=0;y<16;++y) assert(!memcmp(expected+y*31*bytes,memory+16+y*fb.stride,31*bytes));
+        for (lk_u32 y=0;y<24;++y) assert(!memcmp(expected+y*32*bytes,memory+16+y*fb.stride,32*bytes));
         lk_simplefb_puts("\rZ\t0123456789\n",&console);
         assert(console.row<console.rows && console.column<=console.columns);
         for (lk_u32 y=0;y<fb.height;++y) {
             for (lk_u32 x=fb.width*bytes;x<fb.stride;++x) assert(memory[16+y*fb.stride+x]==0xa5);
         }
         for (lk_u32 i=0;i<16;++i) assert(memory[i]==0xa5);
-        for (lk_u32 i=16+fb.size;i<sizeof(memory);++i) assert(memory[i]==0xa5);
+        for (lk_u32 i=16+fb.size;i<memory_size;++i) assert(memory[i]==0xa5);
         assert(lk_simplefb_bind(&console,&fb,memory+16,fb.size-1,1)<0 && !console.pixels);
         lk_simplefb_puts("detached",&console);
         assert(lk_simplefb_bind(&console,&fb,memory+16,fb.size,0)<0);
@@ -151,13 +161,46 @@ static void renderer(void)
         fb.base=~(lk_u64)0; assert(lk_simplefb_validate(&fb)<0);
         fb.base=0x1000; fb.stride=1; assert(lk_simplefb_validate(&fb)<0);
     }
-    struct lk_framebuffer fb={.base=0x1000,.width=16,.height=32,.stride=64,.size=2048,.format=LK_PIXEL_ARGB8888};
-    unsigned char scaled[2048];
+    struct lk_framebuffer fb={.base=0x1000,.width=24,.height=48,.stride=96,.size=4608,.format=LK_PIXEL_ARGB8888};
+    unsigned char scaled[4608];
     struct lk_fb_console console;
     assert(!lk_simplefb_bind(&console,&fb,scaled,sizeof(scaled),2));
-    lk_simplefb_clear(&console); lk_simplefb_puts("A",&console);
-    assert(!memcmp(scaled+16,"\xff\xff\xff\xff",4));
-    assert(!memcmp(scaled+16+fb.stride,"\xff\xff\xff\xff",4));
+    lk_simplefb_clear(&console); lk_simplefb_puts("!",&console);
+    assert(!memcmp(scaled+10*fb.stride+10*4,"\xff\xff\xff\xff",4));
+    assert(!memcmp(scaled+11*fb.stride+11*4,"\xff\xff\xff\xff",4));
+}
+
+static unsigned int presents;
+static unsigned char snapshots[4][32*48*4];
+static void record_present(void *context)
+{
+    struct lk_fb_console *console=context;
+    assert(presents<4 && !console->dirty);
+    memcpy(snapshots[presents++],(const void *)console->pixels,sizeof(snapshots[0]));
+}
+
+static void streaming(void)
+{
+    struct lk_framebuffer fb={.base=0x1000,.width=32,.height=48,.stride=128,
+        .size=128*48,.format=LK_PIXEL_ARGB8888};
+    unsigned char pixels[128*48];
+    struct lk_fb_console console;
+    assert(!lk_simplefb_bind(&console,&fb,pixels,sizeof(pixels),1));
+    lk_simplefb_clear(&console);
+    lk_simplefb_set_present(&console,record_present,&console);
+    presents=0;
+    lk_simplefb_puts("A",&console); assert(!presents); /* Fragment retained until a full line. */
+    lk_simplefb_puts("\nB\n",&console);
+    assert(presents==2 && console.row==1 && console.column==0);
+    assert(memcmp(snapshots[0],snapshots[1],24*128)); /* A then B visible, not one final batch. */
+    assert(!memcmp(snapshots[1],pixels,sizeof(pixels)));
+    lk_simplefb_puts("!",&console); assert(presents==2);
+    lk_simplefb_flush(&console); assert(presents==3);
+    lk_simplefb_flush(&console); assert(presents==3); /* No redundant clean frame. */
+    lk_simplefb_puts("!!",&console); assert(presents==4); /* Soft wrap also publishes. */
+    lk_simplefb_set_present(&console,0,0);
+    lk_simplefb_puts("\n",&console); assert(presents==4);
+    lk_log_init();
 }
 
 static void horizontal_canvas(void)
@@ -172,8 +215,8 @@ static void horizontal_canvas(void)
     struct lk_fb_console console;
     assert(!lk_simplefb_bind(&console,&canvas,memory+16,canvas.size,1));
     lk_simplefb_clear(&console);
-    for (unsigned int i=0;i<80;++i) lk_simplefb_puts("A",&console);
-    assert(!memcmp(memory+16+634*4,"\xff\xff\xff\xff",4)); /* Text crosses the half-screen seam. */
+    for (unsigned int i=0;i<80;++i) lk_simplefb_puts("!",&console);
+    assert(!memcmp(memory+16+5*canvas.stride+641*4,"\xff\xff\xff\xff",4)); /* Text crosses the half-screen seam. */
     assert(!memcmp(memory+16+1219*4,"\x20\x18\x10\xff",4)); /* Last physical column cleared. */
     for (unsigned int y=0;y<32;++y)
         for (unsigned int x=1220*4;x<canvas.stride;++x) assert(memory[16+y*canvas.stride+x]==0xa5);
@@ -197,7 +240,7 @@ static void preview(const char *path)
     unsigned char *pixels=malloc(fb.size); assert(pixels);
     struct lk_fb_console console;
     lk_log_init(); lk_puts("YukinoXNU Booted\nEarly RAM log replay\n");
-    assert(!lk_simplefb_bind(&console,&fb,pixels,fb.size,2)); lk_simplefb_clear(&console);
+    assert(!lk_simplefb_bind(&console,&fb,pixels,fb.size,1)); lk_simplefb_clear(&console);
     assert(!lk_log_attach(lk_simplefb_puts,&console));
     lk_puts("simplefb console attached\nEL1 / EL2  FDT validated\n0123456789  0xFD91F000\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n[OK] stride checked; padding preserved\n");
     FILE *file=fopen(path,"wb"); assert(file);
@@ -250,7 +293,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
-    metadata(); renderer(); horizontal_canvas();
+    metadata(); renderer(); streaming(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;
 }

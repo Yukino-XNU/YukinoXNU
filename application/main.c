@@ -15,6 +15,21 @@ static struct lk_memory_map memory_map;
 static struct lk_fb_console framebuffer_console;
 #ifdef LK_DIAGNOSTIC_DISPLAY
 static int native_present_needed;
+static lk_u32 console_frames;
+
+static void present_console(void *context)
+{
+    (void)context;
+    int status = lk_device_framebuffer_present();
+    if (!status) { ++console_frames; return; }
+    /* No sink recursion or repeated long waits if the panel stops responding.
+     * RAM/pstore logging continues without further command-panel submissions.
+     */
+    lk_simplefb_set_present(&framebuffer_console, 0, 0);
+    lk_boot_status.framebuffer_status = 4;
+    lk_debug_event("display.present.status", (lk_u64)status);
+    lk_log_write("YukinoXNU: live console refresh stopped; frame unconfirmed\n");
+}
 #endif
 
 static _Noreturn void lk_halt(void)
@@ -138,8 +153,7 @@ static void inspect_fdt(lk_u64 address)
             struct lk_memory_range pixels = {framebuffer.base, framebuffer.size};
             if (lk_memory_range_contains(bank, &pixels)) in_ram = 1;
         }
-        lk_u32 scale = framebuffer.width >= 1000 && framebuffer.height >= 1500 ? 3 :
-                       framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;
+        lk_u32 scale = LK_FONT_DEFAULT_SCALE;
         if (!in_ram || lk_simplefb_bind(&framebuffer_console, &framebuffer,
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
@@ -147,13 +161,19 @@ static void inspect_fdt(lk_u64 address)
             lk_debug_event("framebuffer.clear.begin", framebuffer.base);
             lk_simplefb_clear(&framebuffer_console);
             lk_debug_event("framebuffer.clear.end", framebuffer.size);
+#ifdef LK_DIAGNOSTIC_DISPLAY
+            if (native_present_needed)
+                lk_simplefb_set_present(&framebuffer_console, present_console, 0);
+#endif
             framebuffer_status = lk_log_attach(lk_simplefb_puts, &framebuffer_console);
+            lk_simplefb_flush(&framebuffer_console);
         }
     }
-    lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
+    if (lk_boot_status.framebuffer_status != 4)
+        lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
     if (!framebuffer_status) {
         lk_puts("YukinoXNU: simplefb console attached\n");
-        lk_puts("YukinoXNU: font=embedded-8x16 ASCII\n");
+        lk_puts("YukinoXNU: font=" LK_FONT_NAME " native-AA ASCII\n");
     }
     else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
     else lk_puts("YukinoXNU: framebuffer description refused\n");
@@ -196,15 +216,10 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY
-    if (lk_boot_status.framebuffer_status == 1 && native_present_needed) {
-        lk_puts("YukinoXNU: submitting boot console frame\n");
-        lk_debug_event("display.present.begin", 0);
-        int status = lk_device_framebuffer_present();
-        lk_debug_event("display.present.status", (lk_u64)status);
-        if (status) {
-            lk_boot_status.framebuffer_status = 4;
-            lk_log_write("YukinoXNU: display frame completion unconfirmed\n");
-        } else lk_log_write("YukinoXNU: fresh display frame completion observed\n");
+    if (native_present_needed) {
+        lk_simplefb_flush(&framebuffer_console);
+        lk_debug_event("display.console.frames", console_frames);
+        lk_device_framebuffer_diagnostics();
     }
 #endif
     lk_debug_event("halt.stage", lk_boot_status.stage);

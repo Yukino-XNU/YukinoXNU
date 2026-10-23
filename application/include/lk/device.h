@@ -23,4 +23,6 @@ int lk_device_persistent_console(const struct lk_fdt *tree, struct lk_memory_ran
  */
 int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
 int lk_device_framebuffer_present(void);
+/* One final diagnostic snapshot, outside the per-line refresh path. */
+void lk_device_framebuffer_diagnostics(void);
 #endif

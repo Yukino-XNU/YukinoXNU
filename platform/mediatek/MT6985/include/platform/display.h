@@ -49,7 +49,8 @@ int mt6985_display_canvas(struct mt6985_display_scanout *scanout,
 /* Re-arm the inherited single-frame mutex path and DCS memory-write packet.
  * An already configured companion pipe is armed first, as in BL2_EXT.
  * No CON_CTRL write: corot's verified handoff does not latch bit 1.
- * Busy waits are bounded. Zero requires a newly observed DSI FRAME_DONE;
+ * Prior CMD_DONE/FRAME_DONE are acknowledged with W0C before each START;
+ * TE and all unrelated status are preserved. Busy waits are bounded. Zero requires a newly observed DSI FRAME_DONE;
  * -5 means completion could not be confirmed. Neither proves panel visibility.
  */
 int mt6985_display_present(struct mt6985_display_scanout *scanout);
