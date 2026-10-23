@@ -16,8 +16,9 @@ int lk_device_framebuffer(const struct lk_fdt *tree, struct lk_framebuffer *fram
     /* The vendor tag is the reservation boundary, not enough to infer a mode.
      * Require explicit simplefb metadata inside this boot's vendor window.
      */
-    if (candidate.base < reserved.base || candidate.size > reserved.size ||
-        candidate.base - reserved.base > reserved.size - candidate.size) return -1;
+    struct lk_memory_range outer = {reserved.base, reserved.size};
+    struct lk_memory_range inner = {candidate.base, candidate.size};
+    if (!lk_memory_range_contains(&outer, &inner)) return -1;
     *framebuffer = candidate;
     return 0;
 }

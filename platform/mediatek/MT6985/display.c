@@ -2,91 +2,29 @@
 #include <lk/memory.h>
 #include <lk/log.h>
 
-static int equal(const char *a, const char *b)
-{
-    while (*a && *a == *b) { ++a; ++b; }
-    return *a == *b;
-}
-
-static lk_u32 be32(const unsigned char *p)
-{
-    return ((lk_u32)p[0] << 24) | ((lk_u32)p[1] << 16) | ((lk_u32)p[2] << 8) | p[3];
-}
-
-struct resource_query {
-    struct mt6985_display_resources result;
-    const unsigned char *reg;
-    lk_u32 length, seen, address_cells, size_cells, found, compatible;
-    int enabled;
-};
-
-static int collect(const struct lk_fdt_event *event, void *context)
-{
-    struct resource_query *q = context;
-    if (!event->depth && event->type == LK_FDT_PROPERTY &&
-        (equal(event->name, "#address-cells") || equal(event->name, "#size-cells"))) {
-        if (event->size != 4 || be32(event->value) != 2) return -1;
-        lk_u32 *count = equal(event->name, "#address-cells") ? &q->address_cells : &q->size_cells;
-        if ((*count)++) return -1;
-    }
-    if (event->depth != 1) return 0;
-    if (event->type == LK_FDT_NODE_BEGIN) {
-        q->reg = 0; q->length = q->seen = q->compatible = 0; q->enabled = 1;
-    } else if (event->type == LK_FDT_PROPERTY) {
-        lk_u32 bit = equal(event->name, "reg") ? 1 : equal(event->name, "compatible") ? 2 :
-                     equal(event->name, "status") ? 4 : 0;
-        if (!bit) return 0;
-        if (q->seen & bit) return -1;
-        q->seen |= bit;
-        if (bit == 1) { q->reg = event->value; q->length = event->size; }
-        else if (bit == 4) {
-            q->enabled = (event->size == 5 && equal((const char *)event->value, "okay")) ||
-                         (event->size == 3 && equal((const char *)event->value, "ok"));
-        } else {
-            for (lk_u32 at = 0; at < event->size;) {
-                lk_u32 end = at;
-                while (end < event->size && event->value[end]) ++end;
-                if (end == at || end == event->size) return -1;
-                const char *s = (const char *)event->value + at;
-                if (equal(s, "mediatek,mt6985-disp-ovl")) q->compatible |= 1;
-                if (equal(s, "mediatek,mt6985-dsi")) q->compatible |= 2;
-                if (equal(s, "mediatek,mt6985-disp-mutex")) q->compatible |= 4;
-                at = end + 1;
-            }
-        }
-    } else if (event->type == LK_FDT_NODE_END && q->enabled && q->compatible) {
-        if (!q->reg || q->length < 16 || q->length % 16 || be32(q->reg)) return -1;
-        lk_u32 base = be32(q->reg + 4), bit = 0;
-        struct lk_memory_range *range = 0;
-        if (q->compatible == 1 && base == 0x14402000) { bit = 1; range = &q->result.ovl; }
-        else if (q->compatible == 2 && base == 0x1400d000) { bit = 2; range = &q->result.dsi; }
-        else if (q->compatible == 4 && base == 0x14001000) { bit = 4; range = &q->result.mutex; }
-        else return 0; /* Other OVL/DSI instances are not probed or powered up. */
-        if ((q->found & bit) || be32(q->reg + 8) || be32(q->reg + 12) != 0x1000) return -1;
-        if (bit != 4 && q->length != 16) return -1;
-        if (bit == 4) {
-            if (q->length != 64) return -1;
-            const lk_u32 banks[] = {0x14001000, 0x14201000, 0x14401000, 0x14601000};
-            for (lk_u32 i = 0; i < 4; ++i) {
-                const unsigned char *p = q->reg + i * 16;
-                if (be32(p) || be32(p + 4) != banks[i] || be32(p + 8) || be32(p + 12) != 0x1000)
-                    return -1;
-            }
-            q->result.ovl_mutex = (struct lk_memory_range){0x14401000, 0x1000};
-        }
-        q->found |= bit;
-        *range = (struct lk_memory_range){base, 0x1000};
-    }
-    return 0;
-}
-
 int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_resources *resources)
 {
     if (!tree || !resources) return -1;
-    struct resource_query q = {0};
-    if (lk_fdt_visit(tree, collect, &q) || !q.address_cells || !q.size_cells) return -1;
-    if (q.found != 7) return -2;
-    *resources = q.result;
+    struct mt6985_display_resources result;
+    struct lk_memory_range banks[4];
+    lk_u32 count;
+    int status = lk_fdt_root_resources(tree, "mediatek,mt6985-disp-ovl", 0x14402000,
+                                       banks, 4, &count);
+    if (status) return status;
+    if (count != 1 || banks[0].size != 0x1000) return -1;
+    result.ovl = banks[0];
+    status = lk_fdt_root_resources(tree, "mediatek,mt6985-dsi", 0x1400d000, banks, 4, &count);
+    if (status) return status;
+    if (count != 1 || banks[0].size != 0x1000) return -1;
+    result.dsi = banks[0];
+    status = lk_fdt_root_resources(tree, "mediatek,mt6985-disp-mutex", 0x14001000, banks, 4, &count);
+    if (status) return status;
+    if (count != 4) return -1;
+    const lk_u64 expected[] = {0x14001000, 0x14201000, 0x14401000, 0x14601000};
+    for (lk_u32 i = 0; i < 4; ++i)
+        if (banks[i].base != expected[i] || banks[i].size != 0x1000) return -1;
+    result.mutex = banks[0]; result.ovl_mutex = banks[2];
+    *resources = result;
     return 0;
 }
 
@@ -212,8 +150,9 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     else if (format == 3) fb.format = swapped ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888;
     else return refuse(s, MT6985_DISPLAY_FORMAT);
     fb.size = (lk_u64)fb.stride * fb.height;
-    if (lk_simplefb_validate(&fb) || fb.base < reserved->base || fb.size > reserved->size ||
-        fb.base - reserved->base > reserved->size - fb.size) return refuse(s, MT6985_DISPLAY_BOUNDS);
+    struct lk_memory_range pixels = {fb.base, fb.size};
+    if (lk_simplefb_validate(&fb) || !lk_memory_range_contains(reserved, &pixels))
+        return refuse(s, MT6985_DISPLAY_BOUNDS);
     for (lk_u32 id = 0; id < 10; ++id) {
         lk_u32 offset = id * 0x20;
         if (!(read_reg(v.mutex, 0x30 + offset) & (1U << 20)) ||

@@ -86,8 +86,7 @@ static void inspect_fdt(lk_u64 address)
         int in_ram = 0;
         for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
             const struct lk_memory_range *bank = &memory_map.banks[i];
-            if (persistent.base >= bank->base && persistent.size <= bank->size &&
-                persistent.base - bank->base <= bank->size - persistent.size) in_ram = 1;
+            if (lk_memory_range_contains(bank, &persistent)) in_ram = 1;
         }
         if (!in_ram) persistent_status = -1;
         for (lk_u32 i = 0; i < extra_count; ++i) {
@@ -135,8 +134,8 @@ static void inspect_fdt(lk_u64 address)
         int in_ram = 0;
         for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
             const struct lk_memory_range *bank = &memory_map.banks[i];
-            if (framebuffer.base >= bank->base && framebuffer.size <= bank->size &&
-                framebuffer.base - bank->base <= bank->size - framebuffer.size) in_ram = 1;
+            struct lk_memory_range pixels = {framebuffer.base, framebuffer.size};
+            if (lk_memory_range_contains(bank, &pixels)) in_ram = 1;
         }
         lk_u32 scale = framebuffer.width >= 1000 && framebuffer.height >= 1500 ? 4 :
                        framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;

@@ -15,6 +15,8 @@ struct lk_fdt {
     lk_u32 reserve_count;
 };
 
+struct lk_memory_range;
+
 enum lk_fdt_event_type { LK_FDT_NODE_BEGIN, LK_FDT_PROPERTY, LK_FDT_NODE_END };
 
 struct lk_fdt_event {
@@ -37,3 +39,12 @@ int lk_fdt_chosen_property(const struct lk_fdt *tree, const char *name,
                            const unsigned char **value, lk_u32 *size);
 int lk_fdt_reservation(const struct lk_fdt *tree, lk_u32 index,
                        lk_u64 *address, lk_u64 *size);
+/* Find one enabled direct child of the root by compatible and first reg
+ * address. Explicit one/two-cell root addresses and sizes are supported.
+ * Nested buses require address translation and are deliberately not searched.
+ * Returns -2 if absent, -1 for malformed/duplicate input or insufficient space.
+ * Count is zero on failure; output ranges are only written on success.
+ */
+int lk_fdt_root_resources(const struct lk_fdt *tree, const char *compatible,
+                          lk_u64 first_address, struct lk_memory_range *ranges,
+                          lk_u32 capacity, lk_u32 *count);

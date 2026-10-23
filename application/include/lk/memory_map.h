@@ -11,6 +11,17 @@ struct lk_memory_range {
     lk_u64 size;
 };
 
+/* Non-empty, non-wrapping intervals, with no physical memory access. */
+static inline int lk_memory_range_contains(const struct lk_memory_range *outer,
+                                           const struct lk_memory_range *inner)
+{
+    return outer && inner && outer->size && inner->size &&
+           outer->size <= ~(lk_u64)0 - outer->base &&
+           inner->size <= ~(lk_u64)0 - inner->base &&
+           inner->base >= outer->base && inner->size <= outer->size &&
+           inner->base - outer->base <= outer->size - inner->size;
+}
+
 struct lk_memory_map {
     struct lk_memory_range banks[LK_MEMORY_MAX_BANKS];
     struct lk_memory_range reserved[LK_MEMORY_MAX_RESERVED];

@@ -49,13 +49,16 @@ static void number(const char *name, lk_u32 value)
 }
 
 enum { WRONG_BASE=1, SHORT_REG=2, DISABLED_NODE=4, DUP_NODE=8,
-       WRONG_COMPATIBLE=16, WRONG_ROOT_CELLS=32, NO_REG=64, BAD_STRINGS=128 };
+       WRONG_COMPATIBLE=16, WRONG_ROOT_CELLS=32, NO_REG=64, BAD_STRINGS=128,
+       ONE_CELL=256, NESTED_NODE=512, ZERO_SIZE=1024 };
 
 static unsigned int fixture(unsigned int flags)
 {
     used = strings_used = 0;
     memset(structure,0,sizeof(structure)); memset(strings,0,sizeof(strings)); memset(blob,0,sizeof(blob));
-    begin(""); number("#address-cells",flags & WRONG_ROOT_CELLS ? 1 : 2); number("#size-cells",2);
+    begin(""); number("#address-cells",flags & (WRONG_ROOT_CELLS|ONE_CELL) ? 1 : 2);
+    number("#size-cells",flags & ONE_CELL ? 1 : 2);
+    if (flags & NESTED_NODE) begin("bus");
     const char *names[]={"ovl@14402000","dsi@1400d000","mutex@14001000"};
     const char *compat[]={"mediatek,mt6985-disp-ovl","mediatek,mt6985-dsi","mediatek,mt6985-disp-mutex"};
     const lk_u32 bases[]={0x14402000,0x1400d000,0x14001000};
@@ -64,14 +67,16 @@ static unsigned int fixture(unsigned int flags)
         const char *s=flags&WRONG_COMPATIBLE ? "other" : compat[i];
         prop("compatible",s,strlen(s)+1-(!!(flags&BAD_STRINGS)));
         unsigned char regs[64]={0};
+        unsigned int stride=flags&ONE_CELL ? 8 : 16;
         for (unsigned int j=0;j<(i==2 ? 4U : 1U);++j) {
-            write32(regs+j*16+4,bases[i]+j*0x200000+(flags&WRONG_BASE ? 4 : 0));
-            write32(regs+j*16+12,flags&SHORT_REG ? 4 : 0x1000);
+            write32(regs+j*stride+(stride==8 ? 0 : 4),bases[i]+j*0x200000+(flags&WRONG_BASE ? 4 : 0));
+            write32(regs+j*stride+(stride==8 ? 4 : 12),flags&ZERO_SIZE ? 0 : flags&SHORT_REG ? 4 : 0x1000);
         }
-        if (!(flags&NO_REG)) prop("reg",regs,i==2 ? 64 : 16);
+        if (!(flags&NO_REG)) prop("reg",regs,(i==2 ? 4 : 1)*stride);
         if (flags&DISABLED_NODE) prop("status","disabled",9);
         emit(2);
     }
+    if (flags & NESTED_NODE) emit(2);
     emit(2); emit(9);
     unsigned int strings_offset=56+used;
     write32(blob,0xd00dfeed); write32(blob+4,strings_offset+strings_used);
@@ -148,6 +153,24 @@ int main(int argc,char **argv)
     for (unsigned int flag=1;flag<=BAD_STRINGS;flag<<=1) {
         size=fixture(flag); assert(!lk_fdt_open(blob,size,&tree));
         assert(mt6985_display_resources(&tree,&resources)<0);
+    }
+    struct lk_memory_range regs[4], original[4];
+    lk_u32 count;
+    for (unsigned int flags=0;flags<=ONE_CELL;flags+=ONE_CELL) {
+        size=fixture(flags); assert(!lk_fdt_open(blob,size,&tree));
+        assert(!lk_fdt_root_resources(&tree,"mediatek,mt6985-disp-mutex",0x14001000,regs,4,&count));
+        assert(count==4 && regs[2].base==0x14401000 && regs[2].size==0x1000);
+        memcpy(original,regs,sizeof(regs));
+        assert(lk_fdt_root_resources(&tree,"mediatek,mt6985-disp-mutex",0x14001000,regs,3,&count)==-1);
+        assert(!count && !memcmp(regs,original,sizeof(regs)));
+        assert(lk_fdt_root_resources(&tree,"mediatek,mt6985-disp-mutex",0x14001004,regs,4,&count)==-2);
+        assert(!count && !memcmp(regs,original,sizeof(regs)));
+    }
+    const unsigned int invalid[]={NESTED_NODE,ZERO_SIZE,DUP_NODE};
+    for (unsigned int i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+        size=fixture(invalid[i]); assert(!lk_fdt_open(blob,size,&tree));
+        assert(lk_fdt_root_resources(&tree,"mediatek,mt6985-disp-ovl",0x14402000,regs,4,&count)<0);
+        assert(!count && !memcmp(regs,original,sizeof(regs)));
     }
     struct mt6985_display_scanout s;
     setup(); memcpy(saved,words,sizeof(words));

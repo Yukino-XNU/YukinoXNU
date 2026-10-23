@@ -222,6 +222,15 @@ static void persistent_profile_tests(void)
 
 int main(int argc, char **argv)
 {
+    struct lk_memory_range outer={0x1000,0x1000}, inner={0x1000,0x1000};
+    assert(lk_memory_range_contains(&outer,&inner));
+    inner=(struct lk_memory_range){0x1800,0x800}; assert(lk_memory_range_contains(&outer,&inner));
+    inner.size++; assert(!lk_memory_range_contains(&outer,&inner));
+    inner=(struct lk_memory_range){0xfff,1}; assert(!lk_memory_range_contains(&outer,&inner));
+    inner=(struct lk_memory_range){0x1000,0}; assert(!lk_memory_range_contains(&outer,&inner));
+    outer=(struct lk_memory_range){~(lk_u64)0-3,8}; inner=outer;
+    assert(!lk_memory_range_contains(&outer,&inner));
+    assert(!lk_memory_range_contains(0,&inner));
     if (argc == 2) {
         FILE *file = fopen(argv[1], "rb"); assert(file);
         unsigned char *data = malloc(LK_FDT_MAX_SIZE + 1); assert(data);
