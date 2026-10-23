@@ -20,6 +20,7 @@ class PstoreLogTest(unittest.TestCase):
         result = log.decode(b"plain console\n" + frame(b"123456789", 0))
         self.assertEqual(result["crc32"], "cbf43926")
         self.assertFalse(result["recovered"])
+        self.assertEqual(log.decode(frame(b"123456789", 4))["text"], "123456789")
 
     def test_all_five_copies_damaged_but_majority_verified(self):
         copies = []
@@ -37,6 +38,18 @@ class PstoreLogTest(unittest.TestCase):
         copies[1][25 + 64] ^= 8
         result = log.decode(b"".join(bytes(copy) for copy in copies))
         self.assertEqual(result["text"].encode(), self.raw)
+
+    def test_corrupt_magic_and_crc_header_still_uses_all_five_copies(self):
+        copies = []
+        for copy in range(5):
+            data = bytearray(frame(self.raw, copy))
+            data[25 + copy * 5] ^= 1
+            if copy == 2:
+                data[2] ^= 2; data[19] ^= 0x40
+            copies.append(bytes(data))
+        result = log.decode(b"".join(copies))
+        self.assertEqual(result["text"].encode(), self.raw)
+        self.assertTrue(result["recovered"])
 
     def test_unrecoverable_is_not_published(self):
         copies = []
