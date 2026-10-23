@@ -21,5 +21,9 @@ void lk_log_init(void);
 /* RAM only: usable by exception handling without touching platform MMIO. */
 void lk_log_write(const char *text);
 void lk_log_hex(lk_u64 value);
+/* Optional additional console. Replays the retained prefix before attaching;
+ * sink must not call back into lk_puts. Passing NULL detaches it.
+ */
+int lk_log_attach(void (*sink)(const char *text, void *context), void *context);
 /* Record first, then send to the platform console. */
 void lk_puts(const char *text);

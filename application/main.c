@@ -9,6 +9,7 @@ extern char __image_end[] __attribute__((visibility("hidden")));
 
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
+static struct lk_fb_console framebuffer_console;
 
 static _Noreturn void lk_halt(void)
 {
@@ -23,6 +24,7 @@ static void inspect_fdt(lk_u64 address)
     struct lk_fdt tree;
     lk_boot_status.fdt_status = 1;
     lk_boot_status.memory_status = 1;
+    lk_boot_status.framebuffer_status = 0;
     if (!address || (address & 7) ||
         lk_fdt_open((const void *)(lk_uptr)address, LK_FDT_MAX_SIZE, &tree)) {
         lk_puts("lk: invalid bootloader FDT\n");
@@ -49,6 +51,19 @@ static void inspect_fdt(lk_u64 address)
         extra[extra_count++] = (struct lk_memory_range){start, end - start};
         lk_puts("lk: initrd located (not loaded)\n");
     }
+    struct lk_framebuffer framebuffer;
+    int framebuffer_status = lk_device_framebuffer(&tree, &framebuffer);
+    if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
+    if (!framebuffer_status) {
+        for (lk_u32 i = 0; i < extra_count; ++i) {
+            if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
+                (framebuffer.base < extra[i].base + extra[i].size &&
+                 extra[i].base < framebuffer.base + framebuffer.size)) framebuffer_status = -1;
+        }
+        if (!framebuffer_status) {
+            extra[extra_count++] = (struct lk_memory_range){framebuffer.base, framebuffer.size};
+        }
+    }
     if (lk_platform_reserved(&tree, extra + extra_count, 8 - extra_count, &platform_count) ||
         platform_count > 8 - extra_count ||
         lk_device_memory_discover(&tree, extra, extra_count + platform_count, &memory_map)) {
@@ -66,6 +81,25 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.candidate_size = candidate.size;
     }
     lk_puts("lk: memory map planned (no allocation)\n");
+    if (!framebuffer_status) {
+        int in_ram = 0;
+        for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
+            const struct lk_memory_range *bank = &memory_map.banks[i];
+            if (framebuffer.base >= bank->base && framebuffer.size <= bank->size &&
+                framebuffer.base - bank->base <= bank->size - framebuffer.size) in_ram = 1;
+        }
+        lk_u32 scale = framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;
+        if (!in_ram || lk_simplefb_bind(&framebuffer_console, &framebuffer,
+                (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
+            framebuffer_status = -1;
+        } else {
+            lk_simplefb_clear(&framebuffer_console);
+            framebuffer_status = lk_log_attach(lk_simplefb_puts, &framebuffer_console);
+        }
+    }
+    lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
+    if (!framebuffer_status) lk_puts("lk: simplefb console attached\n");
+    else if (framebuffer_status != -2) lk_puts("lk: framebuffer description refused\n");
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,

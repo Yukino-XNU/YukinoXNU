@@ -99,11 +99,20 @@ out/tests/log_test: build/tests/log_test.c application/log/log.c application/inc
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c -o $@
 
-test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/log_test
+SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c \
+                         application/fdt/fdt.c application/log/log.c \
+                         platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
+out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
+
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/log_test out/tests/simplefb_test
 	./out/tests/fdt_test
 	./out/tests/memory_test
 	./out/tests/bootinfo_test
 	./out/tests/log_test
+	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py
 	python3 build/tests/test_inspect_lk.py
 	python3 build/tests/test_log.py
@@ -112,10 +121,14 @@ boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
 	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output $(OUT)/boot.img
 
-smoke:
+smoke: out/tests/simplefb_test
 	$(MAKE) DEVICE=qemu-virt all out/qemu-virt/$(TOOLCHAIN)/exception.bin
 	python3 build/smoke.py out/qemu-virt/$(TOOLCHAIN)/lk.bin
 	python3 build/smoke.py --exception out/qemu-virt/$(TOOLCHAIN)/exception.bin
+	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
+	python3 build/smoke.py --framebuffer --dtb out/tests/simplefb.dtb out/qemu-virt/$(TOOLCHAIN)/lk.bin
+	./out/tests/simplefb_test --overlap-dtb out/tests/simplefb-overlap.dtb
+	python3 build/smoke.py --reject-framebuffer --dtb out/tests/simplefb-overlap.dtb out/qemu-virt/$(TOOLCHAIN)/lk.bin
 
 clean:
 	rm -rf -- $(OUT)

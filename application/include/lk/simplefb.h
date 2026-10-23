@@ -1,0 +1,36 @@
+#pragma once
+
+#include <lk/fdt.h>
+
+enum lk_pixel_format {
+    LK_PIXEL_XRGB8888 = 1, LK_PIXEL_ARGB8888,
+    LK_PIXEL_XBGR8888, LK_PIXEL_ABGR8888, LK_PIXEL_RGB565,
+};
+
+struct lk_framebuffer {
+    lk_u64 base, size;
+    lk_u32 width, height, stride;
+    enum lk_pixel_format format;
+};
+
+struct lk_fb_console {
+    struct lk_framebuffer framebuffer;
+    volatile unsigned char *pixels;
+    lk_u32 column, row, columns, rows, scale;
+};
+
+/* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
+ * No clock, regulator, display-controller or panel initialization is performed.
+ * Returns -2 when absent, -3 for unsupported metadata, -1 for invalid metadata.
+ */
+int lk_simplefb_from_fdt(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
+int lk_simplefb_validate(const struct lk_framebuffer *framebuffer);
+
+/* Bind an already mapped scanout buffer without writing it. Caller establishes
+ * ownership, address mapping, display scanout and cache visibility beforehand.
+ */
+int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer *framebuffer,
+                     void *mapping, lk_u64 mapping_size, lk_u32 scale);
+void lk_simplefb_clear(struct lk_fb_console *console);
+/* Suitable for lk_log_attach; single CPU, no allocation, no hardware refresh. */
+void lk_simplefb_puts(const char *text, void *context) __attribute__((visibility("hidden")));

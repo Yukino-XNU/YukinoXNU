@@ -1,4 +1,4 @@
 SOC_VENDOR := qemu
 SOC := virt
-APPLICATION_MODULES := runtime fdt memory log
-DEVICE_SOURCES := devices/qemu-virt/memory_map.c
+APPLICATION_MODULES := runtime fdt memory log simplefb
+DEVICE_SOURCES := devices/qemu-virt/memory_map.c devices/qemu-virt/framebuffer.c

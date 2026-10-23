@@ -31,6 +31,8 @@ struct lk_boot_status {
     lk_u64 dynamic_requests;
     lk_u64 candidate_base;
     lk_u64 candidate_size;
+    /* 0: not attempted, 1: attached, 2: absent, 3: refused. */
+    lk_u64 framebuffer_status;
 };
 
 extern volatile struct lk_boot_status lk_boot_status __attribute__((visibility("hidden")));

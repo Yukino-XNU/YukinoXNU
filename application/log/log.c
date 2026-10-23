@@ -2,6 +2,8 @@
 #include <lk/platform.h>
 
 volatile struct lk_log_record lk_log_record;
+static void (*console_sink)(const char *, void *);
+static void *console_context;
 
 _Static_assert(__builtin_offsetof(struct lk_log_record, text) == 32, "log wire header");
 _Static_assert(sizeof(struct lk_log_record) == 32 + LK_LOG_CAPACITY, "log wire size");
@@ -9,6 +11,8 @@ _Static_assert(sizeof(struct lk_log_record) == 32 + LK_LOG_CAPACITY, "log wire s
 void lk_log_init(void)
 {
     lk_log_record.magic = 0;
+    console_sink = 0;
+    console_context = 0;
     lk_log_record.version = 1;
     lk_log_record.header_size = 32;
     lk_log_record.capacity = LK_LOG_CAPACITY;
@@ -46,4 +50,26 @@ void lk_puts(const char *text)
     if (!text) return;
     lk_log_write(text);
     lk_platform_puts(text);
+    if (console_sink) console_sink(text, console_context);
+}
+
+int lk_log_attach(void (*sink)(const char *text, void *context), void *context)
+{
+    console_sink = 0;
+    console_context = 0;
+    if (!sink) return 0;
+    if (lk_log_record.magic != LK_LOG_MAGIC || lk_log_record.length > LK_LOG_CAPACITY) return -1;
+    lk_u32 length = lk_log_record.length;
+    char chunk[65];
+    for (lk_u32 at = 0; at < length;) {
+        lk_u32 count = length - at;
+        if (count > sizeof(chunk) - 1) count = sizeof(chunk) - 1;
+        for (lk_u32 i = 0; i < count; ++i) chunk[i] = lk_log_record.text[at + i];
+        chunk[count] = 0;
+        sink(chunk, context);
+        at += count;
+    }
+    console_context = context;
+    console_sink = sink;
+    return 0;
 }

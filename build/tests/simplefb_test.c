@@ -1,0 +1,206 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <lk/simplefb.h>
+#include <lk/device.h>
+#include <lk/log.h>
+
+static unsigned char blob[8192], strings[2048];
+static lk_u32 at, names_size;
+enum { DISABLED=1, NO_STRIDE=2, DUPLICATE=4, PHANDLE=8, TRANSLATED=16,
+       MULTIPLE=32, BAD_FORMAT=64, OUTSIDE=128, BAD_REG=256 };
+
+static void be32(unsigned char *p, lk_u32 value)
+{
+    p[0]=value>>24; p[1]=value>>16; p[2]=value>>8; p[3]=value;
+}
+
+static void word(lk_u32 value) { be32(blob + at, value); at += 4; }
+static void begin(const char *name)
+{
+    word(1); size_t size=strlen(name)+1;
+    memcpy(blob+at,name,size); at=(at+size+3)&~3U;
+}
+static void prop(const char *name, const void *value, lk_u32 size)
+{
+    lk_u32 offset=names_size;
+    size_t length=strlen(name)+1;
+    assert(names_size+length < sizeof(strings));
+    memcpy(strings+names_size,name,length); names_size+=length;
+    word(3); word(size); word(offset);
+    assert(at+size < sizeof(blob));
+    memcpy(blob+at,value,size); at=(at+size+3)&~3U;
+}
+static void number(const char *name, lk_u32 value)
+{
+    unsigned char data[4]; be32(data,value); prop(name,data,4);
+}
+static void reg(const char *name, lk_u64 base, lk_u64 size, lk_u32 width)
+{
+    unsigned char data[16];
+    for (lk_u32 i=0;i<width;++i) {
+        be32(data+i*4,base>>(32*(width-1-i)));
+        be32(data+(width+i)*4,size>>(32*(width-1-i)));
+    }
+    prop(name,data,width*8);
+}
+static lk_u32 fixture(lk_u32 width, lk_u64 base, lk_u32 flags)
+{
+    memset(blob,0,sizeof(blob)); names_size=0; at=56;
+    begin(""); number("#address-cells",2); number("#size-cells",2);
+    begin("memory@40000000"); prop("device_type","memory",7);
+    reg("reg",0x40000000,0x8000000,2); word(2);
+    begin("chosen"); number("#address-cells",width); number("#size-cells",width);
+    if (flags&TRANSLATED) number("ranges",1);
+    unsigned char tag[32]={0};
+    lk_u64 tag_base=flags&OUTSIDE ? base-0x50000 : base;
+    for (lk_u32 i=0;i<8;++i) tag[i]=tag_base>>(i*8);
+    tag[8]=1; tag[18]=4; /* native LE VRAM size 0x40000 */
+    memcpy(tag+20,"test-panel",11);
+    prop("atag,videolfb",tag,sizeof(tag));
+    number("atag,videolfb-fb_base_l",tag_base);
+    number("atag,videolfb-fb_base_h",tag_base>>32);
+    number("atag,videolfb-vramSize",0x40000);
+    for (lk_u32 i=0;i<((flags&MULTIPLE)?2U:1U);++i) {
+        char name[40];
+        snprintf(name,sizeof(name),"framebuffer@%llx",(unsigned long long)(base+i*0x30000));
+        begin(name);
+        prop("compatible","simple-framebuffer",sizeof("simple-framebuffer"));
+        if (flags&DISABLED) prop("status","disabled",9);
+        reg("reg",base+i*0x30000,1296*128,width);
+        if (flags&BAD_REG) number("reg",0);
+        number("width",320); number("height",128);
+        if (flags&DUPLICATE) number("width",320);
+        if (!(flags&NO_STRIDE)) number("stride",1296);
+        prop("format",flags&BAD_FORMAT ? "unknown!" : "a8r8g8b8",9);
+        if (flags&PHANDLE) number("memory-region",1);
+        word(2);
+    }
+    word(2); word(2); word(9);
+    lk_u32 structure_end=at;
+    memcpy(blob+at,strings,names_size); at+=names_size;
+    be32(blob,0xd00dfeed); be32(blob+4,at);
+    be32(blob+8,56); be32(blob+12,structure_end); be32(blob+16,40);
+    be32(blob+20,17); be32(blob+24,16);
+    be32(blob+32,names_size); be32(blob+36,structure_end-56);
+    return at;
+}
+
+static void metadata(void)
+{
+    struct lk_fdt tree;
+    struct lk_framebuffer fb;
+    for (lk_u32 width=1;width<=2;++width) {
+        lk_u64 base=width==1 ? 0x47000000 : 0x147000000ULL;
+        lk_u32 size=fixture(width,base,0);
+        assert(!lk_fdt_open(blob,size,&tree));
+        assert(!lk_simplefb_from_fdt(&tree,&fb));
+        assert(fb.base==base && fb.size==1296*128 && fb.width==320 && fb.stride==1296);
+        assert(!lk_device_framebuffer(&tree,&fb));
+    }
+    const lk_u32 flags[]={DISABLED,NO_STRIDE,DUPLICATE,PHANDLE,TRANSLATED,MULTIPLE,BAD_FORMAT,BAD_REG};
+    for (lk_u32 i=0;i<sizeof(flags)/sizeof(flags[0]);++i) {
+        lk_u32 size=fixture(2,0x47000000,flags[i]);
+        assert(!lk_fdt_open(blob,size,&tree));
+        assert(lk_simplefb_from_fdt(&tree,&fb)<0);
+    }
+    lk_u32 size=fixture(2,0x47050000,OUTSIDE);
+    assert(!lk_fdt_open(blob,size,&tree));
+    assert(!lk_simplefb_from_fdt(&tree,&fb));
+    assert(lk_device_framebuffer(&tree,&fb)<0);
+}
+
+static void renderer(void)
+{
+    for (unsigned int format=LK_PIXEL_XRGB8888;format<=LK_PIXEL_RGB565;++format) {
+        lk_u32 bytes=format==LK_PIXEL_RGB565 ? 2 : 4;
+        struct lk_framebuffer fb={.base=0x1000,.width=31,.height=16,
+            .stride=31*bytes+3,.size=(31*bytes+3)*16,.format=format};
+        unsigned char memory[2200]; memset(memory,0xa5,sizeof(memory));
+        struct lk_fb_console console;
+        assert(!lk_simplefb_bind(&console,&fb,memory+16,fb.size,1));
+        for (lk_u32 i=0;i<sizeof(memory);++i) assert(memory[i]==0xa5); /* bind writes nothing */
+        lk_simplefb_clear(&console);
+        const unsigned char bgr[]={0x20,0x18,0x10,0xff}, rgb[]={0x10,0x18,0x20,0xff}, rgb565[]={0xc4,0x10};
+        const unsigned char *background=bytes==2 ? rgb565 : format>=LK_PIXEL_XBGR8888 ? rgb : bgr;
+        assert(!memcmp(memory+16,background,bytes));
+        lk_simplefb_puts("A",&console);
+        for (lk_u32 i=0;i<bytes;++i) assert(memory[16+bytes+i]==0xff); /* A top row, x=1 */
+        assert(!memcmp(memory+16,background,bytes));
+        lk_simplefb_clear(&console);
+        lk_simplefb_puts("A\nB",&console);
+        unsigned char expected[8*128];
+        for (lk_u32 y=0;y<8;++y) memcpy(expected+y*31*bytes,memory+16+(8+y)*fb.stride,31*bytes);
+        lk_simplefb_puts("\nC",&console); /* row B scrolls to the first line */
+        for (lk_u32 y=0;y<8;++y) assert(!memcmp(expected+y*31*bytes,memory+16+y*fb.stride,31*bytes));
+        lk_simplefb_puts("\rZ\t0123456789\n",&console);
+        assert(console.row<console.rows && console.column<=console.columns);
+        for (lk_u32 y=0;y<fb.height;++y) {
+            for (lk_u32 x=fb.width*bytes;x<fb.stride;++x) assert(memory[16+y*fb.stride+x]==0xa5);
+        }
+        for (lk_u32 i=0;i<16;++i) assert(memory[i]==0xa5);
+        for (lk_u32 i=16+fb.size;i<sizeof(memory);++i) assert(memory[i]==0xa5);
+        assert(lk_simplefb_bind(&console,&fb,memory+16,fb.size-1,1)<0 && !console.pixels);
+        lk_simplefb_puts("detached",&console);
+        assert(lk_simplefb_bind(&console,&fb,memory+16,fb.size,0)<0);
+        assert(lk_simplefb_bind(&console,&fb,memory+16,fb.size,4)<0);
+        fb.base=~(lk_u64)0; assert(lk_simplefb_validate(&fb)<0);
+        fb.base=0x1000; fb.stride=1; assert(lk_simplefb_validate(&fb)<0);
+    }
+    struct lk_framebuffer fb={.base=0x1000,.width=12,.height=16,.stride=48,.size=768,.format=LK_PIXEL_ARGB8888};
+    unsigned char scaled[768];
+    struct lk_fb_console console;
+    assert(!lk_simplefb_bind(&console,&fb,scaled,sizeof(scaled),2));
+    lk_simplefb_clear(&console); lk_simplefb_puts("A",&console);
+    assert(!memcmp(scaled+8,"\xff\xff\xff\xff",4));
+    assert(!memcmp(scaled+8+fb.stride,"\xff\xff\xff\xff",4));
+}
+
+void lk_platform_puts(const char *text) { (void)text; }
+
+static void preview(const char *path)
+{
+    struct lk_framebuffer fb={.base=0x1000,.width=640,.height=192,.stride=2576,.size=2576*192,.format=LK_PIXEL_ARGB8888};
+    unsigned char *pixels=malloc(fb.size); assert(pixels);
+    struct lk_fb_console console;
+    lk_log_init(); lk_puts("YukinoXNU / lk\nEarly RAM log replay\n");
+    assert(!lk_simplefb_bind(&console,&fb,pixels,fb.size,2)); lk_simplefb_clear(&console);
+    assert(!lk_log_attach(lk_simplefb_puts,&console));
+    lk_puts("simplefb console attached\nEL1 / EL2  FDT validated\n0123456789  0xFD91F000\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n[OK] stride checked; padding preserved\n");
+    FILE *file=fopen(path,"wb"); assert(file);
+    fprintf(file,"P6\n%u %u\n255\n",fb.width,fb.height);
+    for (lk_u32 y=0;y<fb.height;++y) for (lk_u32 x=0;x<fb.width;++x) {
+        unsigned char *p=pixels+y*fb.stride+x*4;
+        unsigned char rgb[]={p[2],p[1],p[0]}; assert(fwrite(rgb,1,3,file)==3);
+    }
+    assert(!fclose(file)); lk_log_init(); free(pixels);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc==4 && !strcmp(argv[1],"--render")) {
+        char text[LK_LOG_CAPACITY+1];
+        FILE *file=fopen(argv[2],"rb"); assert(file);
+        size_t length=fread(text,1,LK_LOG_CAPACITY,file); assert(!ferror(file));
+        assert(!fclose(file)); text[length]=0;
+        struct lk_framebuffer fb={.base=0x47000000,.width=320,.height=128,
+            .stride=1296,.size=1296*128,.format=LK_PIXEL_ARGB8888};
+        unsigned char *pixels=calloc(1,fb.size); assert(pixels);
+        struct lk_fb_console console;
+        assert(!lk_simplefb_bind(&console,&fb,pixels,fb.size,1));
+        lk_simplefb_clear(&console); lk_simplefb_puts(text,&console);
+        file=fopen(argv[3],"wb"); assert(file);
+        assert(fwrite(pixels,1,fb.size,file)==fb.size); assert(!fclose(file));
+        free(pixels); return 0;
+    }
+    if (argc==3 && (!strcmp(argv[1],"--dtb") || !strcmp(argv[1],"--overlap-dtb"))) {
+        lk_u32 size=fixture(2,!strcmp(argv[1],"--dtb") ? 0x47000000 : 0x40080000,0);
+        FILE *file=fopen(argv[2],"wb"); assert(file);
+        assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
+    }
+    if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
+    metadata(); renderer();
+    puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
+    return 0;
+}

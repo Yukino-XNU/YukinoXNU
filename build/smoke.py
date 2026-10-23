@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 
-def snapshot(qmp_path, destination, image):
+def snapshot(qmp_path, destination, image, framebuffer=None):
     # These addresses describe QEMU virt's arm64 -kernel loader, never corot.
     data = image.read_bytes()
     text_offset, size = struct.unpack_from("<QQ", data, 8)
@@ -36,13 +36,24 @@ def snapshot(qmp_path, destination, image):
             execute("stop")
             execute("pmemsave", {"val": 0x40000000 + text_offset, "size": size,
                                 "filename": str(destination.resolve())})
+            if framebuffer:
+                # Synthetic simplefb_test fixture, independent of phone addresses.
+                execute("pmemsave", {"val": 0x47000000, "size": 1296 * 128,
+                                    "filename": str(framebuffer.resolve())})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--exception", action="store_true", help="test the isolated BRK fixture")
+    parser.add_argument("--framebuffer", action="store_true", help="test the synthetic RAM framebuffer")
+    parser.add_argument("--reject-framebuffer", action="store_true", help="test refusal of the overlapping fixture")
+    parser.add_argument("--dtb", type=Path, help="QEMU-only DTB fixture")
     args = parser.parse_args()
+    if args.framebuffer and (not args.dtb or args.exception):
+        parser.error("--framebuffer requires --dtb and cannot be combined with --exception")
+    if args.reject_framebuffer and (not args.dtb or args.exception or args.framebuffer):
+        parser.error("--reject-framebuffer requires --dtb and no other fixture mode")
     root = Path(__file__).resolve().parent.parent
     local = root / "build/tools/llvm/usr/bin/qemu-system-aarch64"
     qemu = os.environ.get("QEMU") or shutil.which("qemu-system-aarch64")
@@ -57,9 +68,11 @@ def main():
     spec = importlib.util.spec_from_file_location("read_log", root / "build/read-log.py")
     decoder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(decoder)
-    prefix = "exception" if args.exception else "smoke"
+    prefix = ("exception" if args.exception else "simplefb" if args.framebuffer else
+              "overlap" if args.reject_framebuffer else "smoke")
     for level, virt in ((1, "off"), (2, "on")):
         dump = args.image.parent / f"{prefix}-el{level}.ram"
+        framebuffer = args.image.parent / f"{prefix}-el{level}.fb" if args.framebuffer else None
         with tempfile.TemporaryDirectory(prefix="lk-qmp-", dir="/tmp") as temporary:
             qmp_path = Path(temporary) / "qmp.sock"
             command = [qemu, "-machine", f"virt,virtualization={virt}",
@@ -67,6 +80,8 @@ def main():
                        "-display", "none", "-monitor", "none", "-serial", "stdio",
                        "-qmp", f"unix:{qmp_path},server=on,wait=off",
                        "-nic", "none", "-kernel", str(args.image.resolve())]
+            if args.dtb:
+                command.extend(["-dtb", str(args.dtb.resolve())])
             proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     env=environment)
             error = None
@@ -75,7 +90,7 @@ def main():
                     proc.communicate(timeout=3)
                     raise ValueError("QEMU exited before the RAM snapshot")
                 except subprocess.TimeoutExpired:
-                    snapshot(qmp_path, dump, args.image)
+                    snapshot(qmp_path, dump, args.image, framebuffer)
             except (OSError, ValueError, struct.error) as failure:
                 error = failure
             finally:
@@ -90,6 +105,8 @@ def main():
                 parser.exit(1, f"EL{level} snapshot failed: {error}\n")
         try:
             record = decoder.decode(dump.read_bytes())
+            if dump.read_bytes()[:64] != args.image.read_bytes()[:64]:
+                raise ValueError("guest Image header was overwritten")
             if record["dropped"]: raise ValueError("RAM log overflowed")
             text = record["text"]
             if args.exception:
@@ -100,16 +117,30 @@ def main():
                 expected = (f"lk: entered at EL{level}", "lk: bootloader FDT validated",
                             "lk: memory map planned (no allocation)", "lk: awaiting XNU loader")
                 serial_text = text
+                if args.framebuffer: expected += ("lk: simplefb console attached",)
+                if args.reject_framebuffer:
+                    expected += ("lk: framebuffer description refused",)
+                    if "lk: simplefb console attached" in text:
+                        raise ValueError("overlapping framebuffer was attached")
             if any(line not in text for line in expected):
                 raise ValueError("missing boot stages in RAM log")
             if not output.startswith(serial_text.replace("\n", "\r\n").encode()):
                 raise ValueError("serial output and RAM log differ")
             if args.exception and b"lk: exception esr=" in output:
                 raise ValueError("exception handler unexpectedly used the console")
+            if args.framebuffer:
+                text_path = dump.with_suffix(".txt")
+                expected_path = dump.with_suffix(".expected")
+                text_path.write_text(text)
+                subprocess.run([str(root / "out/tests/simplefb_test"), "--render",
+                                str(text_path), str(expected_path)], check=True, timeout=3)
+                if framebuffer.read_bytes() != expected_path.read_bytes():
+                    raise ValueError("guest framebuffer differs from rendered retained log")
             (args.image.parent / f"{prefix}-el{level}.json").write_text(json.dumps(record, indent=2) + "\n")
         except (OSError, ValueError) as error:
             parser.exit(1, f"EL{level} entry failed: {error}\n")
-        mode = "exception" if args.exception else "entry"
+        mode = ("exception" if args.exception else "simplefb" if args.framebuffer else
+                "overlap refusal" if args.reject_framebuffer else "entry")
         print(f"QEMU EL{level}: {mode} and exported RAM log passed")
 
 
