@@ -96,6 +96,12 @@ static void snapshot_tests(void)
     assert(!strcmp(captured, "YukinoXNU Booted\n"
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij\nconsole attached\n"));
     assert(lk_log_record.length > captured_size); /* Diagnostics retained, no screen flood. */
+    lk_log_init(); captured_size = 0;
+    volatile lk_u32 mmio[3]={0x12345678,0x87654321,0xabcdef01};
+    assert(lk_debug_mmio32(mmio+1)==0x87654321);
+    assert(mmio[0]==0x12345678 && mmio[1]==0x87654321 && mmio[2]==0xabcdef01);
+    assert(!memcmp((const void *)lk_log_record.text,"YukinoXNU: debug mmio 0x",23));
+    assert(!lk_log_attach(sink,captured) && !captured_size); /* Trace stays off screen. */
     lk_log_init();
 }
 #endif

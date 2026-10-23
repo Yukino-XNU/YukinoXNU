@@ -128,6 +128,17 @@ void lk_debug_event(const char *name, lk_u64 value)
     lk_log_hex(value);
     lk_log_write("\n");
 }
+
+lk_u32 lk_debug_mmio32(const volatile lk_u32 *address)
+{
+    lk_log_write("YukinoXNU: debug mmio ");
+    lk_log_hex((lk_uptr)address);
+    lk_log_write("=");
+    lk_u32 value = *address;
+    lk_log_hex(value);
+    lk_log_write("\n");
+    return value;
+}
 #endif
 
 #ifdef LK_DEBUG

@@ -55,6 +55,8 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
         .dsi = (volatile lk_u32 *)(lk_uptr)resources.dsi.base,
         .mutex = (volatile lk_u32 *)(lk_uptr)resources.mutex.base,
         .ovl_mutex = (volatile lk_u32 *)(lk_uptr)resources.ovl_mutex.base,
+        .side_mutex = (volatile lk_u32 *)(lk_uptr)resources.side_mutex.base,
+        .side_ovl_mutex = (volatile lk_u32 *)(lk_uptr)resources.side_ovl_mutex.base,
     };
     struct lk_memory_range reservation = {info.base, info.size};
     lk_puts("YukinoXNU: probing inherited MT6985 display\n");
@@ -88,6 +90,7 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     lk_log_write(" format="); lk_log_hex(framebuffer->format);
     lk_log_write(" layer="); lk_log_hex(scanout.layer);
     lk_log_write(" mutex="); lk_log_hex(scanout.mutex_id); lk_log_write("\n");
+    lk_debug_event("display.companion_pipe", scanout.side_active);
     return 0;
 }
 

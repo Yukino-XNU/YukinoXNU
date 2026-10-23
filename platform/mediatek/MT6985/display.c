@@ -23,7 +23,8 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
     const lk_u64 expected[] = {0x14001000, 0x14201000, 0x14401000, 0x14601000};
     for (lk_u32 i = 0; i < 4; ++i)
         if (banks[i].base != expected[i] || banks[i].size != 0x1000) return -1;
-    result.mutex = banks[0]; result.ovl_mutex = banks[2];
+    result.mutex = banks[0]; result.side_mutex = banks[1];
+    result.ovl_mutex = banks[2]; result.side_ovl_mutex = banks[3];
     *resources = result;
     return 0;
 }
@@ -65,31 +66,40 @@ const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason)
 }
 
 #ifdef LK_DEBUG
+static void dump_registers(volatile lk_u32 *base, const lk_u32 *offsets, lk_u32 count)
+{
+    for (lk_u32 i = 0; i < count; ++i) (void)lk_debug_mmio32(base + offsets[i] / 4);
+}
+
 static void dump_bank(const char *name, volatile lk_u32 *base, const lk_u32 *offsets, lk_u32 count)
 {
     lk_debug_event(name, (lk_uptr)base);
-    for (lk_u32 i = 0; i < count; ++i) {
-        /* The preceding address survives even if the following MMIO read faults. */
-        lk_debug_event("display.read", (lk_uptr)base + offsets[i]);
-        lk_debug_event("display.value", read_reg(base, offsets[i]));
-    }
+    dump_registers(base, offsets, count);
 }
 
 void mt6985_display_debug_dump(const struct mt6985_display_view *v)
 {
-    if (!v || !v->ovl || !v->dsi || !v->mutex || !v->ovl_mutex) return;
+    if (!v || !v->ovl || !v->dsi || !v->mutex || !v->ovl_mutex ||
+        !v->side_mutex || !v->side_ovl_mutex) return;
     static const lk_u32 ovl[] = {
         0x0c,0x20,0x24,0x2c,0x2d0,0x324,
         0x30,0x38,0x3c,0x40,0x44,0x4c,0xc0,0xf40,0xf4c,
         0x50,0x58,0x5c,0x60,0x64,0x6c,0xe0,0xf60,0xf6c,
     };
-    static const lk_u32 dsi[] = {0,0x0c,0x10,0x14,0x18,0x1c,0x38,0x60,0x6c,0x104,0xd00};
+    static const lk_u32 dsi[] = {0,0x0c,0x10,0x14,0x18,0x1c,0x38,0x60,0x6c,0x104,0x160,0xd00};
     dump_bank("display.OVL0_2L",v->ovl,ovl,sizeof(ovl)/sizeof(ovl[0]));
     dump_bank("display.DSI0",v->dsi,dsi,sizeof(dsi)/sizeof(dsi[0]));
-    for (lk_u32 id = 0; id < 10; ++id) {
-        lk_u32 offsets[] = {0x20+id*0x20,0x2c+id*0x20,0x30+id*0x20};
-        dump_bank("display.mutex",v->mutex,offsets,3);
-        dump_bank("display.OVL_mutex",v->ovl_mutex,offsets,3);
+    volatile lk_u32 *banks[] = {v->mutex,v->side_mutex,v->ovl_mutex,v->side_ovl_mutex};
+    static const char names[][32] = {"display.mutex","display.side_mutex",
+                                     "display.OVL_mutex","display.side_OVL_mutex"};
+    for (lk_u32 bank = 0; bank < 4; ++bank) {
+        lk_debug_event(names[bank], (lk_uptr)banks[bank]);
+        for (lk_u32 id = 0; id < 10; ++id) {
+            lk_u32 offsets[] = {0x20+id*0x20,0x2c+id*0x20,0x30+id*0x20};
+            dump_registers(banks[bank],offsets,3);
+        }
+        const lk_u32 control[] = {8,0x34};
+        dump_registers(banks[bank],control,2);
     }
 }
 
@@ -97,15 +107,18 @@ void mt6985_display_debug_submission(const struct mt6985_display_scanout *s)
 {
     if (!s || !s->valid || s->mutex_id >= 10) return;
     const struct mt6985_display_view *v = &s->view;
-    static const lk_u32 dsi[] = {0,0x0c,0x10};
+    static const lk_u32 dsi[] = {0,0x0c,0x10,0x160};
     lk_u32 ovl[] = {0x08,0x240,0x24c + s->layer * 4};
-    lk_u32 mutex[] = {4,0x20 + s->mutex_id * 0x20};
+    lk_u32 delta = s->mutex_id * 0x20;
+    lk_u32 mutex[] = {4,8,0x20+delta,0x2c+delta,0x30+delta,0x34+delta};
     lk_debug_event("display.present.irq_before", s->irq_before);
     lk_debug_event("display.present.irq_after", s->irq_after);
-    dump_bank("display.after.DSI0",v->dsi,dsi,3);
+    dump_bank("display.after.DSI0",v->dsi,dsi,4);
     dump_bank("display.after.OVL0_2L",v->ovl,ovl,3);
-    dump_bank("display.after.mutex",v->mutex,mutex,2);
-    dump_bank("display.after.OVL_mutex",v->ovl_mutex,mutex,2);
+    dump_bank("display.after.mutex",v->mutex,mutex,6);
+    dump_bank("display.after.side_mutex",v->side_mutex,mutex,6);
+    dump_bank("display.after.OVL_mutex",v->ovl_mutex,mutex,6);
+    dump_bank("display.after.side_OVL_mutex",v->side_ovl_mutex,mutex,6);
 }
 #endif
 
@@ -117,8 +130,9 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     if (!view || !reserved) { s->valid = 0; return -1; }
     struct mt6985_display_view v = *view;
     memset(s, 0, sizeof(*s));
-    if (!v.ovl || !v.dsi || !v.mutex || !v.ovl_mutex ||
-        (((lk_uptr)v.ovl | (lk_uptr)v.dsi | (lk_uptr)v.mutex | (lk_uptr)v.ovl_mutex) & 3) ||
+    if (!v.ovl || !v.dsi || !v.mutex || !v.ovl_mutex || !v.side_mutex || !v.side_ovl_mutex ||
+        (((lk_uptr)v.ovl | (lk_uptr)v.dsi | (lk_uptr)v.mutex | (lk_uptr)v.ovl_mutex |
+          (lk_uptr)v.side_mutex | (lk_uptr)v.side_ovl_mutex) & 3) ||
         !reserved->base || !reserved->size || reserved->size > ~(lk_u64)0 - reserved->base) return -1;
     s->view = v;
     lk_u32 *r = s->raw;
@@ -186,6 +200,25 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
         s->mutex_id = id;
     }
     if (!r[18] || (r[18] & (r[18] - 1)) || r[19]) return refuse(s, MT6985_DISPLAY_MUTEX);
+    volatile lk_u32 *banks[] = {v.mutex,v.side_mutex,v.ovl_mutex,v.side_ovl_mutex};
+    lk_u32 offset = s->mutex_id * 0x20;
+    for (lk_u32 bank = 0; bank < 4; ++bank) {
+        s->mutex_mod[bank][0] = read_reg(banks[bank],0x30 + offset);
+        s->mutex_mod[bank][1] = read_reg(banks[bank],0x34 + offset);
+        s->mutex_sof[bank] = read_reg(banks[bank],0x2c + offset);
+        s->mutex_cfg[bank] = read_reg(banks[bank],8);
+    }
+    lk_u32 side_disp = s->mutex_mod[1][0] | s->mutex_mod[1][1];
+    lk_u32 side_ovl = s->mutex_mod[3][0] | s->mutex_mod[3][1];
+    if (!!side_disp != !!side_ovl) return refuse(s, MT6985_DISPLAY_MUTEX);
+    s->side_active = !!side_disp;
+    /* A companion pipe must already have a matching single-frame mutex.
+     * Do not manufacture module masks or alter SOF/EOF routing.
+     */
+    for (lk_u32 bank = 0; bank < 4; ++bank) {
+        if ((bank & 1) && !s->side_active) continue;
+        if (s->mutex_sof[bank] & 0x1c7) return refuse(s, MT6985_DISPLAY_MUTEX);
+    }
     s->framebuffer = fb; s->valid = 1;
     return 0;
 }
@@ -205,6 +238,12 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
         current.framebuffer.base != s->framebuffer.base || current.framebuffer.width != s->framebuffer.width ||
         current.framebuffer.height != s->framebuffer.height || current.framebuffer.stride != s->framebuffer.stride ||
         current.framebuffer.format != s->framebuffer.format) return refuse(s, MT6985_DISPLAY_CHANGED);
+    if (current.side_active != s->side_active) return refuse(s, MT6985_DISPLAY_CHANGED);
+    for (lk_u32 bank = 0; bank < 4; ++bank)
+        if (current.mutex_mod[bank][0] != s->mutex_mod[bank][0] ||
+            current.mutex_mod[bank][1] != s->mutex_mod[bank][1] ||
+            current.mutex_sof[bank] != s->mutex_sof[bank] ||
+            current.mutex_cfg[bank] != s->mutex_cfg[bank]) return refuse(s, MT6985_DISPLAY_CHANGED);
     volatile lk_u32 *dsi = s->view.dsi;
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
@@ -219,7 +258,19 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     write_reg(dsi, 0x60, (queue & ~0x700ffU) | 0x8001U);
     write_reg(dsi, 0x6c, read_reg(dsi, 0x6c) | (1U << 16));
     lk_u32 offset = s->mutex_id * 0x20;
+    /* BL2_EXT +0x3b588..0x3b644 arms the companion DISP/OVL pair first
+     * for its dual-pipe scenarios, then the primary pair. The corot kernel's
+     * mutex trigger also covers all four register banks.
+     */
+    if (s->side_active) {
+        write_reg(s->view.side_mutex, 8, 0);
+        write_reg(s->view.side_mutex, 0x20 + offset, 1);
+        write_reg(s->view.side_ovl_mutex, 8, 0);
+        write_reg(s->view.side_ovl_mutex, 0x20 + offset, 1);
+    }
+    write_reg(s->view.mutex, 8, 0);
     write_reg(s->view.mutex, 0x20 + offset, 1);
+    write_reg(s->view.ovl_mutex, 8, 0);
     write_reg(s->view.ovl_mutex, 0x20 + offset, 1);
     barrier();
     write_reg(dsi, 0, start & ~1U);

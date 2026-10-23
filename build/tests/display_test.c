@@ -87,7 +87,7 @@ static unsigned int fixture(unsigned int flags)
 }
 
 /* Fake MMIO banks with canaries; no host test touches physical device memory. */
-static lk_u32 words[4][1026], saved[4][1026];
+static lk_u32 words[6][1026], saved[6][1026];
 static struct mt6985_display_view view;
 static lk_u32 completion_irq;
 static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
@@ -95,12 +95,18 @@ static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
 #define D(off) words[1][1+(off)/4]
 #define M(off) words[2][1+(off)/4]
 #define V(off) words[3][1+(off)/4]
+#define S(off) words[4][1+(off)/4]
+#define T(off) words[5][1+(off)/4]
 
 lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset)
 {
     if (base==view.dsi && offset==0xc && D(0)==1) {
         for (unsigned int id=0;id<10;++id)
-            if (M(0x20+id*0x20)==1 && V(0x20+id*0x20)==1) D(0xc)|=completion_irq;
+            if (M(0x20+id*0x20)==1 && V(0x20+id*0x20)==1) {
+                int side = S(0x30+id*0x20) || S(0x34+id*0x20);
+                if (!side || (S(0x20+id*0x20)==1 && T(0x20+id*0x20)==1)) D(0xc)|=completion_irq;
+                else D(0xc)|=1U<<31;
+            }
     }
     return base[offset/4];
 }
@@ -109,8 +115,8 @@ static void setup(void)
 {
     memset(words,0,sizeof(words));
     completion_irq=0x10;
-    for (unsigned int i=0;i<4;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
-    view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1};
+    for (unsigned int i=0;i<6;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
+    view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1,words[4]+1,words[5]+1};
     O(0xc)=1; O(0x2c)=1; O(0x20)=O(0x38)=(2712U<<16)|1220;
     O(0x30)=0x21ff; O(0x44)=4992; O(0xf40)=0xfd91f000; O(0xc0)=1;
     D(0x10)=2; D(0x60)=0x400700aa; D(0x6c)=5;
@@ -160,7 +166,8 @@ int main(int argc,char **argv)
     unsigned int size=fixture(0); assert(!lk_fdt_open(blob,size,&tree));
     assert(!mt6985_display_resources(&tree,&resources));
     assert(resources.ovl.base==0x14402000 && resources.dsi.base==0x1400d000 &&
-           resources.mutex.base==0x14001000 && resources.ovl_mutex.base==0x14401000);
+           resources.mutex.base==0x14001000 && resources.ovl_mutex.base==0x14401000 &&
+           resources.side_mutex.base==0x14201000 && resources.side_ovl_mutex.base==0x14601000);
     for (unsigned int flag=1;flag<=BAD_STRINGS;flag<<=1) {
         size=fixture(flag); assert(!lk_fdt_open(blob,size,&tree));
         assert(mt6985_display_resources(&tree,&resources)<0);
@@ -218,6 +225,31 @@ int main(int argc,char **argv)
     assert(!memcmp(saved,words,sizeof(words)) && !lk_log_record.dropped);
     assert(lk_log_record.length < LK_LOG_CAPACITY - 3000);
 #endif
+    /* Companion state is a modeled dual-pipe case, not a claim that the
+     * still-unread right banks of the real phone contain these module masks.
+     * Missing either companion EN makes the fixture stay busy.
+     */
+    corot_handoff(); S(0x30)=1U<<18; T(0x30)=0x8007;
+    M(8)=V(8)=S(8)=T(8)=1;
+    assert(!mt6985_display_capture(&view,&reservation,&s) && s.side_active);
+    memcpy(saved,words,sizeof(words));
+    assert(!mt6985_display_present(&s) && s.irq_after==0x14);
+    saved[1][1+0xc/4]=0x14;
+    for (unsigned int bank=2;bank<6;++bank) {
+        saved[bank][1+0x20/4]=1; saved[bank][1+8/4]=0;
+    }
+    assert(!memcmp(saved,words,sizeof(words))); /* CFG=0 + four ENs; module/SOF preserved. */
+    corot_handoff(); S(0x30)=1U<<18; refuse(); /* Incomplete companion configuration. */
+    corot_handoff(); S(0x30)=1U<<18; T(0x30)=0x8007; S(0x2c)=1; refuse();
+    corot_handoff(); S(0x30)=1U<<18; T(0x30)=0x8007; T(0x2c)=0xc0; refuse();
+    corot_handoff(); S(0x34)=1; T(0x34)=1;
+    assert(!mt6985_display_capture(&view,&reservation,&s) && s.side_active);
+    assert(!mt6985_display_present(&s)); /* MOD1-only configured companion. */
+    corot_handoff(); S(0x30)=1U<<18; T(0x30)=0x8007;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    T(0x30)^=2; memcpy(saved,words,sizeof(words));
+    assert(mt6985_display_present(&s)==-3 && s.refusal==MT6985_DISPLAY_CHANGED);
+    assert(!memcmp(saved,words,sizeof(words)));
     corot_handoff(); completion_irq=0;
     assert(!mt6985_display_capture(&view,&reservation,&s));
     assert(mt6985_display_present(&s)==-5 && s.irq_after==4 && s.refusal==MT6985_DISPLAY_FRAME_UNCONFIRMED);

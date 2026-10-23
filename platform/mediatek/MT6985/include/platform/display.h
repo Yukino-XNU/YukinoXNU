@@ -4,11 +4,11 @@
 #include <lk/memory_map.h>
 
 struct mt6985_display_resources {
-    struct lk_memory_range ovl, dsi, mutex, ovl_mutex;
+    struct lk_memory_range ovl, dsi, mutex, ovl_mutex, side_mutex, side_ovl_mutex;
 };
 
 struct mt6985_display_view {
-    volatile lk_u32 *ovl, *dsi, *mutex, *ovl_mutex;
+    volatile lk_u32 *ovl, *dsi, *mutex, *ovl_mutex, *side_mutex, *side_ovl_mutex;
 };
 
 enum mt6985_display_refusal {
@@ -24,11 +24,12 @@ struct mt6985_display_scanout {
     struct lk_framebuffer framebuffer;
     lk_u32 raw[28]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
     lk_u32 layer, mutex_id, irq_before, irq_after;
+    lk_u32 side_active, mutex_mod[4][2], mutex_sof[4], mutex_cfg[4];
     enum mt6985_display_refusal refusal;
     int valid;
 };
 
-/* Inherited single-pipe boot display, highest physical layer only. These functions do not initialize
+/* Inherited boot display, highest physical layer of OVL0 only. These functions do not initialize
  * clocks, routing, DSC, PHY, panel power or backlight. Resource/capture operations
  * perform no writes. All mappings must span the validated 0x1000-byte resources.
  */
@@ -37,6 +38,7 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *scanout);
 /* Re-arm the inherited single-frame mutex path and DCS memory-write packet.
+ * An already configured companion pipe is armed first, as in BL2_EXT.
  * No CON_CTRL write: corot's verified handoff does not latch bit 1.
  * Busy waits are bounded. Zero requires a newly observed DSI FRAME_DONE;
  * -5 means completion could not be confirmed. Neither proves panel visibility.

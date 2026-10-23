@@ -47,6 +47,10 @@ void lk_puts(const char *text);
  */
 #ifdef LK_DEBUG
 void lk_debug_event(const char *name, lk_u64 value);
+/* Caller supplies an aligned, readable MMIO mapping. Records the address
+ * before the volatile read; returns its value without any register write.
+ */
+lk_u32 lk_debug_mmio32(const volatile lk_u32 *address);
 /* Freeze the current RAM prefix as five hex copies plus CRC32 in pstore.
  * Does not append the copies to RAM or call any display/UART backend.
  */
