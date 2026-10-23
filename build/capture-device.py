@@ -15,6 +15,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     parser.add_argument("--output", type=Path, default=Path("out/corot/inputs"))
+    parser.add_argument("--bootloader", action="store_true",
+                        help="also read and hash the active lk partition (at most 32 MiB)")
     args = parser.parse_args()
     adb = ["adb"] + (["-s", args.serial] if args.serial else [])
 
@@ -66,6 +68,20 @@ def main():
                         page_size=struct.unpack_from("<I", data, 12)[0],
                         dtb_size=struct.unpack_from("<I", data, 2100)[0])
         report["headers"][name] = info
+    if args.bootloader:
+        partition = f"/dev/block/by-name/lk{slot}"
+        size = int(root_bytes(f"blockdev --getsize64 {partition}").strip())
+        if not 0 < size <= 32 * 1024 * 1024:
+            raise RuntimeError("unexpected lk partition size; not read")
+        image = root_bytes(f"cat {partition}")
+        expected_hash = root_bytes(f"sha256sum {partition}").split()[0].decode("ascii")
+        actual_hash = hashlib.sha256(image).hexdigest()
+        if len(image) != size or actual_hash != expected_hash:
+            raise RuntimeError("lk partition transfer size or SHA256 mismatch; not saved")
+        path = args.output / f"lk{slot}.img"
+        path.write_bytes(image)
+        report["bootloader"] = {"partition": f"lk{slot}", "size": size,
+                                "sha256": actual_hash}
     (args.output / "device.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

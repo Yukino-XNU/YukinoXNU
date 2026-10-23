@@ -1,3 +1,4 @@
 SOC_VENDOR := qemu
 SOC := virt
-DEVICE_SOURCES :=
+APPLICATION_MODULES := runtime fdt memory
+DEVICE_SOURCES := devices/qemu-virt/memory_map.c

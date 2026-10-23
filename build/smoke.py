@@ -42,6 +42,7 @@ def main():
         log.write_bytes(output)
         if (f"lk: entered at EL{level}".encode() not in output or
                 b"lk: bootloader FDT validated" not in output or
+                b"lk: memory map planned (no allocation)" not in output or
                 b"lk: awaiting XNU loader" not in output):
             parser.exit(1, f"EL{level} entry failed; see {log}\n")
         print(f"QEMU EL{level}: lk entry passed")

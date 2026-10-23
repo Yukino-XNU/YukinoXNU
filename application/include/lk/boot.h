@@ -24,6 +24,13 @@ struct lk_boot_status {
     lk_u64 fdt_size;
     lk_u64 initrd_start;
     lk_u64 initrd_end;
+    lk_u64 memory_status;
+    lk_u64 ram_bytes;
+    lk_u64 usable_bytes;
+    lk_u64 reserved_ranges;
+    lk_u64 dynamic_requests;
+    lk_u64 candidate_base;
+    lk_u64 candidate_size;
 };
 
 extern volatile struct lk_boot_status lk_boot_status;

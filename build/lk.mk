@@ -9,7 +9,12 @@ endif
 include $(DEVICE_CONFIG_$(DEVICE))
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
-include platform/common/platform.mk
+MODULE_SOURCES :=
+MODULE_INCLUDES := application/include
+MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
+include $(MODULE_CONFIGS)
+APP_INCLUDE_FLAGS := $(addprefix -I,$(MODULE_INCLUDES))
+PLATFORM_INCLUDE_FLAGS := $(addprefix -I,$(PLATFORM_INCLUDES))
 
 TOOLCHAIN ?= gnu
 ifeq ($(TOOLCHAIN),gnu)
@@ -27,13 +32,13 @@ else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
 OUT := out/$(DEVICE)/$(TOOLCHAIN)
-SOURCES := application/arch/arm64/entry.S application/main.c application/lib/memory.c $(COMMON_SOURCES) \
+SOURCES := application/arch/arm64/entry.S application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d)
 CFLAGS := $(TARGET_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
-          -Wall -Wextra -Werror -O2 -g -Iapplication/include -MMD -MP
+          -Wall -Wextra -Werror -O2 -g $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
 .PHONY: all toolchain check smoke test boot clean
 all: $(OUT)/lk.bin
@@ -45,11 +50,11 @@ else
 	@test -x "$(COMPILER)" -a -x "$(LINKER)" -a -x "$(OBJCOPY)"
 endif
 
-$(OUT)/%.c.o: %.c build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) | toolchain
+$(OUT)/%.c.o: %.c build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) | toolchain
 	@mkdir -p $(@D)
 	$(COMPILER) $(CFLAGS) -std=c11 -c $< -o $@
 
-$(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) | toolchain
+$(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) | toolchain
 	@mkdir -p $(@D)
 	$(COMPILER) $(CFLAGS) -c $< -o $@
 
@@ -65,14 +70,28 @@ check: all
 	python3 build/check-image.py $(OUT)/lk.bin
 
 HOST_CC ?= cc
-out/tests/fdt_test: build/tests/fdt_test.c platform/common/fdt.c application/include/lk/fdt.h application/include/lk/types.h
+out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/fdt/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Iapplication/include build/tests/fdt_test.c platform/common/fdt.c -o $@
+		$(APP_INCLUDE_FLAGS) build/tests/fdt_test.c application/fdt/fdt.c -o $@
 
-test: out/tests/fdt_test
+out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/fdt/include/lk/fdt.h application/memory/include/lk/memory_map.h application/runtime/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
+
+out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/include/lk/fdt.h application/include/lk/types.h build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
+		application/fdt/fdt.c platform/mediatek/MT6985/bootinfo.c -o $@
+
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test
 	./out/tests/fdt_test
+	./out/tests/memory_test
+	./out/tests/bootinfo_test
 	python3 build/tests/test_boot.py
+	python3 build/tests/test_inspect_lk.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }

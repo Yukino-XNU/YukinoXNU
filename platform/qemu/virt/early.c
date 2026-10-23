@@ -28,3 +28,14 @@ void lk_platform_puts(const char *text)
         putchar_uart(*text++);
     }
 }
+
+int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,
+                          lk_u32 capacity, lk_u32 *count)
+{
+    (void)tree;
+    (void)ranges;
+    (void)capacity;
+    if (!count) return -1;
+    *count = 0;
+    return 0;
+}
