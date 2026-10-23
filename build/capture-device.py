@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("out/corot/inputs"))
     parser.add_argument("--bootloader", action="store_true",
                         help="also read and hash the active lk partition (at most 32 MiB)")
+    parser.add_argument("--pstore", action="store_true",
+                        help="also save the old ramoops console, when available (read only)")
     parser.add_argument("--images", nargs="+", choices=("boot", "vendor_boot", "init_boot", "dtbo", "vbmeta"),
                         default=[], help="also capture complete slot images (read only, at most 128 MiB each)")
     parser.add_argument("--slots", choices=("active", "a", "b", "both"), default="active",
@@ -48,7 +50,7 @@ def main():
     if b"uid=0(" not in run("shell", "su", "-c", "id"):
         parser.exit(1, "ADB shell su did not grant root\n")
 
-    if args.images and (args.output / "device.json").exists():
+    if (args.images or args.pstore) and (args.output / "device.json").exists():
         parser.exit(1, "choose a fresh output directory; existing backup metadata must not be overwritten\n")
     args.output.mkdir(parents=True, exist_ok=True)
     fdt = root_bytes("cat /sys/firmware/fdt")
@@ -76,6 +78,25 @@ def main():
                         page_size=struct.unpack_from("<I", data, 12)[0],
                         dtb_size=struct.unpack_from("<I", data, 2100)[0])
         report["headers"][name] = info
+    if args.pstore:
+        path = args.output / "console-ramoops-0"
+        if path.exists():
+            raise RuntimeError("refusing to overwrite a previously captured pstore console")
+        try:
+            data = root_bytes("dd if=/sys/fs/pstore/console-ramoops-0 bs=4096 count=257 2>/dev/null")
+        except RuntimeError:
+            report["pstore"] = {"status": "unavailable"}
+        else:
+            if len(data) > 1024 * 1024:
+                raise RuntimeError("unexpected pstore console size; not saved")
+            with path.open("xb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            report["pstore"] = {"status": "captured", "size": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest(),
+                                "lk_diagnostic_marker": b"lk: corot ramoops diagnostic v1 attached\n" in data}
+            # A missing marker does not prove non-entry; RAM may not survive reset.
     report["images"] = {}
     slots = ("_a", "_b") if args.slots == "both" else (slot if args.slots == "active" else "_" + args.slots,)
     report["captured_slots"] = list(slots)

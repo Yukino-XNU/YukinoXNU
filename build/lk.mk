@@ -1,6 +1,17 @@
 .DEFAULT_GOAL := all
 
 DEVICE ?= corot
+DIAGNOSTIC ?= none
+ifneq ($(DIAGNOSTIC),none)
+ifneq ($(DIAGNOSTIC),ramoops)
+$(error Unsupported DIAGNOSTIC: $(DIAGNOSTIC))
+endif
+ifneq ($(DEVICE),corot)
+$(error The ramoops firmware profile is only available for corot)
+endif
+DIAGNOSTIC_FLAGS := -DLK_DIAGNOSTIC_RAMOOPS
+DIAGNOSTIC_SUFFIX := -ramoops
+endif
 DEVICE_CONFIG_corot := devices/mediatek/xiaomi-corot/device.mk
 DEVICE_CONFIG_qemu-virt := devices/qemu-virt/device.mk
 ifeq ($(DEVICE_CONFIG_$(DEVICE)),)
@@ -30,12 +41,12 @@ TARGET_FLAGS := --target=aarch64-none-elf
 else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
-OUT := out/$(DEVICE)/$(TOOLCHAIN)
+OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)
 SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d
-CFLAGS := $(TARGET_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
+CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror -O2 -g $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
@@ -85,7 +96,7 @@ out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/inc
 
 out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/include/lk/fdt.h application/include/lk/memory_map.h application/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOST_CC) -DLK_DIAGNOSTIC_RAMOOPS -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
 
 out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
@@ -94,13 +105,13 @@ out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bo
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
 		application/fdt/fdt.c platform/mediatek/MT6985/bootinfo.c -o $@
 
-out/tests/log_test: build/tests/log_test.c application/log/log.c application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
+out/tests/log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c application/include/lk/pstore.h application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c -o $@
+		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
 
 SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c \
-                         application/fdt/fdt.c application/log/log.c \
+                         application/fdt/fdt.c application/log/log.c application/pstore/console.c \
                          platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
 out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk
 	@mkdir -p $(@D)

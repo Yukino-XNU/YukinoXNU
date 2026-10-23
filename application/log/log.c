@@ -1,10 +1,10 @@
 #include <lk/log.h>
+#include <lk/pstore.h>
 #include <lk/platform.h>
 
 volatile struct lk_log_record lk_log_record;
 static void (*console_sink)(const char *, void *);
 static void *console_context;
-
 _Static_assert(__builtin_offsetof(struct lk_log_record, text) == 32, "log wire header");
 _Static_assert(sizeof(struct lk_log_record) == 32 + LK_LOG_CAPACITY, "log wire size");
 
@@ -13,6 +13,7 @@ void lk_log_init(void)
     lk_log_record.magic = 0;
     console_sink = 0;
     console_context = 0;
+    lk_pstore_console_bind(0, 0);
     lk_log_record.version = 1;
     lk_log_record.header_size = 32;
     lk_log_record.capacity = LK_LOG_CAPACITY;
@@ -24,6 +25,7 @@ void lk_log_init(void)
 void lk_log_write(const char *text)
 {
     if (!text || lk_log_record.magic != LK_LOG_MAGIC) return;
+    const char *original = text;
     while (*text) {
         lk_u32 length = lk_log_record.length;
         if (length < LK_LOG_CAPACITY) {
@@ -34,6 +36,25 @@ void lk_log_write(const char *text)
         }
         ++text;
     }
+    lk_pstore_console_write(original);
+}
+
+int lk_log_persist_attach(volatile void *mapping, lk_u32 zone_size)
+{
+    lk_pstore_console_bind(0, 0);
+    if (lk_log_record.magic != LK_LOG_MAGIC || lk_log_record.length > LK_LOG_CAPACITY) return -1;
+    int status = lk_pstore_console_bind(mapping, zone_size);
+    if (status || !mapping) return status;
+    char chunk[65];
+    for (lk_u32 at = 0; at < lk_log_record.length;) {
+        lk_u32 count = lk_log_record.length - at;
+        if (count > sizeof(chunk) - 1) count = sizeof(chunk) - 1;
+        for (lk_u32 i = 0; i < count; ++i) chunk[i] = lk_log_record.text[at + i];
+        chunk[count] = 0;
+        lk_pstore_console_write(chunk);
+        at += count;
+    }
+    return 0;
 }
 
 void lk_log_hex(lk_u64 value)

@@ -20,8 +20,9 @@ spec.loader.exec_module(capture)
 
 
 class FakeAdb:
-    def __init__(self, unstable=False):
+    def __init__(self, unstable=False, pstore=b"old Android console\n"):
         self.unstable = unstable
+        self.pstore = pstore
         self.hash_reads = {}
         self.full_reads = []
         self.images = {}
@@ -47,6 +48,10 @@ class FakeAdb:
             assert "of=" not in body, "device write attempted"
             if body == "cat /sys/firmware/fdt":
                 raw = self.fdt
+            elif body == "dd if=/sys/fs/pstore/console-ramoops-0 bs=4096 count=257 2>/dev/null":
+                if self.pstore is None:
+                    return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"not available")
+                raw = self.pstore
             else:
                 match = re.search(r"/dev/block/by-name/(\w+)", body)
                 assert match, body
@@ -123,6 +128,31 @@ class CaptureTest(unittest.TestCase):
             with self.assertRaises(FileExistsError): self.run_capture(root, FakeAdb())
             self.assertEqual(partial.read_bytes(), b"previous interrupted transfer")
             self.assertFalse((root / "boot_b.img").exists())
+
+    def test_pstore_is_exact_and_marker_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"lk: entered at EL1\nlk: corot ramoops diagnostic v1 attached\n"
+            self.run_capture(root, FakeAdb(pstore=data), "--pstore")
+            self.assertEqual((root / "console-ramoops-0").read_bytes(), data)
+            info = json.loads((root / "device.json").read_text())["pstore"]
+            self.assertTrue(info["lk_diagnostic_marker"])
+            self.assertEqual(info["sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_missing_pstore_is_unknown_not_a_negative_entry_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.run_capture(root, FakeAdb(pstore=None), "--pstore")
+            self.assertEqual(json.loads((root / "device.json").read_text())["pstore"],
+                             {"status": "unavailable"})
+            self.assertFalse((root / "console-ramoops-0").exists())
+
+    def test_oversized_pstore_is_not_saved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "unexpected pstore console size"):
+                self.run_capture(root, FakeAdb(pstore=b"x" * (1024 * 1024 + 1)), "--pstore")
+            self.assertFalse((root / "console-ramoops-0").exists())
 
 
 if __name__ == "__main__":

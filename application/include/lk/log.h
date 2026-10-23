@@ -25,5 +25,12 @@ void lk_log_hex(lk_u64 value);
  * sink must not call back into lk_puts. Passing NULL detaches it.
  */
 int lk_log_attach(void (*sink)(const char *text, void *context), void *context);
+/* Opt-in, single-CPU mirror into an existing Linux ramoops console zone.
+ * Caller verifies physical ownership, ECC=0, layout, identity mapping and cache
+ * visibility. Requires a valid existing DBGC header; replaces its old console
+ * contents and replays the retained lk prefix. Never wraps or writes past the
+ * supplied zone. NULL detaches. This is RAM only, including exception messages.
+ */
+int lk_log_persist_attach(volatile void *mapping, lk_u32 zone_size);
 /* Record first, then send to the platform console. */
 void lk_puts(const char *text);

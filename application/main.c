@@ -71,6 +71,28 @@ static void inspect_fdt(lk_u64 address)
         return;
     }
     lk_boot_status.memory_status = 0;
+#ifdef LK_DIAGNOSTIC_RAMOOPS
+    struct lk_memory_range persistent;
+    int persistent_status = lk_device_persistent_console(&tree, &persistent);
+    if (!persistent_status) {
+        int in_ram = 0;
+        for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
+            const struct lk_memory_range *bank = &memory_map.banks[i];
+            if (persistent.base >= bank->base && persistent.size <= bank->size &&
+                persistent.base - bank->base <= bank->size - persistent.size) in_ram = 1;
+        }
+        if (!in_ram) persistent_status = -1;
+        for (lk_u32 i = 0; i < extra_count; ++i) {
+            if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
+                (persistent.base < extra[i].base + extra[i].size &&
+                 extra[i].base < persistent.base + persistent.size)) persistent_status = -1;
+        }
+        if (!persistent_status) persistent_status = lk_log_persist_attach(
+            (volatile void *)(lk_uptr)persistent.base, (lk_u32)persistent.size);
+    }
+    lk_puts(persistent_status ? "lk: persistent console refused\n" :
+            "lk: corot ramoops diagnostic v1 attached\n");
+#endif
     lk_boot_status.ram_bytes = memory_map.total_ram;
     lk_boot_status.usable_bytes = memory_map.total_usable;
     lk_boot_status.reserved_ranges = memory_map.reserved_count;
@@ -99,7 +121,8 @@ static void inspect_fdt(lk_u64 address)
     }
     lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
     if (!framebuffer_status) lk_puts("lk: simplefb console attached\n");
-    else if (framebuffer_status != -2) lk_puts("lk: framebuffer description refused\n");
+    else if (framebuffer_status == -2) lk_puts("lk: no simple-framebuffer description; screen log unavailable\n");
+    else lk_puts("lk: framebuffer description refused\n");
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -119,6 +142,16 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 
     lk_puts("lk: entered at ");
     lk_puts(exception_level == 2 ? "EL2\n" : "EL1\n");
+#ifdef LK_DIAGNOSTIC_RAMOOPS
+    lk_log_write("lk: image="); lk_log_hex(lk_boot_status.image_base);
+    lk_log_write(" size="); lk_log_hex(lk_boot_status.image_size);
+    lk_log_write(" sctlr="); lk_log_hex(sctlr);
+    lk_log_write(" x0="); lk_log_hex(x0);
+    lk_log_write(" x1="); lk_log_hex(x1);
+    lk_log_write(" x2="); lk_log_hex(x2);
+    lk_log_write(" x3="); lk_log_hex(x3);
+    lk_log_write("\n");
+#endif
     /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
     inspect_fdt(x0);
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;

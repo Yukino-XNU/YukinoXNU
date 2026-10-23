@@ -5,6 +5,7 @@
 #include <lk/simplefb.h>
 #include <lk/device.h>
 #include <lk/log.h>
+#include <platform/bootinfo.h>
 
 static unsigned char blob[8192], strings[2048];
 static lk_u32 at, names_size;
@@ -179,6 +180,24 @@ static void preview(const char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc==3 && !strcmp(argv[1],"--inspect-fdt")) {
+        FILE *file=fopen(argv[2],"rb"); assert(file);
+        unsigned char *data=malloc(LK_FDT_MAX_SIZE+1); assert(data);
+        size_t size=fread(data,1,LK_FDT_MAX_SIZE+1,file);
+        assert(!ferror(file) && size<=LK_FDT_MAX_SIZE && !fclose(file));
+        struct lk_fdt tree;
+        assert(!lk_fdt_open(data,size,&tree));
+        struct lk_framebuffer fb;
+        struct mt6985_boot_framebuffer vendor;
+        int generic=lk_simplefb_from_fdt(&tree,&fb);
+        int corot=lk_device_framebuffer(&tree,&fb);
+        int tag=mt6985_boot_framebuffer(&tree,&vendor);
+        printf("simplefb=%d corot_framebuffer=%d videolfb=%d\n",generic,corot,tag);
+        if (!tag) printf("vendor reservation [0x%llx,+0x%llx), panel=%.*s; mode not supplied by tag\n",
+                (unsigned long long)vendor.base,(unsigned long long)vendor.size,
+                (int)vendor.panel_name_size,vendor.panel_name);
+        free(data); return 0;
+    }
     if (argc==4 && !strcmp(argv[1],"--render")) {
         char text[LK_LOG_CAPACITY+1];
         FILE *file=fopen(argv[2],"rb"); assert(file);

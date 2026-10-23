@@ -175,6 +175,51 @@ static void interval_oracle(void)
     assert(lk_memory_add_range(one, &count, 1, 0, 1) < 0);
 }
 
+#ifdef LK_DIAGNOSTIC_RAMOOPS
+static void persistent_profile_tests(void)
+{
+    const char base[] = "ramoops.mem_address=0x48090000 ramoops.mem_size=0xe0000 "
+                        "ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000";
+    const char suffixes[][80] = {"", " ramoops.ecc=0 ramoops.ftrace_size=4096",
+        " ramoops.ecc=1", " ramoops.ftrace_size=0", " ramoops.record_size=8192",
+        " ramoops.mem_type=2", " ramoops.mem_address=0x48090000",
+        " ramoops.console_size=18446744073709551616", " ramoops.ecc=0x"};
+    for (unsigned int variant = 0; variant < 14; ++variant) {
+        used = strings_used = 0;
+        memset(structure, 0, sizeof(structure)); memset(strings, 0, sizeof(strings));
+        memset(blob, 0, sizeof(blob));
+        begin(""); number("#address-cells", 2); number("#size-cells", 2);
+        begin("chosen");
+        char args[512];
+        snprintf(args, sizeof(args), "%s%s", base, variant < 9 ? suffixes[variant] : "");
+        if (variant == 13) args[0] = 0; /* no required parameters */
+        prop("bootargs", args, (unsigned int)strlen(args) + 1); emit(2);
+        begin("reserved-memory"); number("#address-cells", 2); number("#size-cells", 2);
+        if (variant == 12) number("ranges", 1); else prop("ranges", NULL, 0);
+        begin("mblock-2-pstore");
+        reg("reg", 2, variant == 9 ? 0x480a0000 : 0x48090000, 0xe0000);
+        prop("compatible", "mediatek,pstore", 16);
+        if (variant != 10) prop("no-map", NULL, 0);
+        if (variant == 11) prop("status", "disabled", 9);
+        emit(2); emit(2); emit(2); emit(9);
+        unsigned int structure_offset = 56, strings_offset = structure_offset + used;
+        write32(blob, 0xd00dfeed); write32(blob + 4, strings_offset + strings_used);
+        write32(blob + 8, structure_offset); write32(blob + 12, strings_offset);
+        write32(blob + 16, 40); write32(blob + 20, 17); write32(blob + 24, 16);
+        write32(blob + 32, strings_used); write32(blob + 36, used);
+        memcpy(blob + structure_offset, structure, used);
+        memcpy(blob + strings_offset, strings, strings_used);
+        struct lk_fdt tree;
+        struct lk_memory_range range = {0, 0};
+        assert(!lk_fdt_open(blob, strings_offset + strings_used, &tree));
+        int status = lk_device_persistent_console(&tree, &range);
+        if (variant < 2) {
+            assert(!status && range.base == 0x4811f000 && range.size == 0x40000);
+        } else assert(status < 0 && !range.base && !range.size);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -186,6 +231,12 @@ int main(int argc, char **argv)
         struct lk_memory_map map;
         assert(lk_fdt_open(data, size, &tree) == 0);
         assert(lk_device_memory_discover(&tree, NULL, 0, &map) == 0);
+#ifdef LK_DIAGNOSTIC_RAMOOPS
+        struct lk_memory_range persistent;
+        assert(!lk_device_persistent_console(&tree, &persistent));
+        printf("corot persistent console: base=0x%llx size=0x%llx\n",
+               (unsigned long long)persistent.base, (unsigned long long)persistent.size);
+#endif
         printf("RAM=%llu usable=%llu banks=%u reservations=%u dynamic=%u\n",
                (unsigned long long)map.total_ram, (unsigned long long)map.total_usable,
                map.bank_count, map.reserved_count, map.dynamic_count);
@@ -198,6 +249,9 @@ int main(int argc, char **argv)
     }
     exercise(1, 0); exercise(2, 0); exercise(2, 0x100000000ULL);
     interval_oracle();
+#ifdef LK_DIAGNOSTIC_RAMOOPS
+    persistent_profile_tests();
+#endif
     struct lk_fdt tree;
     struct lk_memory_map map;
     unsigned int size = fixture(2, 0, OVERFLOW);
