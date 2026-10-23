@@ -6,6 +6,7 @@
 #include <lk/pstore.h>
 #include <lk/cpu.h>
 #include <lk/font.h>
+#include <lk/hardware.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -188,15 +189,24 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.candidate_size = candidate.size;
     }
     lk_puts("YukinoXNU: memory map planned (no allocation)\n");
-    struct lk_cpu_topology topology;
-    if (!lk_cpu_topology_from_fdt(&tree, &topology)) {
-        lk_puts("YukinoXNU: CPU cores (FDT): described="); lk_putdec(topology.described);
-        lk_puts(" enabled="); lk_putdec(topology.enabled);
+}
+
+static void report_hardware(void)
+{
+    struct lk_hardware_info info;
+    lk_hardware_probe(&info);
+    if (!info.cpu_status) {
+        lk_puts("YukinoXNU: CPU cores (DSU)="); lk_putdec(info.cores);
+        lk_puts(" PEs="); lk_putdec(info.pes);
         lk_puts(" running=1 (SMP not started)\n");
-    } else lk_puts("YukinoXNU: CPU core topology unavailable; running=1\n");
-    lk_puts("YukinoXNU: physical RAM (FDT)="); lk_putdec(memory_map.total_ram / (1024 * 1024));
-    lk_puts(" MiB; usable="); lk_putdec(memory_map.total_usable / (1024 * 1024));
-    lk_puts(" MiB\n");
+    } else lk_puts("YukinoXNU: CPU cores (hardware)=unknown; running=1\n");
+    if (!info.dram_status) {
+        lk_puts("YukinoXNU: physical RAM (EMI)="); lk_putdec(info.dram.bytes / (1024 * 1024));
+        lk_puts(" MiB channels="); lk_putdec(info.dram.channels);
+        lk_puts(" ranks<="); lk_putdec(info.dram.ranks); lk_puts("\n");
+    } else lk_puts("YukinoXNU: physical RAM (hardware)=unknown\n");
+    lk_debug_event("hardware.cpu.status", (lk_u64)info.cpu_status);
+    lk_debug_event("hardware.dram.status", (lk_u64)info.dram_status);
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -239,6 +249,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_puts((runtime_sctlr & 4) ? " D=on" : " D=off");
     lk_puts((runtime_sctlr & 1) ? " MMU=on\n" : " MMU=off\n");
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
+    report_hardware();
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY

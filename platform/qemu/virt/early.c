@@ -1,4 +1,5 @@
 #include <lk/platform.h>
+#include <lk/hardware.h>
 #include <lk/types.h>
 
 /* QEMU virt's PL011. This address is not shared with physical phone platforms. */
@@ -38,4 +39,10 @@ int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *rang
     if (!count) return -1;
     *count = 0;
     return 0;
+}
+
+void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
+{
+    /* virt has no selected hardware inventory backend. No FDT fallback. */
+    *layout = (struct lk_hardware_layout){0};
 }

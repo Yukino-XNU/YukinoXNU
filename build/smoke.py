@@ -116,6 +116,7 @@ def main():
             text = record["text"]
             if args.exception:
                 expected = (f"YukinoXNU: exception fixture EL{level}",
+                            "YukinoXNU: optional probe recovery passed",
                             "YukinoXNU: exception esr=0x00000000f2000123 elr=0x")
                 serial_text = text.split("YukinoXNU: exception esr=", 1)[0]
             else:
@@ -125,7 +126,8 @@ def main():
                             "YukinoXNU: platform=qemu name=virt",
                             "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
                             "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader",
-                            "YukinoXNU: physical RAM (FDT)=128 MiB; usable=",
+                            "YukinoXNU: CPU cores (hardware)=unknown; running=1",
+                            "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
@@ -139,6 +141,8 @@ def main():
                     expected += ("YukinoXNU: framebuffer description refused",)
                     if "YukinoXNU: simplefb console attached" in text:
                         raise ValueError("overlapping framebuffer was attached")
+            if "CPU cores (FDT)" in text or "physical RAM (FDT)" in text:
+                raise ValueError("hardware inventory fell back to FDT values")
             if any(line not in text for line in expected):
                 raise ValueError("missing boot stages in RAM log")
             if not output.startswith(serial_text.replace("\n", "\r\n").encode()):

@@ -1,15 +1,8 @@
 #pragma once
 
-#include <lk/fdt.h>
+#include <lk/types.h>
 
-#define LK_CPU_MAX_CORES 256U
-struct lk_cpu_topology {
-    lk_u32 described, enabled;
-};
-/* Count unique CPU affinity IDs described by /cpus, not running CPUs.
- * Returns -2 when absent, -1 on malformed or unsupported metadata.
- */
-int lk_cpu_topology_from_fdt(const struct lk_fdt *tree, struct lk_cpu_topology *topology);
+int lk_cpu_dsu110_decode(lk_u64 config, lk_u32 *cores, lk_u32 *pes);
 /* Report the executing ARM64 CPU only; does not start other cores. */
 void lk_cpu_log_boot_info(void);
 /* Local I-cache only. MMU, D-cache and firmware frequency controls untouched. */

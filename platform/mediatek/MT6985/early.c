@@ -1,4 +1,5 @@
 #include <lk/platform.h>
+#include <lk/hardware.h>
 #include <platform/bootinfo.h>
 #ifdef LK_DIAGNOSTIC_WATCHDOG
 #include <platform/watchdog.h>
@@ -43,3 +44,16 @@ void lk_platform_watchdog_diagnostic(const struct lk_fdt *tree)
                      "YukinoXNU: AP watchdog disabled for diagnostic wait\n");
 }
 #endif
+
+void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
+{
+    /* MT6985 register map. Values are sampled by shared application code;
+     * neither corot's FDT CPU list nor its RAM/rank-size properties are used.
+     */
+    *layout = (struct lk_hardware_layout){
+        .cpu_kind = LK_HW_CPU_DSU110,
+        .dram_kind = LK_HW_DRAM_MTK_EMI_V2,
+        .emi_central = 0x10219000,
+        .emi_channels = {0x10235000, 0x10245000, 0x10255000, 0x10265000},
+    };
+}
