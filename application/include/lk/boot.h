@@ -33,7 +33,7 @@ struct lk_boot_status {
     lk_u64 candidate_size;
 };
 
-extern volatile struct lk_boot_status lk_boot_status;
+extern volatile struct lk_boot_status lk_boot_status __attribute__((visibility("hidden")));
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
                       lk_u64 exception_level, lk_u64 sctlr);

@@ -1,0 +1,25 @@
+#pragma once
+
+#include <lk/types.h>
+
+#define LK_LOG_MAGIC 0x31474f4c4b4c5859ULL /* YXLKLOG1, little endian */
+#define LK_LOG_CAPACITY 4096U
+
+/* Versioned, single-CPU diagnostic snapshot inside lk's own image allocation.
+ * Valid only after init and while execution is stopped; not persistent storage.
+ */
+struct lk_log_record {
+    lk_u64 magic;
+    lk_u32 version, header_size, capacity, length;
+    lk_u64 dropped;
+    unsigned char text[LK_LOG_CAPACITY];
+};
+
+extern volatile struct lk_log_record lk_log_record __attribute__((visibility("hidden")));
+
+void lk_log_init(void);
+/* RAM only: usable by exception handling without touching platform MMIO. */
+void lk_log_write(const char *text);
+void lk_log_hex(lk_u64 value);
+/* Record first, then send to the platform console. */
+void lk_puts(const char *text);

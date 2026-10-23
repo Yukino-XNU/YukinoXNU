@@ -32,10 +32,10 @@ else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
 OUT := out/$(DEVICE)/$(TOOLCHAIN)
-SOURCES := application/arch/arm64/entry.S application/main.c $(MODULE_SOURCES) \
+SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
-DEPFILES := $(OBJECTS:.o=.d)
+DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d
 CFLAGS := $(TARGET_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror -O2 -g $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
@@ -66,6 +66,15 @@ $(OUT)/lk.bin: $(OUT)/lk.elf | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@
 
+# An isolated QEMU fixture exercises the same vectors and exception handler.
+$(OUT)/exception.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/exception_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings \
+		$(filter %.o,$^) -o $@
+
+$(OUT)/exception.bin: $(OUT)/exception.elf | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@
+
 check: all
 	python3 build/check-image.py $(OUT)/lk.bin
 
@@ -86,20 +95,28 @@ out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bo
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
 		application/fdt/fdt.c platform/mediatek/MT6985/bootinfo.c -o $@
 
-test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test
+out/tests/log_test: build/tests/log_test.c application/log/log.c application/log/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c -o $@
+
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/log_test
 	./out/tests/fdt_test
 	./out/tests/memory_test
 	./out/tests/bootinfo_test
+	./out/tests/log_test
 	python3 build/tests/test_boot.py
 	python3 build/tests/test_inspect_lk.py
+	python3 build/tests/test_log.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
 	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output $(OUT)/boot.img
 
 smoke:
-	$(MAKE) DEVICE=qemu-virt all
+	$(MAKE) DEVICE=qemu-virt all out/qemu-virt/$(TOOLCHAIN)/exception.bin
 	python3 build/smoke.py out/qemu-virt/$(TOOLCHAIN)/lk.bin
+	python3 build/smoke.py --exception out/qemu-virt/$(TOOLCHAIN)/exception.bin
 
 clean:
 	rm -rf -- $(OUT)
