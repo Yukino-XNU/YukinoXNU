@@ -132,7 +132,7 @@ class CaptureTest(unittest.TestCase):
     def test_pstore_is_exact_and_marker_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            data = b"lk: entered at EL1\nlk: corot ramoops diagnostic v1 attached\n"
+            data = b"YukinoXNU: entered at EL1\nYukinoXNU: corot ramoops diagnostic v1 attached\n"
             self.run_capture(root, FakeAdb(pstore=data), "--pstore")
             self.assertEqual((root / "console-ramoops-0").read_bytes(), data)
             info = json.loads((root / "device.json").read_text())["pstore"]
@@ -146,6 +146,12 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(json.loads((root / "device.json").read_text())["pstore"],
                              {"status": "unavailable"})
             self.assertFalse((root / "console-ramoops-0").exists())
+
+    def test_legacy_lk_marker_is_still_recognized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.run_capture(root, FakeAdb(pstore=b"lk: corot ramoops diagnostic v1 attached\n"), "--pstore")
+            self.assertTrue(json.loads((root / "device.json").read_text())["pstore"]["lk_diagnostic_marker"])
 
     def test_oversized_pstore_is_not_saved(self):
         with tempfile.TemporaryDirectory() as directory:

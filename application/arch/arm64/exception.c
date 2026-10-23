@@ -7,7 +7,7 @@ _Noreturn void lk_exception(lk_u64 esr, lk_u64 elr, lk_u64 far)
     lk_boot_status.elr = elr;
     lk_boot_status.far = far;
     lk_boot_status.stage = LK_STAGE_EXCEPTION;
-    lk_log_write("lk: exception esr=");
+    lk_log_write("YukinoXNU: exception esr=");
     lk_log_hex(esr);
     lk_log_write(" elr=");
     lk_log_hex(elr);

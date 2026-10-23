@@ -8,3 +8,7 @@ void lk_platform_puts(const char *text);
 /* Additional firmware-owned regions derived from the current boot's FDT. */
 int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,
                           lk_u32 capacity, lk_u32 *count);
+#ifdef LK_DIAGNOSTIC_WATCHDOG
+/* Explicit diagnostic policy, separate from ordinary loader initialization. */
+void lk_platform_watchdog_diagnostic(const struct lk_fdt *tree);
+#endif

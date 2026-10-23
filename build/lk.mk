@@ -3,14 +3,17 @@
 DEVICE ?= corot
 DIAGNOSTIC ?= none
 ifneq ($(DIAGNOSTIC),none)
-ifneq ($(DIAGNOSTIC),ramoops)
+ifeq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog),)
 $(error Unsupported DIAGNOSTIC: $(DIAGNOSTIC))
 endif
 ifneq ($(DEVICE),corot)
 $(error The ramoops firmware profile is only available for corot)
 endif
 DIAGNOSTIC_FLAGS := -DLK_DIAGNOSTIC_RAMOOPS
-DIAGNOSTIC_SUFFIX := -ramoops
+DIAGNOSTIC_SUFFIX := -$(DIAGNOSTIC)
+ifeq ($(DIAGNOSTIC),ramoops-watchdog)
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_WATCHDOG
+endif
 endif
 DEVICE_CONFIG_corot := devices/mediatek/xiaomi-corot/device.mk
 DEVICE_CONFIG_qemu-virt := devices/qemu-virt/device.mk
@@ -105,6 +108,12 @@ out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bo
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
 		application/fdt/fdt.c platform/mediatek/MT6985/bootinfo.c -o $@
 
+out/tests/watchdog_test: build/tests/watchdog_test.c platform/mediatek/MT6985/watchdog.c platform/mediatek/MT6985/include/platform/watchdog.h application/fdt/fdt.c $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/watchdog_test.c \
+		application/fdt/fdt.c platform/mediatek/MT6985/watchdog.c -o $@
+
 out/tests/log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c application/include/lk/pstore.h application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -118,10 +127,11 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/log_test out/tests/simplefb_test
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/log_test out/tests/simplefb_test
 	./out/tests/fdt_test
 	./out/tests/memory_test
 	./out/tests/bootinfo_test
+	./out/tests/watchdog_test
 	./out/tests/log_test
 	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py

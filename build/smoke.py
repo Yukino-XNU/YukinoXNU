@@ -110,23 +110,25 @@ def main():
             if record["dropped"]: raise ValueError("RAM log overflowed")
             text = record["text"]
             if args.exception:
-                expected = (f"lk: exception fixture EL{level}",
-                            "lk: exception esr=0x00000000f2000123 elr=0x")
-                serial_text = text.split("lk: exception esr=", 1)[0]
+                expected = (f"YukinoXNU: exception fixture EL{level}",
+                            "YukinoXNU: exception esr=0x00000000f2000123 elr=0x")
+                serial_text = text.split("YukinoXNU: exception esr=", 1)[0]
             else:
-                expected = (f"lk: entered at EL{level}", "lk: bootloader FDT validated",
-                            "lk: memory map planned (no allocation)", "lk: awaiting XNU loader")
+                if not text.startswith("YukinoXNU Booted\n"):
+                    raise ValueError("boot banner is not the first log line")
+                expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
+                            "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader")
                 serial_text = text
-                if args.framebuffer: expected += ("lk: simplefb console attached",)
+                if args.framebuffer: expected += ("YukinoXNU: simplefb console attached",)
                 if args.reject_framebuffer:
-                    expected += ("lk: framebuffer description refused",)
-                    if "lk: simplefb console attached" in text:
+                    expected += ("YukinoXNU: framebuffer description refused",)
+                    if "YukinoXNU: simplefb console attached" in text:
                         raise ValueError("overlapping framebuffer was attached")
             if any(line not in text for line in expected):
                 raise ValueError("missing boot stages in RAM log")
             if not output.startswith(serial_text.replace("\n", "\r\n").encode()):
                 raise ValueError("serial output and RAM log differ")
-            if args.exception and b"lk: exception esr=" in output:
+            if args.exception and b"YukinoXNU: exception esr=" in output:
                 raise ValueError("exception handler unexpectedly used the console")
             if args.framebuffer:
                 text_path = dump.with_suffix(".txt")

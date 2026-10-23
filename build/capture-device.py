@@ -95,7 +95,9 @@ def main():
                 os.fsync(file.fileno())
             report["pstore"] = {"status": "captured", "size": len(data),
                                 "sha256": hashlib.sha256(data).hexdigest(),
-                                "lk_diagnostic_marker": b"lk: corot ramoops diagnostic v1 attached\n" in data}
+                                "lk_diagnostic_marker": any(marker in data for marker in (
+                                    b"YukinoXNU: corot ramoops diagnostic v1 attached\n",
+                                    b"lk: corot ramoops diagnostic v1 attached\n"))}
             # A missing marker does not prove non-entry; RAM may not survive reset.
     report["images"] = {}
     slots = ("_a", "_b") if args.slots == "both" else (slot if args.slots == "active" else "_" + args.slots,)

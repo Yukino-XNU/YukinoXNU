@@ -27,12 +27,12 @@ static void inspect_fdt(lk_u64 address)
     lk_boot_status.framebuffer_status = 0;
     if (!address || (address & 7) ||
         lk_fdt_open((const void *)(lk_uptr)address, LK_FDT_MAX_SIZE, &tree)) {
-        lk_puts("lk: invalid bootloader FDT\n");
+        lk_puts("YukinoXNU: invalid bootloader FDT\n");
         return;
     }
     lk_boot_status.fdt_status = 0;
     lk_boot_status.fdt_size = tree.total_size;
-    lk_puts("lk: bootloader FDT validated\n");
+    lk_puts("YukinoXNU: bootloader FDT validated\n");
     struct lk_memory_range extra[8] = {
         {lk_boot_status.image_base, lk_boot_status.image_size},
         {address, tree.total_size},
@@ -43,13 +43,13 @@ static void inspect_fdt(lk_u64 address)
     int end_status = lk_fdt_chosen_u64(&tree, "linux,initrd-end", &end);
     if (start_status != -2 || end_status != -2) {
         if (start_status || end_status || start >= end) {
-            lk_puts("lk: invalid initrd bounds; memory plan refused\n");
+            lk_puts("YukinoXNU: invalid initrd bounds; memory plan refused\n");
             return;
         }
         lk_boot_status.initrd_start = start;
         lk_boot_status.initrd_end = end;
         extra[extra_count++] = (struct lk_memory_range){start, end - start};
-        lk_puts("lk: initrd located (not loaded)\n");
+        lk_puts("YukinoXNU: initrd located (not loaded)\n");
     }
     struct lk_framebuffer framebuffer;
     int framebuffer_status = lk_device_framebuffer(&tree, &framebuffer);
@@ -67,7 +67,7 @@ static void inspect_fdt(lk_u64 address)
     if (lk_platform_reserved(&tree, extra + extra_count, 8 - extra_count, &platform_count) ||
         platform_count > 8 - extra_count ||
         lk_device_memory_discover(&tree, extra, extra_count + platform_count, &memory_map)) {
-        lk_puts("lk: unsupported or invalid memory description\n");
+        lk_puts("YukinoXNU: unsupported or invalid memory description\n");
         return;
     }
     lk_boot_status.memory_status = 0;
@@ -90,8 +90,8 @@ static void inspect_fdt(lk_u64 address)
         if (!persistent_status) persistent_status = lk_log_persist_attach(
             (volatile void *)(lk_uptr)persistent.base, (lk_u32)persistent.size);
     }
-    lk_puts(persistent_status ? "lk: persistent console refused\n" :
-            "lk: corot ramoops diagnostic v1 attached\n");
+    lk_puts(persistent_status ? "YukinoXNU: persistent console refused\n" :
+            "YukinoXNU: corot ramoops diagnostic v1 attached\n");
 #endif
     lk_boot_status.ram_bytes = memory_map.total_ram;
     lk_boot_status.usable_bytes = memory_map.total_usable;
@@ -102,7 +102,7 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.candidate_base = candidate.base;
         lk_boot_status.candidate_size = candidate.size;
     }
-    lk_puts("lk: memory map planned (no allocation)\n");
+    lk_puts("YukinoXNU: memory map planned (no allocation)\n");
     if (!framebuffer_status) {
         int in_ram = 0;
         for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
@@ -120,15 +120,19 @@ static void inspect_fdt(lk_u64 address)
         }
     }
     lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
-    if (!framebuffer_status) lk_puts("lk: simplefb console attached\n");
-    else if (framebuffer_status == -2) lk_puts("lk: no simple-framebuffer description; screen log unavailable\n");
-    else lk_puts("lk: framebuffer description refused\n");
+    if (!framebuffer_status) lk_puts("YukinoXNU: simplefb console attached\n");
+    else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
+    else lk_puts("YukinoXNU: framebuffer description refused\n");
+#ifdef LK_DIAGNOSTIC_WATCHDOG
+    lk_platform_watchdog_diagnostic(&tree);
+#endif
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
                       lk_u64 exception_level, lk_u64 sctlr)
 {
     lk_log_init();
+    lk_puts("YukinoXNU Booted\n");
     lk_boot_status.magic = 0x4c4b424f4f543031ULL;
     lk_boot_status.stage = LK_STAGE_ENTERED;
     lk_boot_status.args[0] = x0;
@@ -140,10 +144,10 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.image_base = (lk_uptr)__image_start;
     lk_boot_status.image_size = (lk_uptr)__image_end - (lk_uptr)__image_start;
 
-    lk_puts("lk: entered at ");
+    lk_puts("YukinoXNU: entered at ");
     lk_puts(exception_level == 2 ? "EL2\n" : "EL1\n");
 #ifdef LK_DIAGNOSTIC_RAMOOPS
-    lk_log_write("lk: image="); lk_log_hex(lk_boot_status.image_base);
+    lk_log_write("YukinoXNU: image="); lk_log_hex(lk_boot_status.image_base);
     lk_log_write(" size="); lk_log_hex(lk_boot_status.image_size);
     lk_log_write(" sctlr="); lk_log_hex(sctlr);
     lk_log_write(" x0="); lk_log_hex(x0);
@@ -155,6 +159,6 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
     inspect_fdt(x0);
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
-    lk_puts("lk: awaiting XNU loader\n");
+    lk_puts("YukinoXNU: awaiting XNU loader\n");
     lk_halt();
 }
