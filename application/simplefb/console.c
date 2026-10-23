@@ -182,5 +182,4 @@ void lk_simplefb_puts(const char *text, void *context)
     struct lk_fb_console *console = context;
     if (!text || !console || !console->pixels) return;
     render_text(text, console);
-    lk_simplefb_flush(console);
 }

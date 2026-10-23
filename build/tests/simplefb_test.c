@@ -190,17 +190,17 @@ static void streaming(void)
     lk_simplefb_clear(&console);
     lk_simplefb_set_present(&console,record_present,&console);
     presents=0;
-    lk_simplefb_puts("A",&console); assert(presents==1); /* Partial output is immediately visible. */
+    lk_simplefb_puts("A",&console); assert(!presents); /* Fragment waits for its complete line. */
     lk_simplefb_puts("\nB\n",&console);
     assert(presents==2 && console.row==1 && console.column==0);
     assert(memcmp(snapshots[0],snapshots[1],LK_FONT_HEIGHT*128)); /* A then B visible, not one final batch. */
     assert(!memcmp(snapshots[1],pixels,sizeof(pixels)));
-    lk_simplefb_puts("!",&console); assert(presents==3);
+    lk_simplefb_puts("!",&console); assert(presents==2);
     lk_simplefb_flush(&console); assert(presents==3);
     lk_simplefb_flush(&console); assert(presents==3); /* No redundant clean frame. */
-    lk_simplefb_puts("!!",&console); assert(presents==5); /* Soft wrap also publishes. */
+    lk_simplefb_puts("!!",&console); assert(presents==4); /* Soft wrap also publishes. */
     lk_simplefb_set_present(&console,0,0);
-    lk_simplefb_puts("\n",&console); assert(presents==5);
+    lk_simplefb_puts("\n",&console); assert(presents==4);
     lk_log_init();
 }
 
@@ -217,16 +217,41 @@ static void first_paint(void)
     lk_simplefb_begin(&console);
     for (unsigned int i=128*LK_FONT_HEIGHT;i<sizeof(pixels);++i) assert(pixels[i]==0xa5);
     lk_simplefb_puts("A\n",&console);
-    assert(presents==2 && !console.clear_from && !console.dirty);
+    assert(presents==1 && !console.clear_from && console.dirty);
+    lk_simplefb_flush(&console); /* Publish the one-time background completion. */
+    assert(presents==2 && !console.dirty);
     /* First frame reaches the panel before any store to the rest of the buffer. */
     for (unsigned int i=128*LK_FONT_HEIGHT;i<sizeof(pixels);++i) assert(snapshots[0][i]==0xa5);
     assert(!memcmp(snapshots[0],snapshots[1],128*LK_FONT_HEIGHT)); /* Banner survives background clear. */
     const unsigned char background[]={0x20,0x18,0x10,0xff};
     for (unsigned int i=128*LK_FONT_HEIGHT;i<sizeof(pixels);i+=4) assert(!memcmp(snapshots[1]+i,background,4));
-    lk_simplefb_puts("B",&console); assert(presents==3); /* Live fragment after boot replay. */
-    lk_simplefb_puts("",&console); assert(presents==3);
+    lk_simplefb_puts("B",&console); assert(presents==2);
+    lk_simplefb_puts("",&console); assert(presents==2);
+    lk_simplefb_puts("\n",&console); assert(presents==3); /* Line completion, not fragment completion. */
     lk_simplefb_begin(&console); lk_simplefb_clear(&console);
     assert(!console.clear_from); /* A full clear cancels deferred initialization. */
+}
+
+static void fragmented_log_line(void)
+{
+    struct lk_framebuffer fb={.base=0x1000,.width=32,.height=2*LK_FONT_HEIGHT,
+        .stride=128,.size=128*2*LK_FONT_HEIGHT,.format=LK_PIXEL_ARGB8888};
+    unsigned char pixels[128*2*LK_FONT_HEIGHT];
+    struct lk_fb_console console;
+    assert(!lk_simplefb_bind(&console,&fb,pixels,sizeof(pixels),1));
+    lk_simplefb_clear(&console);
+    lk_simplefb_set_present(&console,record_present,&console);
+    presents=0;
+    lk_log_init();
+    assert(!lk_log_attach(lk_simplefb_puts,&console));
+    lk_puts("A"); assert(!presents);
+    lk_puts("B"); assert(!presents); /* A complete row assembled by two calls. */
+    unsigned char expected[sizeof(pixels)]; memcpy(expected,pixels,sizeof(pixels));
+    lk_puts("\n"); assert(presents==1);
+    assert(!memcmp(snapshots[0],expected,sizeof(expected)));
+    lk_puts("C"); assert(presents==1);
+    lk_puts("\n"); assert(presents==2); /* Next line scrolls only once. */
+    lk_log_init(); /* Detach the stack-backed sink. */
 }
 
 static void horizontal_canvas(void)
@@ -319,7 +344,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
-    metadata(); renderer(); streaming(); first_paint(); horizontal_canvas();
+    metadata(); renderer(); streaming(); first_paint(); fragmented_log_line(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;
 }

@@ -40,7 +40,7 @@ int lk_log_attach(void (*sink)(const char *text, void *context), void *context);
  */
 int lk_log_persist_attach(volatile void *mapping, lk_u32 zone_size);
 /* Record first, then send synchronously to the platform console and attached
- * sink. The screen sink presents partial messages before this call returns.
+ * sink. The screen sink accumulates fragments and presents completed lines.
  */
 void lk_puts(const char *text);
 

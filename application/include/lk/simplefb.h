@@ -49,10 +49,10 @@ void lk_simplefb_clear(struct lk_fb_console *console);
  * puts/flush completes this one-time initialization; bind still writes nothing.
  */
 void lk_simplefb_begin(struct lk_fb_console *console);
-/* Optional command-panel update. Called for each puts, line or soft wrap;
+/* Optional command-panel update. Called on complete lines and soft wraps;
  * ordinary continuously scanned simplefb needs no callback. Set before begin.
- * Callback must not call the console. Each puts publishes its final fragment
- * immediately, including text without a newline; flush also publishes clears.
+ * Callback must not call the console. Fragmented puts accumulate until a
+ * newline/wrap. Explicit flush publishes a final partial line or clear.
  */
 void lk_simplefb_set_present(struct lk_fb_console *console,
                              void (*present)(void *), void *context);
