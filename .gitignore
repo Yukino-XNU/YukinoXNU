@@ -1,7 +1,5 @@
 /build/tools/
 /out/
-/ipsw/
-/xnu/
 # Local upstream reference checkouts and reverse-engineering research inputs.
 **/references/
 __pycache__/
