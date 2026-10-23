@@ -13,6 +13,8 @@ extern char __image_end[] __attribute__((visibility("hidden")));
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
 static struct lk_fb_console framebuffer_console;
+static lk_u32 counter_frequency;
+static lk_u64 boot_ticks, first_frame_us;
 #ifdef LK_DIAGNOSTIC_DISPLAY
 static int native_present_needed;
 static lk_u32 console_frames;
@@ -23,7 +25,10 @@ static void present_console(void *context)
     if (!console_frames) lk_debug_event("display.first_frame.begin", lk_boot_status.stage);
     int status = lk_device_framebuffer_present();
     if (!status) {
-        if (!console_frames) lk_debug_event("display.first_frame.done", lk_boot_status.stage);
+        if (!console_frames) {
+            first_frame_us = lk_cpu_ticks_to_us(lk_cpu_ticks() - boot_ticks, counter_frequency);
+            lk_debug_event("display.first_frame.done", lk_boot_status.stage);
+        }
         ++console_frames;
         return;
     }
@@ -157,6 +162,7 @@ static void inspect_fdt(lk_u64 address)
             if (native_present_needed)
                 lk_simplefb_set_present(&framebuffer_console, present_console, 0);
 #endif
+            if (counter_frequency) lk_simplefb_set_clock(&framebuffer_console, lk_cpu_ticks);
             lk_debug_event("framebuffer.first_row.begin", framebuffer.base);
             lk_simplefb_begin(&framebuffer_console);
             framebuffer_status = lk_log_attach(lk_simplefb_puts, &framebuffer_console);
@@ -182,6 +188,15 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.candidate_size = candidate.size;
     }
     lk_puts("YukinoXNU: memory map planned (no allocation)\n");
+    struct lk_cpu_topology topology;
+    if (!lk_cpu_topology_from_fdt(&tree, &topology)) {
+        lk_puts("YukinoXNU: CPU cores (FDT): described="); lk_putdec(topology.described);
+        lk_puts(" enabled="); lk_putdec(topology.enabled);
+        lk_puts(" running=1 (SMP not started)\n");
+    } else lk_puts("YukinoXNU: CPU core topology unavailable; running=1\n");
+    lk_puts("YukinoXNU: physical RAM (FDT)="); lk_putdec(memory_map.total_ram / (1024 * 1024));
+    lk_puts(" MiB; usable="); lk_putdec(memory_map.total_usable / (1024 * 1024));
+    lk_puts(" MiB\n");
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -189,6 +204,9 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 {
     lk_log_init();
     lk_puts("YukinoXNU Booted\n");
+    lk_u64 runtime_sctlr = lk_cpu_enable_icache(exception_level);
+    counter_frequency = lk_cpu_counter_frequency();
+    boot_ticks = lk_cpu_ticks();
     lk_puts("YukinoXNU: build " LK_BUILD_PROFILE "\n");
     lk_puts("YukinoXNU: platform=" LK_SOC_VENDOR " name=" LK_SOC_NAME "\n");
     lk_debug_event("entry.el", exception_level);
@@ -217,6 +235,10 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     /* Console ownership and first paint precede optional CPU reporting. */
     lk_puts(exception_level == 2 ? "YukinoXNU: entered at EL2\n" : "YukinoXNU: entered at EL1\n");
     lk_cpu_log_boot_info();
+    lk_puts((runtime_sctlr & (1U << 12)) ? "YukinoXNU: cache I=on" : "YukinoXNU: cache I=off");
+    lk_puts((runtime_sctlr & 4) ? " D=on" : " D=off");
+    lk_puts((runtime_sctlr & 1) ? " MMU=on\n" : " MMU=off\n");
+    lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY
@@ -226,6 +248,20 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
         lk_device_framebuffer_diagnostics();
     }
 #endif
+    if ((lk_boot_status.framebuffer_status == 1 || lk_boot_status.framebuffer_status == 4) && counter_frequency) {
+        /* Snapshot before reporting: these extra output lines are not included. */
+        struct lk_fb_stats stats = framebuffer_console.stats;
+        lk_u64 elapsed = lk_cpu_ticks_to_us(lk_cpu_ticks() - boot_ticks, counter_frequency);
+        lk_puts("YukinoXNU: console us: draw="); lk_putdec(lk_cpu_ticks_to_us(stats.render_ticks, counter_frequency));
+        lk_puts(" clear="); lk_putdec(lk_cpu_ticks_to_us(stats.clear_ticks, counter_frequency));
+        lk_puts(" scroll="); lk_putdec(lk_cpu_ticks_to_us(stats.scroll_ticks, counter_frequency));
+        lk_puts(" present="); lk_putdec(lk_cpu_ticks_to_us(stats.present_ticks, counter_frequency));
+        lk_puts("\nYukinoXNU: console submits="); lk_putdec(stats.present_calls);
+        lk_puts(" first_frame_us=");
+        if (first_frame_us) lk_putdec(first_frame_us); else lk_puts("unobserved");
+        lk_puts(" startup_us="); lk_putdec(elapsed); lk_puts("\n");
+        lk_debug_event("console.counter_hz", counter_frequency);
+    }
     lk_debug_event("halt.stage", lk_boot_status.stage);
 #ifdef LK_DEBUG
     lk_debug_event("pstore.readback.status", (lk_u64)lk_pstore_console_check(

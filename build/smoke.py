@@ -124,12 +124,15 @@ def main():
                 expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
                             "YukinoXNU: platform=qemu name=virt",
                             "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
-                            "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader")
+                            "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader",
+                            "YukinoXNU: physical RAM (FDT)=128 MiB; usable=",
+                            "YukinoXNU: cache I=on D=off MMU=off")
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
                                       if not line.startswith("YukinoXNU: debug "))
                 if args.framebuffer:
-                    expected += ("YukinoXNU: simplefb console attached",)
+                    expected += ("YukinoXNU: simplefb console attached", "YukinoXNU: console us: draw=",
+                                 "YukinoXNU: console submits=0 first_frame_us=unobserved")
                     if text.find("YukinoXNU: simplefb console attached") >= text.find("YukinoXNU: CPU MIDR="):
                         raise ValueError("CPU reporting ran before the early console attached")
                 if args.reject_framebuffer:

@@ -156,6 +156,16 @@ int main(void)
 #ifdef LK_DEBUG
     snapshot_tests();
 #endif
-    puts("RAM log: console ordering, hex, capacity, overflow and reset passed");
+    const lk_u64 numbers[]={0,1,10,16384,~(lk_u64)0};
+    const char *decimal[]={"0","1","10","16384","18446744073709551615"};
+    for (unsigned int i=0;i<sizeof(numbers)/sizeof(numbers[0]);++i) {
+        lk_log_init(); lk_log_dec(numbers[i]);
+        assert(lk_log_record.length==strlen(decimal[i]) && !memcmp((const void *)lk_log_record.text,decimal[i],strlen(decimal[i])));
+        lk_log_init(); captured_size=0;
+        assert(!lk_log_attach(sink,captured));
+        lk_putdec(numbers[i]); assert(!strcmp(captured,decimal[i]));
+    }
+    lk_log_init();
+    puts("RAM log: console ordering, hex/decimal, capacity, overflow and reset passed");
     return 0;
 }

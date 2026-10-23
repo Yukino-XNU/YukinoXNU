@@ -254,6 +254,28 @@ static void fragmented_log_line(void)
     lk_log_init(); /* Detach the stack-backed sink. */
 }
 
+static lk_u64 fake_ticks;
+static lk_u64 fake_clock(void) { return ++fake_ticks; }
+static void delayed_present(void *context) { (void)context; fake_ticks+=10000; }
+static void profiling(void)
+{
+    struct lk_framebuffer fb={.base=0x1000,.width=32,.height=2*LK_FONT_HEIGHT,
+        .stride=128,.size=128*2*LK_FONT_HEIGHT,.format=LK_PIXEL_ARGB8888};
+    unsigned char pixels[128*2*LK_FONT_HEIGHT];
+    struct lk_fb_console console;
+    assert(!lk_simplefb_bind(&console,&fb,pixels,sizeof(pixels),1));
+    fake_ticks=0;
+    lk_simplefb_set_clock(&console,fake_clock);
+    lk_simplefb_set_present(&console,delayed_present,0);
+    lk_simplefb_begin(&console);
+    lk_simplefb_puts("A\nB\n",&console);
+    assert(console.stats.present_calls==2 && console.stats.present_ticks==20002);
+    assert(console.stats.clear_ticks==3 && console.stats.scroll_ticks==1);
+    assert(console.stats.render_ticks>0 && console.stats.render_ticks<100);
+    assert(!lk_simplefb_bind(&console,&fb,pixels,sizeof(pixels),1));
+    assert(!console.ticks && !console.stats.render_ticks && !console.stats.present_calls);
+}
+
 static void horizontal_canvas(void)
 {
     struct lk_framebuffer left={.base=0x1000,.width=629,.height=32,.stride=4896,
@@ -344,7 +366,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
-    metadata(); renderer(); streaming(); first_paint(); fragmented_log_line(); horizontal_canvas();
+    metadata(); renderer(); streaming(); first_paint(); fragmented_log_line(); profiling(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;
 }

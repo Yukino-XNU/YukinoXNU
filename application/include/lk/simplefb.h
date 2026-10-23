@@ -14,6 +14,10 @@ struct lk_framebuffer {
     enum lk_pixel_format format;
 };
 
+struct lk_fb_stats {
+    lk_u64 render_ticks, clear_ticks, scroll_ticks, present_ticks, present_calls;
+};
+
 struct lk_fb_console {
     struct lk_framebuffer framebuffer;
     volatile unsigned char *pixels;
@@ -22,6 +26,9 @@ struct lk_fb_console {
     void *present_context;
     int dirty;
     lk_u32 clear_from;
+    lk_u32 palette[256];
+    lk_u64 (*ticks)(void);
+    struct lk_fb_stats stats;
 };
 
 /* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
@@ -57,6 +64,10 @@ void lk_simplefb_begin(struct lk_fb_console *console);
 void lk_simplefb_set_present(struct lk_fb_console *console,
                              void (*present)(void *), void *context);
 void lk_simplefb_flush(struct lk_fb_console *console);
+/* Optional monotonic counter. Measurements exclude display waits from render
+ * time; the clock must not log or access the console. Bind resets all stats.
+ */
+void lk_simplefb_set_clock(struct lk_fb_console *console, lk_u64 (*ticks)(void));
 /* Suitable for lk_log_attach; single CPU, no allocation. Full screen scrolls
  * upward by one text row; it is never cleared between log messages.
  */

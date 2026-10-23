@@ -79,6 +79,26 @@ void lk_puthex(lk_u64 value)
     lk_puts(text);
 }
 
+static const char *format_dec(lk_u64 value, char text[21])
+{
+    lk_u32 at = 20;
+    text[at] = 0;
+    do { text[--at] = '0' + value % 10; value /= 10; } while (value);
+    return text + at;
+}
+
+void lk_log_dec(lk_u64 value)
+{
+    char text[21];
+    lk_log_write(format_dec(value, text));
+}
+
+void lk_putdec(lk_u64 value)
+{
+    char text[21];
+    lk_puts(format_dec(value, text));
+}
+
 void lk_puts(const char *text)
 {
     if (!text) return;

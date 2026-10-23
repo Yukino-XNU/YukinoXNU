@@ -31,3 +31,37 @@ void lk_cpu_log_boot_info(void)
     lk_puts(" revision="); lk_puthex(midr & 15);
     lk_puts("\n");
 }
+
+/* The entry has already checked M=C=0 and installed exception vectors.
+ * The loaded image is immutable and clean to PoC under the boot protocol.
+ */
+lk_u64 lk_cpu_enable_icache(lk_u64 exception_level)
+{
+    lk_u64 control;
+    if (exception_level == 2) __asm__ volatile("mrs %0, sctlr_el2" : "=r"(control));
+    else __asm__ volatile("mrs %0, sctlr_el1" : "=r"(control));
+    if (!(control & (1U << 12))) {
+        __asm__ volatile("dsb sy; ic iallu; dsb sy; isb" ::: "memory");
+        control |= 1U << 12;
+        if (exception_level == 2)
+            __asm__ volatile("msr sctlr_el2, %0; isb" :: "r"(control) : "memory");
+        else __asm__ volatile("msr sctlr_el1, %0; isb" :: "r"(control) : "memory");
+    }
+    if (exception_level == 2) __asm__ volatile("mrs %0, sctlr_el2" : "=r"(control));
+    else __asm__ volatile("mrs %0, sctlr_el1" : "=r"(control));
+    return control;
+}
+
+lk_u64 lk_cpu_ticks(void)
+{
+    lk_u64 ticks;
+    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(ticks) :: "memory");
+    return ticks;
+}
+
+lk_u32 lk_cpu_counter_frequency(void)
+{
+    lk_u64 frequency;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    return (lk_u32)frequency;
+}
