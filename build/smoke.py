@@ -122,6 +122,7 @@ def main():
                 if not text.startswith("YukinoXNU Booted\n"):
                     raise ValueError("boot banner is not the first log line")
                 expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
+                            "YukinoXNU: platform=qemu name=virt",
                             "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
                             "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader")
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)

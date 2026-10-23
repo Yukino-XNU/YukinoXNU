@@ -161,6 +161,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_log_init();
     lk_puts("YukinoXNU Booted\n");
     lk_puts("YukinoXNU: build " LK_BUILD_PROFILE "\n");
+    lk_puts("YukinoXNU: platform=" LK_SOC_VENDOR " name=" LK_SOC_NAME "\n");
     lk_debug_event("entry.el", exception_level);
     lk_boot_status.magic = 0x4c4b424f4f543031ULL;
     lk_boot_status.stage = LK_STAGE_ENTERED;
@@ -198,8 +199,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
         lk_debug_event("display.present.status", (lk_u64)status);
         if (status) {
             lk_boot_status.framebuffer_status = 4;
-            lk_log_write("YukinoXNU: display submission refused or timed out\n");
-        } else lk_log_write("YukinoXNU: boot console frame submitted\n");
+            lk_log_write("YukinoXNU: display frame completion unconfirmed\n");
+        } else lk_log_write("YukinoXNU: fresh display frame completion observed\n");
     }
 #endif
     lk_debug_event("halt.stage", lk_boot_status.stage);

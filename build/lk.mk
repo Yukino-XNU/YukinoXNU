@@ -67,6 +67,7 @@ OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
+          -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
@@ -144,12 +145,12 @@ out/tests/debug_log_test: build/tests/log_test.c application/log/log.c applicati
 DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c
 out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) -o $@
 
 out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c application/pstore/console.c platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+	$(HOST_CC) -DLK_DEBUG -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) \
 		application/log/log.c application/pstore/console.c -o $@
 

@@ -94,6 +94,9 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
 int lk_device_framebuffer_present(void)
 {
     int status = mt6985_display_present(&scanout);
+#ifdef LK_DEBUG
+    mt6985_display_debug_submission(&scanout);
+#endif
     if (status) {
         lk_log_write("YukinoXNU: display submission refused: ");
         lk_log_write(mt6985_display_refusal_name(scanout.refusal)); lk_log_write("\n");

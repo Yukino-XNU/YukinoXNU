@@ -16,14 +16,14 @@ enum mt6985_display_refusal {
     MT6985_DISPLAY_EXT_LAYERS, MT6985_DISPLAY_DSI_OFF, MT6985_DISPLAY_DSI_MODE,
     MT6985_DISPLAY_LAYOUT, MT6985_DISPLAY_FORMAT, MT6985_DISPLAY_BOUNDS,
     MT6985_DISPLAY_MUTEX, MT6985_DISPLAY_CHANGED, MT6985_DISPLAY_BUSY,
-    MT6985_DISPLAY_START_MODE,
+    MT6985_DISPLAY_START_MODE, MT6985_DISPLAY_FRAME_UNCONFIRMED,
 };
 
 struct mt6985_display_scanout {
     struct mt6985_display_view view;
     struct lk_framebuffer framebuffer;
     lk_u32 raw[28]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
-    lk_u32 layer, mutex_id, irq_after;
+    lk_u32 layer, mutex_id, irq_before, irq_after;
     enum mt6985_display_refusal refusal;
     int valid;
 };
@@ -36,9 +36,10 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
 int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *scanout);
-/* Restore DSI EN for the validated boot-command footprint if needed, then
- * re-arm the existing single-frame mutex path and DCS memory-write packet.
- * Busy waits are bounded. Zero means submitted, not proof the panel showed it.
+/* Re-arm the inherited single-frame mutex path and DCS memory-write packet.
+ * No CON_CTRL write: corot's verified handoff does not latch bit 1.
+ * Busy waits are bounded. Zero requires a newly observed DSI FRAME_DONE;
+ * -5 means completion could not be confirmed. Neither proves panel visibility.
  */
 int mt6985_display_present(struct mt6985_display_scanout *scanout);
 
@@ -46,4 +47,5 @@ const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason);
 #ifdef LK_DEBUG
 /* Read-only bank/layer evidence, independent of adoption/refusal. */
 void mt6985_display_debug_dump(const struct mt6985_display_view *view);
+void mt6985_display_debug_submission(const struct mt6985_display_scanout *scanout);
 #endif

@@ -89,15 +89,26 @@ static unsigned int fixture(unsigned int flags)
 /* Fake MMIO banks with canaries; no host test touches physical device memory. */
 static lk_u32 words[4][1026], saved[4][1026];
 static struct mt6985_display_view view;
+static lk_u32 completion_irq;
 static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
 #define O(off) words[0][1+(off)/4]
 #define D(off) words[1][1+(off)/4]
 #define M(off) words[2][1+(off)/4]
 #define V(off) words[3][1+(off)/4]
 
+lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset)
+{
+    if (base==view.dsi && offset==0xc && D(0)==1) {
+        for (unsigned int id=0;id<10;++id)
+            if (M(0x20+id*0x20)==1 && V(0x20+id*0x20)==1) D(0xc)|=completion_irq;
+    }
+    return base[offset/4];
+}
+
 static void setup(void)
 {
     memset(words,0,sizeof(words));
+    completion_irq=0x10;
     for (unsigned int i=0;i<4;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
     view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1};
     O(0xc)=1; O(0x2c)=1; O(0x20)=O(0x38)=(2712U<<16)|1220;
@@ -199,9 +210,26 @@ int main(int argc,char **argv)
     assert(s.framebuffer.base==0xfe612000 && s.framebuffer.width==629 && s.framebuffer.height==2712 &&
            s.framebuffer.stride==4880 && s.framebuffer.size==4880ULL*2712 &&
            s.framebuffer.format==LK_PIXEL_ARGB8888);
-    assert(!mt6985_display_present(&s) && s.irq_after==4);
-    saved[1][1+0x10/4]=2; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
-    assert(!memcmp(saved,words,sizeof(words))); /* Only EN/mutex differ; both OVL planes preserved. */
+    assert(!mt6985_display_present(&s) && s.irq_before==4 && s.irq_after==0x14);
+    saved[1][1+0xc/4]=0x14; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
+    assert(!memcmp(saved,words,sizeof(words))); /* CON_CTRL stays 0; no EN readback requirement. */
+#ifdef LK_DEBUG
+    memcpy(saved,words,sizeof(words)); mt6985_display_debug_submission(&s);
+    assert(!memcmp(saved,words,sizeof(words)) && !lk_log_record.dropped);
+    assert(lk_log_record.length < LK_LOG_CAPACITY - 3000);
+#endif
+    corot_handoff(); completion_irq=0;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_present(&s)==-5 && s.irq_after==4 && s.refusal==MT6985_DISPLAY_FRAME_UNCONFIRMED);
+    corot_handoff(); completion_irq=2;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_present(&s)==-5 && s.irq_after==6); /* CMD_DONE alone is not a frame. */
+    corot_handoff(); D(0xc)|=0x10;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_present(&s)==-5 && s.irq_before==0x14); /* Stale completion. */
+    corot_handoff(); completion_irq=0x80000010;
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_present(&s)==-4 && s.irq_after==0x80000014);
     corot_handoff(); D(0x18)&=~0x3c; refuse();
     corot_handoff(); D(0x104)|=2; refuse();
     corot_handoff(); D(0x104)|=4; refuse();
@@ -233,6 +261,7 @@ int main(int argc,char **argv)
     memcpy(saved,words,sizeof(words));
     assert(!mt6985_display_present(&s));
     saved[1][1]=1; saved[1][1+0xd00/4]=0x002c3909; saved[1][1+0x60/4]=0x40008001;
+    saved[1][1+0xc/4]=0x10; /* Simulated hardware frame completion. */
     saved[1][1+0x6c/4]=0x10005; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
     assert(!memcmp(saved,words,sizeof(words)));
     setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); D(0xc)=1U<<31;

@@ -28,7 +28,13 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
     return 0;
 }
 
+#ifdef LK_DISPLAY_TEST
+/* Host fixtures model hardware status changes; never used in device builds. */
+extern lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset);
+static lk_u32 read_reg(volatile lk_u32 *base, lk_u32 offset) { return mt6985_display_test_read(base, offset); }
+#else
 static lk_u32 read_reg(volatile lk_u32 *base, lk_u32 offset) { return base[offset / 4]; }
+#endif
 static void write_reg(volatile lk_u32 *base, lk_u32 offset, lk_u32 value) { base[offset / 4] = value; }
 static void barrier(void)
 {
@@ -42,7 +48,8 @@ static void barrier(void)
 static int refuse(struct mt6985_display_scanout *s, enum mt6985_display_refusal reason)
 {
     s->refusal = reason;
-    return reason == MT6985_DISPLAY_BUSY ? -4 : -3;
+    return reason == MT6985_DISPLAY_BUSY ? -4 :
+           reason == MT6985_DISPLAY_FRAME_UNCONFIRMED ? -5 : -3;
 }
 
 const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason)
@@ -52,7 +59,7 @@ const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason)
         "DSI command path unavailable", "DSI reset, dual link or video mode", "unsupported linear layout or alpha",
         "unsupported pixel format", "framebuffer outside reservation or invalid geometry",
         "ambiguous or unsupported mutex", "scanout changed before submission", "DSI busy timeout",
-        "unsupported DSI start mode",
+        "unsupported DSI start mode", "fresh DSI frame completion not observed",
     };
     return (lk_u32)reason < sizeof(names) / sizeof(names[0]) ? names[reason] : "unknown";
 }
@@ -85,6 +92,21 @@ void mt6985_display_debug_dump(const struct mt6985_display_view *v)
         dump_bank("display.OVL_mutex",v->ovl_mutex,offsets,3);
     }
 }
+
+void mt6985_display_debug_submission(const struct mt6985_display_scanout *s)
+{
+    if (!s || !s->valid || s->mutex_id >= 10) return;
+    const struct mt6985_display_view *v = &s->view;
+    static const lk_u32 dsi[] = {0,0x0c,0x10};
+    lk_u32 ovl[] = {0x08,0x240,0x24c + s->layer * 4};
+    lk_u32 mutex[] = {4,0x20 + s->mutex_id * 0x20};
+    lk_debug_event("display.present.irq_before", s->irq_before);
+    lk_debug_event("display.present.irq_after", s->irq_after);
+    dump_bank("display.after.DSI0",v->dsi,dsi,3);
+    dump_bank("display.after.OVL0_2L",v->ovl,ovl,3);
+    dump_bank("display.after.mutex",v->mutex,mutex,2);
+    dump_bank("display.after.OVL_mutex",v->ovl_mutex,mutex,2);
+}
 #endif
 
 int mt6985_display_capture(const struct mt6985_display_view *view,
@@ -112,9 +134,10 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     if (r[4] & 7) return refuse(s, MT6985_DISPLAY_EXT_LAYERS);
     if ((r[14] & 0x15) || (r[15] & 3)) return refuse(s, MT6985_DISPLAY_DSI_MODE);
     if (!(r[14] & 2)) {
-        /* The CRC-verified corot boot handoff leaves DSI_EN clear while the
-         * clock lane, data lanes and original memory-write packet are set.
-         * Adopt only that footprint; present restores EN before triggering.
+        /* The CRC-verified corot handoff leaves CON_CTRL bit 1 clear, and
+         * a write of 2 reads back as 0. Original BL2_EXT +0x34bd4..0x34d60
+         * triggers the command path without requiring or writing this bit.
+         * Accept that state only with the known lane/PHY/packet footprint.
          */
         r[25] = read_reg(v.dsi, 0x18); r[26] = read_reg(v.dsi, 0x104);
         r[27] = read_reg(v.dsi, 0xd00);
@@ -186,17 +209,8 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
     if (start & ~1U) return refuse(s, MT6985_DISPLAY_START_MODE);
-    if (!(current.raw[14] & 2)) {
-        lk_debug_event("display.DSI.enable.before", current.raw[14]);
-        /* Same EN-only operation as corot's mtk_dsi_enable(); no reset,
-         * PHY, timing, DSC, power-domain or clock programming here.
-         */
-        write_reg(dsi, 0x10, current.raw[14] | 2);
-        barrier();
-        lk_u32 control = read_reg(dsi, 0x10);
-        lk_debug_event("display.DSI.enable.after", control);
-        if (!(control & 2)) return refuse(s, MT6985_DISPLAY_DSI_OFF);
-    }
+    s->irq_before = read_reg(dsi, 0x0c);
+    lk_debug_event("display.present.intsta_before", s->irq_before);
     barrier(); /* Publish rendered pixels before DMA starts (entry D-cache off). */
     /* MT6985 uses CMDQ0=0xd00. BL2_EXT +0x34c20 and the corot kernel both
      * submit this DCS memory-write packet before toggling DSI START.
@@ -212,15 +226,21 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     barrier();
     write_reg(dsi, 0, start | 1U);
     barrier();
-    if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
-    /* A submitted START alone does not prove scanout. Observe latched command
-     * or frame completion, without clearing interrupt status or resetting it.
+    int idle_status = wait_idle(dsi);
+    s->irq_after = read_reg(dsi, 0x0c);
+    if (idle_status) return refuse(s, MT6985_DISPLAY_BUSY);
+    /* A command-done flag is insufficient for pixel transfer. Require a fresh
+     * FRAME_DONE, excluding inherited latched status. Do not acknowledge old
+     * flags or reset the controller just to turn an unknown result into success.
      */
     for (lk_u32 i = 0; i < 2000000U; ++i) {
         s->irq_after = read_reg(dsi, 0x0c);
-        if (s->irq_after & 0x12) break;
+        if (s->irq_after & 0x10) break;
     }
     lk_debug_event("display.present.intsta", s->irq_after);
+    if (s->irq_after & (1U << 31)) return refuse(s, MT6985_DISPLAY_BUSY);
+    if (!(s->irq_after & 0x10) || (s->irq_before & 0x10))
+        return refuse(s, MT6985_DISPLAY_FRAME_UNCONFIRMED);
     s->refusal = MT6985_DISPLAY_ACCEPTED;
     return 0;
 }
