@@ -96,12 +96,23 @@ int lk_log_attach(void (*sink)(const char *text, void *context), void *context)
     lk_u32 length = lk_log_record.length;
     char chunk[65];
     for (lk_u32 at = 0; at < length;) {
-        lk_u32 count = length - at;
-        if (count > sizeof(chunk) - 1) count = sizeof(chunk) - 1;
-        for (lk_u32 i = 0; i < count; ++i) chunk[i] = lk_log_record.text[at + i];
+#ifdef LK_DEBUG
+        static const char prefix[] = "YukinoXNU: debug ";
+        if (!at || lk_log_record.text[at - 1] == '\n') {
+            lk_u32 i = 0;
+            while (i < sizeof(prefix) - 1 && i < length - at &&
+                   lk_log_record.text[at + i] == (unsigned char)prefix[i]) ++i;
+            if (i == sizeof(prefix) - 1) {
+                while (at < length && lk_log_record.text[at++] != '\n') { }
+                continue;
+            }
+        }
+#endif
+        lk_u32 count = 0;
+        do { chunk[count++] = lk_log_record.text[at++]; }
+        while (at < length && count < sizeof(chunk) - 1 && chunk[count - 1] != '\n');
         chunk[count] = 0;
         sink(chunk, context);
-        at += count;
     }
     console_context = context;
     console_sink = sink;

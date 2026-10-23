@@ -28,6 +28,7 @@ void lk_log_hex(lk_u64 value);
 /* Console and RAM/pstore, unlike the exception-safe RAM-only hex routine. */
 void lk_puthex(lk_u64 value);
 /* Optional additional console. Replays the retained prefix before attaching;
+ * Debug trace lines remain in RAM/pstore and are excluded from replay.
  * sink must not call back into lk_puts. Passing NULL detaches it.
  */
 int lk_log_attach(void (*sink)(const char *text, void *context), void *context);

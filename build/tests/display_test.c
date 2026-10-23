@@ -101,6 +101,22 @@ static void setup(void)
     M(0x30)=1U<<20; V(0x30)=1;
 }
 
+static void corot_handoff(void)
+{
+    /* CRC32 7a23d33d, user-tested 86d6605: replay of original boot state,
+     * not invented full-panel geometry. Lower and upper planes differ.
+     */
+    setup();
+    O(0xc)=0xe00001; O(0x2c)=3; O(0x24)=0x07000001;
+    O(0x20)=O(0x38)=O(0x58)=0x0a980275;
+    O(0x40)=O(0x60)=0x100000;
+    O(0x50)=0x21ff; O(0x64)=4880; O(0xe0)=1; O(0xf60)=0xfe612000;
+    D(0)=1; D(0xc)=4; D(0x10)=0; D(0x18)=0x1023c;
+    D(0x1c)=0x2c0504c4; D(0x38)=0x0a980197;
+    D(0x60)=0x8001; D(0x6c)=0x50000; D(0x104)=0x1f1f01; D(0xd00)=0x002c3909;
+    M(0x30)=0xbc7423ff; V(0x30)=0x8007;
+}
+
 static void refuse(void)
 {
     struct mt6985_display_scanout s;
@@ -154,6 +170,27 @@ int main(int argc,char **argv)
         assert(s.framebuffer.format==(fmt==2 ? (swap ? LK_PIXEL_ABGR8888 : LK_PIXEL_ARGB8888) :
                                                             (swap ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888)));
     }
+    corot_handoff(); memcpy(saved,words,sizeof(words));
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(!memcmp(saved,words,sizeof(words)) && s.layer==1 && s.mutex_id==0);
+    assert(s.framebuffer.base==0xfe612000 && s.framebuffer.width==629 && s.framebuffer.height==2712 &&
+           s.framebuffer.stride==4880 && s.framebuffer.size==4880ULL*2712 &&
+           s.framebuffer.format==LK_PIXEL_ARGB8888);
+    assert(!mt6985_display_present(&s) && s.irq_after==4);
+    saved[1][1+0x10/4]=2; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
+    assert(!memcmp(saved,words,sizeof(words))); /* Only EN/mutex differ; both OVL planes preserved. */
+    corot_handoff(); D(0x18)&=~0x3c; refuse();
+    corot_handoff(); D(0x104)|=2; refuse();
+    corot_handoff(); D(0x104)|=4; refuse();
+    corot_handoff(); D(0x104)&=~1U; refuse();
+    corot_handoff(); D(0xd00)=0; refuse();
+    corot_handoff(); D(0x60)|=0x10000; refuse();
+    corot_handoff(); D(0x10)=1; refuse();
+    corot_handoff(); D(0x10)=4; refuse();
+    corot_handoff(); O(0x5c)=1; refuse();
+    corot_handoff(); O(0x24)|=32; refuse();
+    corot_handoff(); O(0xf60)=0x47000000; refuse();
+    corot_handoff(); O(0x2c)=7; refuse();
     /* Independently reject unsupported scanout layouts and missing path state. */
     const unsigned int bits[]={9,10,11,20,21,22,23,25,27,28,29,30,31};
     for (unsigned int i=0;i<sizeof(bits)/sizeof(bits[0]);++i) { setup(); O(0x30)|=1U<<bits[i]; refuse(); }

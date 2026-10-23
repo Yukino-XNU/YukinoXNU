@@ -141,16 +141,10 @@ def main():
             if args.framebuffer:
                 text_path = dump.with_suffix(".txt")
                 expected_path = dump.with_suffix(".expected")
-                # Debug events bypass an attached sink. Earlier events were
-                # replayed at attach, so only filter traces after that point.
-                attached = False
-                rendered = []
-                for line in text.splitlines(keepends=True):
-                    if attached and line.startswith("YukinoXNU: debug "):
-                        continue
-                    rendered.append(line)
-                    if line == "YukinoXNU: simplefb console attached\n": attached = True
-                text_path.write_text("".join(rendered))
+                # Debug events are RAM/pstore-only, including replay.
+                rendered = "".join(line for line in text.splitlines(keepends=True)
+                                   if not line.startswith("YukinoXNU: debug "))
+                text_path.write_text(rendered)
                 subprocess.run([str(root / "out/tests/simplefb_test"), "--render",
                                 str(text_path), str(expected_path)], check=True, timeout=3)
                 if framebuffer.read_bytes() != expected_path.read_bytes():

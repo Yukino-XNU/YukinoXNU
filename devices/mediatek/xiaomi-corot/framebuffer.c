@@ -62,9 +62,14 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
 #endif
     status = mt6985_display_capture(&view, &reservation, &scanout);
     lk_log_write("YukinoXNU: display handoff registers:");
-    for (lk_u32 i = 0; i < 25; ++i) { lk_log_write(" "); lk_log_hex(scanout.raw[i]); }
+    for (lk_u32 i = 0; i < 28; ++i) { lk_log_write(" "); lk_log_hex(scanout.raw[i]); }
     lk_log_write("\n");
-    if (!status && (scanout.framebuffer.width != 1220 || scanout.framebuffer.height != 2712)) {
+    /* Physical panel width is 1220; the verified boot path feeds it a
+     * 629-pixel OVL ROI through the inherited processing/DSC chain.
+     * Keep input geometry and stride from hardware, not panel dimensions.
+     */
+    if (!status && ((scanout.framebuffer.width != 1220 && scanout.framebuffer.width != 629) ||
+                    scanout.framebuffer.height != 2712)) {
         lk_puts("YukinoXNU: display geometry differs from corot panel\n");
         scanout.valid = 0; return -3;
     }
@@ -76,8 +81,11 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     }
     *framebuffer = scanout.framebuffer;
     lk_log_write("YukinoXNU: inherited framebuffer base="); lk_log_hex(framebuffer->base);
+    lk_log_write(" width="); lk_log_hex(framebuffer->width);
+    lk_log_write(" height="); lk_log_hex(framebuffer->height);
     lk_log_write(" stride="); lk_log_hex(framebuffer->stride);
     lk_log_write(" format="); lk_log_hex(framebuffer->format);
+    lk_log_write(" layer="); lk_log_hex(scanout.layer);
     lk_log_write(" mutex="); lk_log_hex(scanout.mutex_id); lk_log_write("\n");
     return 0;
 }

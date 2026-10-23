@@ -111,7 +111,7 @@ const char *mt6985_display_refusal_name(enum mt6985_display_refusal reason)
 {
     static const char names[][64] = {
         "accepted", "OVL disabled", "unsupported physical layer mask", "extended layers enabled",
-        "DSI disabled", "dual DSI or video mode", "unsupported linear layout or alpha",
+        "DSI command path unavailable", "DSI reset, dual link or video mode", "unsupported linear layout or alpha",
         "unsupported pixel format", "framebuffer outside reservation or invalid geometry",
         "ambiguous or unsupported mutex", "scanout changed before submission", "DSI busy timeout",
         "unsupported DSI start mode",
@@ -170,11 +170,25 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
     r[20] = read_reg(v.mutex, 0x30); r[21] = read_reg(v.ovl_mutex, 0x30);
     r[22] = read_reg(v.mutex, 0x2c); r[23] = read_reg(v.ovl_mutex, 0x2c);
     if (!(r[0] & 1)) return refuse(s, MT6985_DISPLAY_OVL_OFF);
-    if ((r[1] & 0x1ff) != 1 && (r[1] & 0x1ff) != 2) return refuse(s, MT6985_DISPLAY_LAYERS);
+    if (!(r[1] & 3) || (r[1] & 0x1fc)) return refuse(s, MT6985_DISPLAY_LAYERS);
     if (r[4] & 7) return refuse(s, MT6985_DISPLAY_EXT_LAYERS);
-    if (!(r[14] & 2)) return refuse(s, MT6985_DISPLAY_DSI_OFF);
-    if ((r[14] & 0x10) || (r[15] & 3)) return refuse(s, MT6985_DISPLAY_DSI_MODE);
-    s->layer = (r[1] & 1) ? 0 : 1;
+    if ((r[14] & 0x15) || (r[15] & 3)) return refuse(s, MT6985_DISPLAY_DSI_MODE);
+    if (!(r[14] & 2)) {
+        /* The CRC-verified corot boot handoff leaves DSI_EN clear while the
+         * clock lane, data lanes and original memory-write packet are set.
+         * Adopt only that footprint; present restores EN before triggering.
+         */
+        r[25] = read_reg(v.dsi, 0x18); r[26] = read_reg(v.dsi, 0x104);
+        r[27] = read_reg(v.dsi, 0xd00);
+        if ((r[25] & 0x3c) != 0x3c || (r[26] & 7) != 1 ||
+            (r[17] & 0x780ff) != 0x8001 || r[27] != 0x002c3909)
+            return refuse(s, MT6985_DISPLAY_DSI_OFF);
+    }
+    /* Physical layer 1 is above layer 0. A full-ROI opaque render in the
+     * highest enabled physical layer covers lower layers without disabling
+     * them or changing their buffers. Extended layers remain unsupported.
+     */
+    s->layer = (r[1] & 2) ? 1 : 0;
     lk_u32 layer = s->layer, delta = 0x20 * layer;
     r[5] = read_reg(v.ovl, 0x30 + delta); r[6] = read_reg(v.ovl, 0x38 + delta);
     r[7] = read_reg(v.ovl, 0x3c + delta); r[8] = read_reg(v.ovl, 0x4c + delta);
@@ -225,7 +239,7 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     if (!s || !s->valid || s->mutex_id >= 10) return -1;
     struct mt6985_display_scanout current;
     struct lk_memory_range range = {s->framebuffer.base, s->framebuffer.size};
-    if (mt6985_display_capture(&s->view, &range, &current) || current.mutex_id != s->mutex_id ||
+    if (mt6985_display_capture(&s->view, &range, &current) || current.mutex_id != s->mutex_id || current.layer != s->layer ||
         current.framebuffer.base != s->framebuffer.base || current.framebuffer.width != s->framebuffer.width ||
         current.framebuffer.height != s->framebuffer.height || current.framebuffer.stride != s->framebuffer.stride ||
         current.framebuffer.format != s->framebuffer.format) return refuse(s, MT6985_DISPLAY_CHANGED);
@@ -233,6 +247,17 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
     if (start & ~1U) return refuse(s, MT6985_DISPLAY_START_MODE);
+    if (!(current.raw[14] & 2)) {
+        lk_debug_event("display.DSI.enable.before", current.raw[14]);
+        /* Same EN-only operation as corot's mtk_dsi_enable(); no reset,
+         * PHY, timing, DSC, power-domain or clock programming here.
+         */
+        write_reg(dsi, 0x10, current.raw[14] | 2);
+        barrier();
+        lk_u32 control = read_reg(dsi, 0x10);
+        lk_debug_event("display.DSI.enable.after", control);
+        if (!(control & 2)) return refuse(s, MT6985_DISPLAY_DSI_OFF);
+    }
     barrier(); /* Publish rendered pixels before DMA starts (entry D-cache off). */
     /* MT6985 uses CMDQ0=0xd00. BL2_EXT +0x34c20 and the corot kernel both
      * submit this DCS memory-write packet before toggling DSI START.
@@ -249,6 +274,14 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
     write_reg(dsi, 0, start | 1U);
     barrier();
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
+    /* A submitted START alone does not prove scanout. Observe latched command
+     * or frame completion, without clearing interrupt status or resetting it.
+     */
+    for (lk_u32 i = 0; i < 2000000U; ++i) {
+        s->irq_after = read_reg(dsi, 0x0c);
+        if (s->irq_after & 0x12) break;
+    }
+    lk_debug_event("display.present.intsta", s->irq_after);
     s->refusal = MT6985_DISPLAY_ACCEPTED;
     return 0;
 }

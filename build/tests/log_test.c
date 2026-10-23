@@ -88,6 +88,14 @@ static void snapshot_tests(void)
     lk_log_init(); lk_debug_event("fixture", 0x1234);
     assert(!memcmp((const void *)lk_log_record.text,
                    "YukinoXNU: debug fixture=0x0000000000001234\n", lk_log_record.length));
+    lk_log_init(); captured_size = 0;
+    lk_log_write("YukinoXNU Booted\n"); lk_debug_event("first", 1);
+    lk_log_write("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij\n");
+    lk_debug_event("last", 2); lk_log_write("console attached\n");
+    assert(!lk_log_attach(sink, captured));
+    assert(!strcmp(captured, "YukinoXNU Booted\n"
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij\nconsole attached\n"));
+    assert(lk_log_record.length > captured_size); /* Diagnostics retained, no screen flood. */
     lk_log_init();
 }
 #endif

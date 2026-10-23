@@ -22,13 +22,13 @@ enum mt6985_display_refusal {
 struct mt6985_display_scanout {
     struct mt6985_display_view view;
     struct lk_framebuffer framebuffer;
-    lk_u32 raw[25]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
-    lk_u32 layer, mutex_id;
+    lk_u32 raw[28]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
+    lk_u32 layer, mutex_id, irq_after;
     enum mt6985_display_refusal refusal;
     int valid;
 };
 
-/* Inherited single-pipe boot display only. These functions do not initialize
+/* Inherited single-pipe boot display, highest physical layer only. These functions do not initialize
  * clocks, routing, DSC, PHY, panel power or backlight. Resource/capture operations
  * perform no writes. All mappings must span the validated 0x1000-byte resources.
  */
@@ -36,7 +36,8 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
 int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *scanout);
-/* Re-arm the existing single-frame mutex path and DCS memory-write packet.
+/* Restore DSI EN for the validated boot-command footprint if needed, then
+ * re-arm the existing single-frame mutex path and DCS memory-write packet.
  * Busy waits are bounded. Zero means submitted, not proof the panel showed it.
  */
 int mt6985_display_present(struct mt6985_display_scanout *scanout);
