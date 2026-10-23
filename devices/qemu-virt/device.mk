@@ -1,0 +1,3 @@
+SOC_VENDOR := qemu
+SOC := virt
+DEVICE_SOURCES :=

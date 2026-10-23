@@ -1,0 +1,8 @@
+/build/tools/
+/out/
+/ipsw/
+/xnu/
+__pycache__/
+*.pyc
+*.md
+.DS_Store

@@ -1,0 +1,38 @@
+OUTPUT_ARCH(aarch64)
+ENTRY(_start)
+
+PHDRS
+{
+    text PT_LOAD FLAGS(5);
+    data PT_LOAD FLAGS(6);
+}
+
+SECTIONS
+{
+    . = 0;
+    __image_start = .;
+    .text : { KEEP(*(.text.boot)) *(.text .text.*) } :text
+    .rodata : { *(.rodata .rodata.*) } :text
+    .data : { *(.data .data.*) } :data
+    .got : { *(.got .got.*) } :data
+    . = ALIGN(16);
+    .bss (NOLOAD) : {
+        __bss_start = .;
+        *(.bss .bss.*) *(COMMON)
+        . = ALIGN(16);
+        __bss_end = .;
+    }
+    .stack (NOLOAD) : {
+        . = ALIGN(16);
+        . += 16384;
+        __stack_top = .;
+    }
+    /* Materialize all reserved RAM in the raw image, including BSS and stack. */
+    .tail : { BYTE(0); . = ALIGN(16); }
+    __image_end = .;
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+}
+
+ASSERT(_start == 0, "entry must be at the start of the raw image")
+ASSERT(SIZEOF(.got) == 0, "GOT entries require unsupported runtime relocation")
+ASSERT((__image_end - __image_start) < 0x100000, "entry ADR range exceeded")
