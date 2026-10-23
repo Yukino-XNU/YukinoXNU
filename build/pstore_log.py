@@ -30,6 +30,29 @@ def decode(data):
         # Never publish a reconstruction unless the whole prefix passes CRC32.
         verified[raw] = verified.get(raw, True) and recovered
 
+    def symbol_votes(votes, length, crc):
+        # A bit majority can lose when three copies share one damaged bit.
+        # Consider only hex symbols actually present in at least two of all
+        # five physical copies. Bound the search; CRC does not invent symbols.
+        if len(votes) != 5:
+            return
+        encoded = bytearray()
+        alternatives = []
+        for at, column in enumerate(zip(*votes)):
+            counts = Counter(byte for byte in column if byte in b"0123456789abcdef")
+            choices = sorted(byte for byte, count in counts.items() if count >= 2)
+            if not choices:
+                return
+            encoded.append(choices[0])
+            if len(choices) > 1:
+                alternatives.append((at, choices))
+                if len(alternatives) > 16:  # At most 65536 whole-prefix candidates.
+                    return
+        for choice in itertools.product(*(values for _, values in alternatives)):
+            for (at, _), value in zip(alternatives, choice):
+                encoded[at] = value
+            accept(encoded, length, crc, True)
+
     def payload_at(at, length):
         encoded_size = length * 2 + (length + 31) // 32
         if at + 25 + encoded_size > len(data):
@@ -77,6 +100,7 @@ def decode(data):
                     majority = bytes(sum((sum((byte >> bit) & 1 for byte in column) > size // 2) << bit
                                          for bit in range(8)) for column in zip(*subset))
                     accept(majority, length, crc, True)
+            symbol_votes(votes, length, crc)
     if len(verified) != 1:
         raise ValueError("no unique CRC-verified debug snapshot; retain the raw capture")
     raw, recovered = next(iter(verified.items()))

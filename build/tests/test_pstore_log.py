@@ -1,4 +1,5 @@
 import importlib.util
+import itertools
 from pathlib import Path
 import unittest
 import zlib
@@ -58,6 +59,26 @@ class PstoreLogTest(unittest.TestCase):
             data[25 + copy * 5 + 12] ^= 1
             data[25] ^= 1
             copies.append(bytes(data))
+        with self.assertRaises(ValueError):
+            log.decode(b"".join(copies))
+
+    def test_shared_bit_damage_can_defeat_every_majority(self):
+        raw = b"11111111111111111111\n"
+        copies = [bytearray(frame(raw, copy)) for copy in range(5)]
+        for at, damaged in enumerate(itertools.combinations(range(5), 3)):
+            for copy in damaged:
+                copies[copy][25 + at * 2 + 1] = ord("9")
+        result = log.decode(b"".join(copies))
+        self.assertEqual(result["text"].encode(), raw)
+        self.assertTrue(result["recovered"])
+
+    def test_symbol_search_has_a_fixed_budget(self):
+        raw = b"1" * 20
+        copies = [bytearray(frame(raw, copy)) for copy in range(5)]
+        triples = list(itertools.combinations(range(5), 3))
+        for at in range(17):
+            for copy in triples[at % len(triples)]:
+                copies[copy][25 + at * 2 + 1] = ord("9")
         with self.assertRaises(ValueError):
             log.decode(b"".join(copies))
 
