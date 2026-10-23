@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read corot's live FDT and boot headers via rooted ADB; never write partitions."""
+"""Read corot FDT, headers and optional full-slot backups; never write partitions."""
 import argparse
 import base64
 import hashlib
@@ -17,8 +17,10 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("out/corot/inputs"))
     parser.add_argument("--bootloader", action="store_true",
                         help="also read and hash the active lk partition (at most 32 MiB)")
-    parser.add_argument("--images", nargs="+", choices=("boot", "vendor_boot", "init_boot", "dtbo"),
-                        default=[], help="also capture complete active-slot images (read only, at most 128 MiB each)")
+    parser.add_argument("--images", nargs="+", choices=("boot", "vendor_boot", "init_boot", "dtbo", "vbmeta"),
+                        default=[], help="also capture complete slot images (read only, at most 128 MiB each)")
+    parser.add_argument("--slots", choices=("active", "a", "b", "both"), default="active",
+                        help="slots for --images; headers and live FDT always describe the running slot")
     args = parser.parse_args()
     adb = ["adb"] + (["-s", args.serial] if args.serial else [])
 
@@ -46,6 +48,8 @@ def main():
     if b"uid=0(" not in run("shell", "su", "-c", "id"):
         parser.exit(1, "ADB shell su did not grant root\n")
 
+    if args.images and (args.output / "device.json").exists():
+        parser.exit(1, "choose a fresh output directory; existing backup metadata must not be overwritten\n")
     args.output.mkdir(parents=True, exist_ok=True)
     fdt = root_bytes("cat /sys/firmware/fdt")
     if (len(fdt) < 40 or fdt[:4] != b"\xd0\x0d\xfe\xed" or
@@ -73,17 +77,23 @@ def main():
                         dtb_size=struct.unpack_from("<I", data, 2100)[0])
         report["headers"][name] = info
     report["images"] = {}
-    for name in dict.fromkeys(args.images):
-        partition = f"/dev/block/by-name/{name}{slot}"
+    slots = ("_a", "_b") if args.slots == "both" else (slot if args.slots == "active" else "_" + args.slots,)
+    report["captured_slots"] = list(slots)
+    for name, image_slot in ((name, image_slot) for image_slot in slots for name in dict.fromkeys(args.images)):
+        partition = f"/dev/block/by-name/{name}{image_slot}"
         size = int(root_bytes(f"blockdev --getsize64 {partition}").strip())
         if not 0 < size <= 128 * 1024 * 1024:
             raise RuntimeError("unexpected partition size; full image not read")
         expected_hash = root_bytes(f"sha256sum {partition}").split()[0].decode("ascii")
-        path = args.output / f"{name}{slot}.img"
+        path = args.output / f"{name}{image_slot}.img"
+        if path.exists():
+            raise RuntimeError(f"refusing to overwrite existing backup: {path}")
         temporary = path.with_suffix(".img.partial")
         digest = hashlib.sha256()
+        created = False
         try:
-            with temporary.open("wb") as file:
+            with temporary.open("xb") as file:
+                created = True
                 for offset in range(0, size, 4 * 1024 * 1024):
                     count = min(4, (size - offset + 1048575) // 1048576)
                     data = root_bytes(f"dd if={partition} bs=1048576 skip={offset // 1048576} count={count} 2>/dev/null")
@@ -91,13 +101,22 @@ def main():
                         raise RuntimeError("short partition transfer; image not saved")
                     file.write(data)
                     digest.update(data)
+                file.flush()
+                os.fsync(file.fileno())
             if digest.hexdigest() != expected_hash:
                 raise RuntimeError("partition SHA256 mismatch; image not saved")
-            temporary.replace(path)
+            after_hash = root_bytes(f"sha256sum {partition}").split()[0].decode("ascii")
+            if expected_hash != after_hash:
+                raise RuntimeError("partition changed during capture; image not saved")
+            os.link(temporary, path)  # Atomic publication without replacing another backup.
         finally:
-            temporary.unlink(missing_ok=True)
-        report["images"][name] = {"partition": f"{name}{slot}", "size": size,
+            if created:
+                temporary.unlink(missing_ok=True)
+        key = name if args.slots == "active" else f"{name}{image_slot}"
+        report["images"][key] = {"partition": f"{name}{image_slot}", "size": size,
                                   "sha256": digest.hexdigest()}
+        # Keep a usable manifest even if a later partition transfer fails.
+        (args.output / "device.json").write_text(json.dumps(report, indent=2) + "\n")
     if args.bootloader:
         partition = f"/dev/block/by-name/lk{slot}"
         size = int(root_bytes(f"blockdev --getsize64 {partition}").strip())

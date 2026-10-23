@@ -115,6 +115,7 @@ test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests
 	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py
 	python3 build/tests/test_boot_v2.py
+	python3 build/tests/test_capture.py
 	python3 build/tests/test_inspect_lk.py
 	python3 build/tests/test_log.py
 
