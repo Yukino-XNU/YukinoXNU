@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("out/corot/inputs"))
     parser.add_argument("--bootloader", action="store_true",
                         help="also read and hash the active lk partition (at most 32 MiB)")
+    parser.add_argument("--images", nargs="+", choices=("boot", "vendor_boot", "init_boot", "dtbo"),
+                        default=[], help="also capture complete active-slot images (read only, at most 128 MiB each)")
     args = parser.parse_args()
     adb = ["adb"] + (["-s", args.serial] if args.serial else [])
 
@@ -53,6 +55,8 @@ def main():
     report = {"device": device, "soc": soc, "slot": slot,
               "fdt": {"size": len(fdt), "sha256": hashlib.sha256(fdt).hexdigest()},
               "headers": {}}
+    report["verified_boot"] = {name: prop(name) for name in (
+        "ro.boot.flash.locked", "ro.boot.verifiedbootstate", "ro.boot.vbmeta.device_state")}
     for name in ("boot", "vendor_boot", "init_boot", "dtbo"):
         data = root_bytes(f"dd if=/dev/block/by-name/{name}{slot} bs=4096 count=1 2>/dev/null")
         if len(data) != 4096:
@@ -68,6 +72,32 @@ def main():
                         page_size=struct.unpack_from("<I", data, 12)[0],
                         dtb_size=struct.unpack_from("<I", data, 2100)[0])
         report["headers"][name] = info
+    report["images"] = {}
+    for name in dict.fromkeys(args.images):
+        partition = f"/dev/block/by-name/{name}{slot}"
+        size = int(root_bytes(f"blockdev --getsize64 {partition}").strip())
+        if not 0 < size <= 128 * 1024 * 1024:
+            raise RuntimeError("unexpected partition size; full image not read")
+        expected_hash = root_bytes(f"sha256sum {partition}").split()[0].decode("ascii")
+        path = args.output / f"{name}{slot}.img"
+        temporary = path.with_suffix(".img.partial")
+        digest = hashlib.sha256()
+        try:
+            with temporary.open("wb") as file:
+                for offset in range(0, size, 4 * 1024 * 1024):
+                    count = min(4, (size - offset + 1048575) // 1048576)
+                    data = root_bytes(f"dd if={partition} bs=1048576 skip={offset // 1048576} count={count} 2>/dev/null")
+                    if len(data) != min(4 * 1024 * 1024, size - offset):
+                        raise RuntimeError("short partition transfer; image not saved")
+                    file.write(data)
+                    digest.update(data)
+            if digest.hexdigest() != expected_hash:
+                raise RuntimeError("partition SHA256 mismatch; image not saved")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        report["images"][name] = {"partition": f"{name}{slot}", "size": size,
+                                  "sha256": digest.hexdigest()}
     if args.bootloader:
         partition = f"/dev/block/by-name/lk{slot}"
         size = int(root_bytes(f"blockdev --getsize64 {partition}").strip())

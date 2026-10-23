@@ -3,12 +3,13 @@
 import argparse
 from pathlib import Path
 import struct
+from boot_image import gzip_payload
 
 PAGE_SIZE = 4096
 HEADER_SIZE = 1584
 
 
-def pack(header, kernel):
+def pack(header, kernel, compression="gzip"):
     if len(header) < HEADER_SIZE or header[:8] != b"ANDROID!":
         raise ValueError("a captured stock Android boot header is required")
     if (struct.unpack_from("<I", header, 40)[0] != 4 or
@@ -21,6 +22,8 @@ def pack(header, kernel):
             struct.unpack_from("<Q", kernel, 16)[0] != len(kernel)):
         raise ValueError("invalid raw lk ARM64 Image")
     result = bytearray(header[:HEADER_SIZE])
+    if compression == "gzip": kernel = gzip_payload(kernel)
+    elif compression != "none": raise ValueError("unsupported kernel compression")
     struct.pack_into("<I", result, 8, len(kernel))
     # The stock GKI boot signature cannot authenticate a new payload.
     # This experimental image has no GKI signature or AVB footer.
@@ -36,9 +39,12 @@ def main():
     parser.add_argument("--header", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--compression", choices=("gzip", "none"), default="gzip")
     args = parser.parse_args()
     try:
-        data = pack(args.header.read_bytes(), args.kernel.read_bytes())
+        if args.output.resolve() in (args.header.resolve(), args.kernel.resolve()):
+            raise ValueError("output must not overwrite an input")
+        data = pack(args.header.read_bytes(), args.kernel.read_bytes(), args.compression)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(data)
     except (ValueError, OSError) as error:

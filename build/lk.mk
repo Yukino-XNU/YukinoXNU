@@ -39,7 +39,7 @@ CFLAGS := $(TARGET_FLAGS) -march=armv8-a -ffreestanding -fno-builtin \
           -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror -O2 -g $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain check smoke test boot clean
+.PHONY: all toolchain check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 toolchain:
@@ -114,12 +114,20 @@ test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests
 	./out/tests/log_test
 	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py
+	python3 build/tests/test_boot_v2.py
 	python3 build/tests/test_inspect_lk.py
 	python3 build/tests/test_log.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
-	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output $(OUT)/boot.img
+	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output $(OUT)/boot.img $(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)")
+
+boot-v2: all
+	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
+	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
+		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
+		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
+		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test
 	$(MAKE) DEVICE=qemu-virt all out/qemu-virt/$(TOOLCHAIN)/exception.bin

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import importlib.util
+import gzip
 from pathlib import Path
 import struct
 import unittest
+import sys
 
 BUILD = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BUILD))
 spec = importlib.util.spec_from_file_location("pack_boot", BUILD / "pack-boot.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -23,13 +26,20 @@ class BootImageTest(unittest.TestCase):
         struct.pack_into("<Q", self.kernel, 16, len(self.kernel))
 
     def test_layout_and_signature(self):
-        image = module.pack(self.header, self.kernel)
+        image = module.pack(self.header, self.kernel, compression="none")
         self.assertEqual(len(image), 8192)
         self.assertEqual(struct.unpack_from("<I", image, 8)[0], 1024)
         self.assertEqual(struct.unpack_from("<I", image, 1580)[0], 0)
         self.assertEqual(image[44:1580], self.header[44:1580])
         self.assertEqual(image[4096:5120], self.kernel)
         self.assertEqual(image[5120:], bytes(3072))
+
+    def test_gzip_for_mtk_decompressor(self):
+        image = module.pack(self.header, self.kernel)
+        size = struct.unpack_from("<I", image, 8)[0]
+        self.assertEqual(image[4096:4100], b"\x1f\x8b\x08\0")
+        self.assertEqual(gzip.decompress(image[4096:4096 + size]), self.kernel)
+        self.assertEqual(image, module.pack(self.header, self.kernel))
 
     def test_reject_ramdisk_loss(self):
         struct.pack_into("<I", self.header, 12, 1)
