@@ -10,10 +10,9 @@ include $(DEVICE_CONFIG_$(DEVICE))
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
 MODULE_SOURCES :=
-MODULE_INCLUDES := application/include
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
 include $(MODULE_CONFIGS)
-APP_INCLUDE_FLAGS := $(addprefix -I,$(MODULE_INCLUDES))
+APP_INCLUDE_FLAGS := -Iapplication/include
 PLATFORM_INCLUDE_FLAGS := $(addprefix -I,$(PLATFORM_INCLUDES))
 
 TOOLCHAIN ?= gnu
@@ -79,23 +78,23 @@ check: all
 	python3 build/check-image.py $(OUT)/lk.bin
 
 HOST_CC ?= cc
-out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/fdt/include/lk/fdt.h application/include/lk/types.h build/lk.mk
+out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/fdt_test.c application/fdt/fdt.c -o $@
 
-out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/fdt/include/lk/fdt.h application/memory/include/lk/memory_map.h application/runtime/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
+out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/include/lk/fdt.h application/include/lk/memory_map.h application/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
 
-out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/include/lk/fdt.h application/include/lk/types.h build/lk.mk
+out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
 		application/fdt/fdt.c platform/mediatek/MT6985/bootinfo.c -o $@
 
-out/tests/log_test: build/tests/log_test.c application/log/log.c application/log/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
+out/tests/log_test: build/tests/log_test.c application/log/log.c application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c -o $@
