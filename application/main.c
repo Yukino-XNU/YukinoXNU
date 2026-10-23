@@ -3,6 +3,7 @@
 #include <lk/platform.h>
 #include <lk/device.h>
 #include <lk/log.h>
+#include <lk/cpu.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -10,6 +11,9 @@ extern char __image_end[] __attribute__((visibility("hidden")));
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
 static struct lk_fb_console framebuffer_console;
+#ifdef LK_DIAGNOSTIC_DISPLAY
+static int native_present_needed;
+#endif
 
 static _Noreturn void lk_halt(void)
 {
@@ -93,6 +97,23 @@ static void inspect_fdt(lk_u64 address)
     lk_puts(persistent_status ? "YukinoXNU: persistent console refused\n" :
             "YukinoXNU: corot ramoops diagnostic v1 attached\n");
 #endif
+#ifdef LK_DIAGNOSTIC_WATCHDOG
+    lk_platform_watchdog_diagnostic(&tree);
+#endif
+#ifdef LK_DIAGNOSTIC_DISPLAY
+    if (framebuffer_status == -2) {
+        framebuffer_status = lk_device_framebuffer_handoff(&tree, &framebuffer);
+        if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
+        if (!framebuffer_status) {
+            for (lk_u32 i = 0; i < extra_count; ++i) {
+                if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
+                    (framebuffer.base < extra[i].base + extra[i].size &&
+                     extra[i].base < framebuffer.base + framebuffer.size)) framebuffer_status = -1;
+            }
+            if (!framebuffer_status) native_present_needed = 1;
+        }
+    }
+#endif
     lk_boot_status.ram_bytes = memory_map.total_ram;
     lk_boot_status.usable_bytes = memory_map.total_usable;
     lk_boot_status.reserved_ranges = memory_map.reserved_count;
@@ -110,7 +131,8 @@ static void inspect_fdt(lk_u64 address)
             if (framebuffer.base >= bank->base && framebuffer.size <= bank->size &&
                 framebuffer.base - bank->base <= bank->size - framebuffer.size) in_ram = 1;
         }
-        lk_u32 scale = framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;
+        lk_u32 scale = framebuffer.width >= 1000 && framebuffer.height >= 1500 ? 4 :
+                       framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;
         if (!in_ram || lk_simplefb_bind(&framebuffer_console, &framebuffer,
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
@@ -123,9 +145,6 @@ static void inspect_fdt(lk_u64 address)
     if (!framebuffer_status) lk_puts("YukinoXNU: simplefb console attached\n");
     else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
     else lk_puts("YukinoXNU: framebuffer description refused\n");
-#ifdef LK_DIAGNOSTIC_WATCHDOG
-    lk_platform_watchdog_diagnostic(&tree);
-#endif
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -143,6 +162,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.sctlr = sctlr;
     lk_boot_status.image_base = (lk_uptr)__image_start;
     lk_boot_status.image_size = (lk_uptr)__image_end - (lk_uptr)__image_start;
+    lk_cpu_log_boot_info();
 
     lk_puts("YukinoXNU: entered at ");
     lk_puts(exception_level == 2 ? "EL2\n" : "EL1\n");
@@ -160,5 +180,15 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     inspect_fdt(x0);
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
+#ifdef LK_DIAGNOSTIC_DISPLAY
+    if (lk_boot_status.framebuffer_status == 1 && native_present_needed) {
+        lk_puts("YukinoXNU: submitting boot console frame\n");
+        int status = lk_device_framebuffer_present();
+        if (status) {
+            lk_boot_status.framebuffer_status = 4;
+            lk_log_write("YukinoXNU: display submission refused or timed out\n");
+        } else lk_log_write("YukinoXNU: boot console frame submitted\n");
+    }
+#endif
     lk_halt();
 }

@@ -3,7 +3,7 @@
 DEVICE ?= corot
 DIAGNOSTIC ?= none
 ifneq ($(DIAGNOSTIC),none)
-ifeq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog),)
+ifeq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog ramoops-display),)
 $(error Unsupported DIAGNOSTIC: $(DIAGNOSTIC))
 endif
 ifneq ($(DEVICE),corot)
@@ -11,8 +11,11 @@ $(error The ramoops firmware profile is only available for corot)
 endif
 DIAGNOSTIC_FLAGS := -DLK_DIAGNOSTIC_RAMOOPS
 DIAGNOSTIC_SUFFIX := -$(DIAGNOSTIC)
-ifeq ($(DIAGNOSTIC),ramoops-watchdog)
+ifneq ($(filter $(DIAGNOSTIC),ramoops-watchdog ramoops-display),)
 DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_WATCHDOG
+endif
+ifeq ($(DIAGNOSTIC),ramoops-display)
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_DISPLAY
 endif
 endif
 DEVICE_CONFIG_corot := devices/mediatek/xiaomi-corot/device.mk
@@ -119,6 +122,12 @@ out/tests/log_test: build/tests/log_test.c application/log/log.c application/pst
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
 
+DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c application/fdt/fdt.c application/simplefb/console.c
+out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) -o $@
+
 SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c \
                          application/fdt/fdt.c application/log/log.c application/pstore/console.c \
                          platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
@@ -127,11 +136,12 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/log_test out/tests/simplefb_test
+test: out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/log_test out/tests/simplefb_test
 	./out/tests/fdt_test
 	./out/tests/memory_test
 	./out/tests/bootinfo_test
 	./out/tests/watchdog_test
+	./out/tests/display_test
 	./out/tests/log_test
 	./out/tests/simplefb_test
 	python3 build/tests/test_boot.py

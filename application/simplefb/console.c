@@ -59,7 +59,7 @@ static lk_u32 pixel_bytes(enum lk_pixel_format format)
 
 int lk_simplefb_validate(const struct lk_framebuffer *fb)
 {
-    if (!fb || fb->format < LK_PIXEL_XRGB8888 || fb->format > LK_PIXEL_RGB565 ||
+    if (!fb || fb->format < LK_PIXEL_XRGB8888 || fb->format > LK_PIXEL_BGRA8888 ||
         !fb->base || !fb->size || fb->size > ~(lk_u64)0 - fb->base ||
         fb->width < 6 || fb->height < 8 || fb->width > 8192 || fb->height > 8192 ||
         fb->stride > 1024 * 1024 || fb->size > 256ULL * 1024 * 1024 ||
@@ -94,6 +94,10 @@ static void pixel(struct lk_fb_console *console, lk_u32 x, lk_u32 y, lk_u32 rgb)
         value = ((rgb >> 8) & 0xf800) | ((rgb >> 5) & 0x7e0) | ((rgb >> 3) & 0x1f);
     } else if (format == LK_PIXEL_XBGR8888 || format == LK_PIXEL_ABGR8888) {
         value = 0xff000000U | ((rgb & 255) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 255);
+    } else if (format == LK_PIXEL_RGBA8888) {
+        value = (rgb << 8) | 255;
+    } else if (format == LK_PIXEL_BGRA8888) {
+        value = ((rgb & 255) << 24) | ((rgb & 0xff00) << 8) | ((rgb >> 16) << 8) | 255;
     } else {
         value = 0xff000000U | rgb;
     }

@@ -1,0 +1,177 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <platform/display.h>
+
+static unsigned char structure[4096], strings[2048], blob[8192];
+static unsigned int used, strings_used;
+
+static void write32(unsigned char *p, lk_u32 value)
+{
+    p[0] = value >> 24; p[1] = value >> 16; p[2] = value >> 8; p[3] = value;
+}
+
+static void emit(lk_u32 value)
+{
+    assert(used + 4 <= sizeof(structure));
+    write32(structure + used, value); used += 4;
+}
+
+static void begin(const char *name)
+{
+    emit(1);
+    unsigned int size = (unsigned int)strlen(name) + 1;
+    assert(used + size + 3 < sizeof(structure));
+    memcpy(structure + used, name, size);
+    used = (used + size + 3) & ~3U;
+}
+
+static void prop(const char *name, const void *value, unsigned int size)
+{
+    unsigned int name_size = (unsigned int)strlen(name) + 1;
+    assert(strings_used + name_size < sizeof(strings));
+    emit(3); emit(size); emit(strings_used);
+    memcpy(strings + strings_used, name, name_size); strings_used += name_size;
+    assert(used + size + 3 < sizeof(structure));
+    if (size) memcpy(structure + used, value, size);
+    used = (used + size + 3) & ~3U;
+}
+
+static void number(const char *name, lk_u32 value)
+{
+    unsigned char bytes[4]; write32(bytes, value); prop(name, bytes, 4);
+}
+
+enum { WRONG_BASE=1, SHORT_REG=2, DISABLED_NODE=4, DUP_NODE=8,
+       WRONG_COMPATIBLE=16, WRONG_ROOT_CELLS=32, NO_REG=64, BAD_STRINGS=128 };
+
+static unsigned int fixture(unsigned int flags)
+{
+    used = strings_used = 0;
+    memset(structure,0,sizeof(structure)); memset(strings,0,sizeof(strings)); memset(blob,0,sizeof(blob));
+    begin(""); number("#address-cells",flags & WRONG_ROOT_CELLS ? 1 : 2); number("#size-cells",2);
+    const char *names[]={"ovl@14402000","dsi@1400d000","mutex@14001000"};
+    const char *compat[]={"mediatek,mt6985-disp-ovl","mediatek,mt6985-dsi","mediatek,mt6985-disp-mutex"};
+    const lk_u32 bases[]={0x14402000,0x1400d000,0x14001000};
+    for (unsigned int n=0;n<(flags&DUP_NODE ? 4U : 3U);++n) {
+        unsigned int i=n%3; begin(names[i]);
+        const char *s=flags&WRONG_COMPATIBLE ? "other" : compat[i];
+        prop("compatible",s,strlen(s)+1-(!!(flags&BAD_STRINGS)));
+        unsigned char regs[64]={0};
+        for (unsigned int j=0;j<(i==2 ? 4U : 1U);++j) {
+            write32(regs+j*16+4,bases[i]+j*0x200000+(flags&WRONG_BASE ? 4 : 0));
+            write32(regs+j*16+12,flags&SHORT_REG ? 4 : 0x1000);
+        }
+        if (!(flags&NO_REG)) prop("reg",regs,i==2 ? 64 : 16);
+        if (flags&DISABLED_NODE) prop("status","disabled",9);
+        emit(2);
+    }
+    emit(2); emit(9);
+    unsigned int strings_offset=56+used;
+    write32(blob,0xd00dfeed); write32(blob+4,strings_offset+strings_used);
+    write32(blob+8,56); write32(blob+12,strings_offset); write32(blob+16,40);
+    write32(blob+20,17); write32(blob+24,16); write32(blob+32,strings_used); write32(blob+36,used);
+    memcpy(blob+56,structure,used); memcpy(blob+strings_offset,strings,strings_used);
+    return strings_offset+strings_used;
+}
+
+/* Fake MMIO banks with canaries; no host test touches physical device memory. */
+static lk_u32 words[4][1026], saved[4][1026];
+static struct mt6985_display_view view;
+static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
+#define O(off) words[0][1+(off)/4]
+#define D(off) words[1][1+(off)/4]
+#define M(off) words[2][1+(off)/4]
+#define V(off) words[3][1+(off)/4]
+
+static void setup(void)
+{
+    memset(words,0,sizeof(words));
+    for (unsigned int i=0;i<4;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
+    view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1};
+    O(0xc)=1; O(0x2c)=1; O(0x20)=O(0x38)=(2712U<<16)|1220;
+    O(0x30)=0x21ff; O(0x44)=4992; O(0xf40)=0xfd91f000; O(0xc0)=1;
+    D(0x10)=2; D(0x60)=0x400700aa; D(0x6c)=5;
+    M(0x30)=1U<<20; V(0x30)=1;
+}
+
+static void refuse(void)
+{
+    struct mt6985_display_scanout s;
+    memcpy(saved,words,sizeof(words));
+    assert(mt6985_display_capture(&view,&reservation,&s)<0 && !s.valid);
+    assert(!memcmp(saved,words,sizeof(words)));
+}
+
+int main(int argc,char **argv)
+{
+    struct lk_fdt tree;
+    struct mt6985_display_resources resources;
+    if (argc==2) {
+        FILE *file=fopen(argv[1],"rb"); assert(file);
+        unsigned char *data=malloc(LK_FDT_MAX_SIZE+1); assert(data);
+        size_t size=fread(data,1,LK_FDT_MAX_SIZE+1,file);
+        assert(!ferror(file) && size<=LK_FDT_MAX_SIZE && !fclose(file));
+        assert(!lk_fdt_open(data,size,&tree));
+        assert(!mt6985_display_resources(&tree,&resources));
+        printf("Offline display resources: OVL=%llx DSI=%llx mutex=%llx OVL-mutex=%llx\n",
+            (unsigned long long)resources.ovl.base,(unsigned long long)resources.dsi.base,
+            (unsigned long long)resources.mutex.base,(unsigned long long)resources.ovl_mutex.base);
+        free(data); return 0;
+    }
+    unsigned int size=fixture(0); assert(!lk_fdt_open(blob,size,&tree));
+    assert(!mt6985_display_resources(&tree,&resources));
+    assert(resources.ovl.base==0x14402000 && resources.dsi.base==0x1400d000 &&
+           resources.mutex.base==0x14001000 && resources.ovl_mutex.base==0x14401000);
+    for (unsigned int flag=1;flag<=BAD_STRINGS;flag<<=1) {
+        size=fixture(flag); assert(!lk_fdt_open(blob,size,&tree));
+        assert(mt6985_display_resources(&tree,&resources)<0);
+    }
+    struct mt6985_display_scanout s;
+    setup(); memcpy(saved,words,sizeof(words));
+    assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(!memcmp(saved,words,sizeof(words)) && s.valid && s.layer==0 && s.mutex_id==0);
+    assert(s.framebuffer.base==reservation.base && s.framebuffer.stride==4992 &&
+           s.framebuffer.size==4992ULL*2712 && s.framebuffer.format==LK_PIXEL_ARGB8888);
+    for (unsigned int fmt=2;fmt<=3;++fmt) for (unsigned int swap=0;swap<=1;++swap) {
+        setup(); O(0x30)=fmt<<12|swap<<24|0x1ff;
+        assert(!mt6985_display_capture(&view,&reservation,&s));
+        assert(s.framebuffer.format==(fmt==2 ? (swap ? LK_PIXEL_ABGR8888 : LK_PIXEL_ARGB8888) :
+                                                            (swap ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888)));
+    }
+    /* Independently reject unsupported scanout layouts and missing path state. */
+    const unsigned int bits[]={9,10,11,20,21,22,23,25,27,28,29,30,31};
+    for (unsigned int i=0;i<sizeof(bits)/sizeof(bits[0]);++i) { setup(); O(0x30)|=1U<<bits[i]; refuse(); }
+    setup(); O(0xc)=0; refuse(); setup(); O(0x2c)=3; refuse(); setup(); O(0x324)=1; refuse();
+    setup(); O(0x24)=16; refuse(); setup(); O(0x3c)=1; refuse(); setup(); O(0x4c)=1; refuse();
+    setup(); O(0x20)--; refuse(); setup(); O(0x2d0)=1; refuse(); setup(); O(0xc0)=0; refuse();
+    setup(); O(0x30)&=~255U; refuse(); setup(); O(0x44)=1220; refuse();
+    setup(); O(0xf40)=0x47000000; refuse(); setup(); O(0xf4c)=1; refuse();
+    setup(); D(0x10)=0; refuse(); setup(); D(0x10)|=16; refuse(); setup(); D(0x14)=1; refuse();
+    setup(); M(0x30)=0; refuse(); setup(); M(0x2c)=1; refuse();
+    setup(); M(0x50)=1U<<20; V(0x50)=1; refuse();
+    setup(); O(0x2c)=2; O(0x50)=O(0x30); O(0x58)=O(0x38); O(0x64)=O(0x44);
+    O(0xf60)=O(0xf40); O(0xe0)=1; M(0x30)=V(0x30)=0; M(0x150)=1U<<20; V(0x150)=1;
+    assert(!mt6985_display_capture(&view,&reservation,&s) && s.layer==1 && s.mutex_id==9);
+    assert(!mt6985_display_present(&s) && M(0x140)==1 && V(0x140)==1);
+    setup(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    memcpy(saved,words,sizeof(words));
+    assert(!mt6985_display_present(&s));
+    saved[1][1]=1; saved[1][1+0xd00/4]=0x002c3909; saved[1][1+0x60/4]=0x40008001;
+    saved[1][1+0x6c/4]=0x10005; saved[2][1+0x20/4]=saved[3][1+0x20/4]=1;
+    assert(!memcmp(saved,words,sizeof(words)));
+    setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); D(0xc)=1U<<31;
+    memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)==-4);
+    assert(!memcmp(saved,words,sizeof(words)));
+    setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); O(0x44)+=4;
+    memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)<0);
+    assert(!memcmp(saved,words,sizeof(words)));
+    setup(); assert(!mt6985_display_capture(&view,&reservation,&s)); D(0)=2;
+    memcpy(saved,words,sizeof(words)); assert(mt6985_display_present(&s)<0);
+    assert(!memcmp(saved,words,sizeof(words)));
+    assert(mt6985_display_capture(NULL,&reservation,&s)<0);
+    assert(mt6985_display_present(NULL)<0);
+    puts("MT6985 display: resource guards, scanout decoding, unsupported modes refused, bounded submission and write guards passed");
+    return 0;
+}

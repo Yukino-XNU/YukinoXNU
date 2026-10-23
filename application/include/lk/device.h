@@ -17,3 +17,10 @@ int lk_device_framebuffer(const struct lk_fdt *tree, struct lk_framebuffer *fram
 /* Firmware-specific, opt-in console zone. No reads/writes to physical RAM. */
 int lk_device_persistent_console(const struct lk_fdt *tree, struct lk_memory_range *range);
 #endif
+#ifdef LK_DIAGNOSTIC_DISPLAY
+/* Device policy for adopting an initialized vendor scanout, after RAM planning.
+ * Discovery reads controller state; present performs a bounded frame submission.
+ */
+int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
+int lk_device_framebuffer_present(void);
+#endif

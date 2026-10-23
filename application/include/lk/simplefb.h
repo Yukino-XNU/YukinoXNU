@@ -5,6 +5,7 @@
 enum lk_pixel_format {
     LK_PIXEL_XRGB8888 = 1, LK_PIXEL_ARGB8888,
     LK_PIXEL_XBGR8888, LK_PIXEL_ABGR8888, LK_PIXEL_RGB565,
+    LK_PIXEL_RGBA8888, LK_PIXEL_BGRA8888,
 };
 
 struct lk_framebuffer {

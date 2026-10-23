@@ -21,6 +21,8 @@ void lk_log_init(void);
 /* RAM only: usable by exception handling without touching platform MMIO. */
 void lk_log_write(const char *text);
 void lk_log_hex(lk_u64 value);
+/* Console and RAM/pstore, unlike the exception-safe RAM-only hex routine. */
+void lk_puthex(lk_u64 value);
 /* Optional additional console. Replays the retained prefix before attaching;
  * sink must not call back into lk_puts. Passing NULL detaches it.
  */

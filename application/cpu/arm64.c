@@ -1,0 +1,33 @@
+#include <lk/cpu.h>
+#include <lk/log.h>
+
+static const char *arm_part(lk_u32 part)
+{
+    switch (part) {
+    case 0xd03: return "Cortex-A53";
+    case 0xd07: return "Cortex-A57";
+    case 0xd46: return "Cortex-A510";
+    case 0xd4d: return "Cortex-A715";
+    case 0xd4e: return "Cortex-X3";
+    default: return "unidentified ARM part";
+    }
+}
+
+void lk_cpu_log_boot_info(void)
+{
+    lk_u64 midr, mpidr, revidr;
+    __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    __asm__ volatile("mrs %0, revidr_el1" : "=r"(revidr));
+    lk_u32 implementer = (midr >> 24) & 255, part = (midr >> 4) & 4095;
+    lk_puts("YukinoXNU: boot CPU ");
+    lk_puts(implementer == 0x41 ? arm_part(part) : "unidentified implementer");
+    lk_puts("\nYukinoXNU: CPU MIDR="); lk_puthex(midr);
+    lk_puts(" MPIDR="); lk_puthex(mpidr);
+    lk_puts(" REVIDR="); lk_puthex(revidr);
+    lk_puts("\nYukinoXNU: CPU implementer="); lk_puthex(implementer);
+    lk_puts(" part="); lk_puthex(part);
+    lk_puts(" variant="); lk_puthex((midr >> 20) & 15);
+    lk_puts(" revision="); lk_puthex(midr & 15);
+    lk_puts("\n");
+}

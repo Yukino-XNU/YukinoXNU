@@ -57,13 +57,26 @@ int lk_log_persist_attach(volatile void *mapping, lk_u32 zone_size)
     return 0;
 }
 
-void lk_log_hex(lk_u64 value)
+static void format_hex(lk_u64 value, char text[19])
 {
     const char digits[] = "0123456789abcdef";
-    char text[19] = {'0', 'x'};
+    text[0] = '0'; text[1] = 'x';
     for (lk_u32 i = 0; i < 16; ++i) text[2 + i] = digits[(value >> (60 - 4 * i)) & 15];
     text[18] = 0;
+}
+
+void lk_log_hex(lk_u64 value)
+{
+    char text[19];
+    format_hex(value, text);
     lk_log_write(text);
+}
+
+void lk_puthex(lk_u64 value)
+{
+    char text[19];
+    format_hex(value, text);
+    lk_puts(text);
 }
 
 void lk_puts(const char *text)

@@ -114,7 +114,7 @@ static void metadata(void)
 
 static void renderer(void)
 {
-    for (unsigned int format=LK_PIXEL_XRGB8888;format<=LK_PIXEL_RGB565;++format) {
+    for (unsigned int format=LK_PIXEL_XRGB8888;format<=LK_PIXEL_BGRA8888;++format) {
         lk_u32 bytes=format==LK_PIXEL_RGB565 ? 2 : 4;
         struct lk_framebuffer fb={.base=0x1000,.width=31,.height=16,
             .stride=31*bytes+3,.size=(31*bytes+3)*16,.format=format};
@@ -124,7 +124,9 @@ static void renderer(void)
         for (lk_u32 i=0;i<sizeof(memory);++i) assert(memory[i]==0xa5); /* bind writes nothing */
         lk_simplefb_clear(&console);
         const unsigned char bgr[]={0x20,0x18,0x10,0xff}, rgb[]={0x10,0x18,0x20,0xff}, rgb565[]={0xc4,0x10};
-        const unsigned char *background=bytes==2 ? rgb565 : format>=LK_PIXEL_XBGR8888 ? rgb : bgr;
+        const unsigned char rgba[]={0xff,0x20,0x18,0x10}, bgra[]={0xff,0x10,0x18,0x20};
+        const unsigned char *background=bytes==2 ? rgb565 : format==LK_PIXEL_RGBA8888 ? rgba :
+            format==LK_PIXEL_BGRA8888 ? bgra : format>=LK_PIXEL_XBGR8888 ? rgb : bgr;
         assert(!memcmp(memory+16,background,bytes));
         lk_simplefb_puts("A",&console);
         for (lk_u32 i=0;i<bytes;++i) assert(memory[16+bytes+i]==0xff); /* A top row, x=1 */

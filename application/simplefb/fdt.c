@@ -74,6 +74,7 @@ static int finish(struct query *query)
     };
     static const char formats[][9] = {
         "x8r8g8b8", "a8r8g8b8", "x8b8g8r8", "a8b8g8r8", "r5g6b5",
+        "r8g8b8a8", "b8g8r8a8",
     };
     for (lk_u32 i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
         if (string(p[FORMAT].value, p[FORMAT].size, formats[i])) result.format = i + 1;
