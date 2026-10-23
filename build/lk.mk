@@ -142,7 +142,7 @@ out/tests/debug_log_test: build/tests/log_test.c application/log/log.c applicati
 	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
 
-DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c
+DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
 out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -154,7 +154,7 @@ out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c appl
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) \
 		application/log/log.c application/pstore/console.c -o $@
 
-SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c \
+SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c \
                          application/fdt/fdt.c application/fdt/resources.c application/log/log.c application/pstore/console.c \
                          platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
 out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk

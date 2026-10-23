@@ -50,7 +50,7 @@ static void number(const char *name, lk_u32 value)
 
 enum { WRONG_BASE=1, SHORT_REG=2, DISABLED_NODE=4, DUP_NODE=8,
        WRONG_COMPATIBLE=16, WRONG_ROOT_CELLS=32, NO_REG=64, BAD_STRINGS=128,
-       ONE_CELL=256, NESTED_NODE=512, ZERO_SIZE=1024 };
+       ONE_CELL=256, NESTED_NODE=512, ZERO_SIZE=1024, RIGHT_OVL=2048 };
 
 static unsigned int fixture(unsigned int flags)
 {
@@ -62,14 +62,15 @@ static unsigned int fixture(unsigned int flags)
     const char *names[]={"ovl@14402000","dsi@1400d000","mutex@14001000"};
     const char *compat[]={"mediatek,mt6985-disp-ovl","mediatek,mt6985-dsi","mediatek,mt6985-disp-mutex"};
     const lk_u32 bases[]={0x14402000,0x1400d000,0x14001000};
-    for (unsigned int n=0;n<(flags&DUP_NODE ? 4U : 3U);++n) {
+    for (unsigned int n=0;n<(flags&(DUP_NODE|RIGHT_OVL) ? 4U : 3U);++n) {
         unsigned int i=n%3; begin(names[i]);
         const char *s=flags&WRONG_COMPATIBLE ? "other" : compat[i];
         prop("compatible",s,strlen(s)+1-(!!(flags&BAD_STRINGS)));
         unsigned char regs[64]={0};
         unsigned int stride=flags&ONE_CELL ? 8 : 16;
         for (unsigned int j=0;j<(i==2 ? 4U : 1U);++j) {
-            write32(regs+j*stride+(stride==8 ? 0 : 4),bases[i]+j*0x200000+(flags&WRONG_BASE ? 4 : 0));
+            lk_u32 base=n==3 && (flags&RIGHT_OVL) ? 0x14602000 : bases[i];
+            write32(regs+j*stride+(stride==8 ? 0 : 4),base+j*0x200000+(flags&WRONG_BASE ? 4 : 0));
             write32(regs+j*stride+(stride==8 ? 4 : 12),flags&ZERO_SIZE ? 0 : flags&SHORT_REG ? 4 : 0x1000);
         }
         if (!(flags&NO_REG)) prop("reg",regs,(i==2 ? 4 : 1)*stride);
@@ -87,7 +88,7 @@ static unsigned int fixture(unsigned int flags)
 }
 
 /* Fake MMIO banks with canaries; no host test touches physical device memory. */
-static lk_u32 words[6][1026], saved[6][1026];
+static lk_u32 words[7][1026], saved[7][1026];
 static struct mt6985_display_view view;
 static lk_u32 completion_irq;
 static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
@@ -97,6 +98,7 @@ static const struct lk_memory_range reservation={0xfd91f000,0x26e0000};
 #define V(off) words[3][1+(off)/4]
 #define S(off) words[4][1+(off)/4]
 #define T(off) words[5][1+(off)/4]
+#define R(off) words[6][1+(off)/4]
 
 lk_u32 mt6985_display_test_read(volatile lk_u32 *base, lk_u32 offset)
 {
@@ -115,8 +117,8 @@ static void setup(void)
 {
     memset(words,0,sizeof(words));
     completion_irq=0x10;
-    for (unsigned int i=0;i<6;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
-    view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1,words[4]+1,words[5]+1};
+    for (unsigned int i=0;i<7;++i) { words[i][0]=0x12345678; words[i][1025]=0x87654321; }
+    view=(struct mt6985_display_view){words[0]+1,words[1]+1,words[2]+1,words[3]+1,words[4]+1,words[5]+1,words[6]+1};
     O(0xc)=1; O(0x2c)=1; O(0x20)=O(0x38)=(2712U<<16)|1220;
     O(0x30)=0x21ff; O(0x44)=4992; O(0xf40)=0xfd91f000; O(0xc0)=1;
     D(0x10)=2; D(0x60)=0x400700aa; D(0x6c)=5;
@@ -147,6 +149,17 @@ static void refuse(void)
     assert(!memcmp(saved,words,sizeof(words)));
 }
 
+static void dual_canvas(void)
+{
+    corot_handoff();
+    S(0x30)=0x9c6083ff; S(0x34)=M(0x34)=3; T(0x30)=0x8007;
+    memcpy(words[6],words[0],sizeof(words[6]));
+    /* Modeled right OVL source layout; this address has not yet been read
+     * from the real boot state. The live implementation must validate it.
+     */
+    R(0xf60)=0xfe612000+(1220-629)*4;
+}
+
 int main(int argc,char **argv)
 {
     struct lk_fdt tree;
@@ -158,9 +171,10 @@ int main(int argc,char **argv)
         assert(!ferror(file) && size<=LK_FDT_MAX_SIZE && !fclose(file));
         assert(!lk_fdt_open(data,size,&tree));
         assert(!mt6985_display_resources(&tree,&resources));
-        printf("Offline display resources: OVL=%llx DSI=%llx mutex=%llx OVL-mutex=%llx\n",
+        printf("Offline display resources: OVL=%llx DSI=%llx mutex=%llx OVL-mutex=%llx side-OVL=%llx\n",
             (unsigned long long)resources.ovl.base,(unsigned long long)resources.dsi.base,
-            (unsigned long long)resources.mutex.base,(unsigned long long)resources.ovl_mutex.base);
+            (unsigned long long)resources.mutex.base,(unsigned long long)resources.ovl_mutex.base,
+            (unsigned long long)resources.side_ovl.base);
         free(data); return 0;
     }
     unsigned int size=fixture(0); assert(!lk_fdt_open(blob,size,&tree));
@@ -168,6 +182,8 @@ int main(int argc,char **argv)
     assert(resources.ovl.base==0x14402000 && resources.dsi.base==0x1400d000 &&
            resources.mutex.base==0x14001000 && resources.ovl_mutex.base==0x14401000 &&
            resources.side_mutex.base==0x14201000 && resources.side_ovl_mutex.base==0x14601000);
+    size=fixture(RIGHT_OVL); assert(!lk_fdt_open(blob,size,&tree));
+    assert(!mt6985_display_resources(&tree,&resources) && resources.side_ovl.base==0x14602000);
     for (unsigned int flag=1;flag<=BAD_STRINGS;flag<<=1) {
         size=fixture(flag); assert(!lk_fdt_open(blob,size,&tree));
         assert(mt6985_display_resources(&tree,&resources)<0);
@@ -250,6 +266,31 @@ int main(int argc,char **argv)
     T(0x30)^=2; memcpy(saved,words,sizeof(words));
     assert(mt6985_display_present(&s)==-3 && s.refusal==MT6985_DISPLAY_CHANGED);
     assert(!memcmp(saved,words,sizeof(words)));
+    dual_canvas(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    struct lk_framebuffer canvas;
+    memcpy(saved,words,sizeof(words));
+#ifdef LK_DEBUG
+    lk_log_init(); mt6985_display_debug_dump(&view);
+#endif
+    assert(!mt6985_display_canvas(&s,1220,2712,&canvas));
+    assert(!memcmp(saved,words,sizeof(words)) && s.canvas_valid && canvas.width==1220 &&
+           s.framebuffer.width==629 && canvas.base==0xfe612000 && canvas.stride==4880);
+    assert(!mt6985_display_present(&s));
+#ifdef LK_DEBUG
+    mt6985_display_debug_submission(&s);
+    assert(!lk_log_record.dropped && lk_log_record.length < LK_LOG_CAPACITY-3000);
+#endif
+    dual_canvas(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    R(0xf60)+=4; canvas.base=0x1234;
+    assert(mt6985_display_canvas(&s,1220,2712,&canvas)<0 && !s.canvas_valid && canvas.base==0x1234);
+    dual_canvas(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    R(0x64)+=4; assert(mt6985_display_canvas(&s,1220,2712,&canvas)<0);
+    dual_canvas(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(!mt6985_display_canvas(&s,1220,2712,&canvas));
+    R(0xf60)+=4; memcpy(saved,words,sizeof(words));
+    assert(mt6985_display_present(&s)<0 && !memcmp(saved,words,sizeof(words)));
+    corot_handoff(); assert(!mt6985_display_capture(&view,&reservation,&s));
+    assert(mt6985_display_canvas(&s,1220,2712,&canvas)==-2);
     corot_handoff(); completion_irq=0;
     assert(!mt6985_display_capture(&view,&reservation,&s));
     assert(mt6985_display_present(&s)==-5 && s.irq_after==4 && s.refusal==MT6985_DISPLAY_FRAME_UNCONFIRMED);

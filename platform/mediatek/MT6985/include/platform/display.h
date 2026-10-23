@@ -4,11 +4,11 @@
 #include <lk/memory_map.h>
 
 struct mt6985_display_resources {
-    struct lk_memory_range ovl, dsi, mutex, ovl_mutex, side_mutex, side_ovl_mutex;
+    struct lk_memory_range ovl, dsi, mutex, ovl_mutex, side_mutex, side_ovl_mutex, side_ovl;
 };
 
 struct mt6985_display_view {
-    volatile lk_u32 *ovl, *dsi, *mutex, *ovl_mutex, *side_mutex, *side_ovl_mutex;
+    volatile lk_u32 *ovl, *dsi, *mutex, *ovl_mutex, *side_mutex, *side_ovl_mutex, *side_ovl;
 };
 
 enum mt6985_display_refusal {
@@ -22,6 +22,9 @@ enum mt6985_display_refusal {
 struct mt6985_display_scanout {
     struct mt6985_display_view view;
     struct lk_framebuffer framebuffer;
+    struct lk_framebuffer companion, canvas;
+    struct lk_memory_range reservation;
+    lk_u32 canvas_valid, companion_layer;
     lk_u32 raw[28]; /* OVL controls/layer geometry/address, DSI, mutex, RDMA evidence. */
     lk_u32 layer, mutex_id, irq_before, irq_after;
     lk_u32 side_active, mutex_mod[4][2], mutex_sof[4], mutex_cfg[4];
@@ -37,6 +40,12 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
 int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *scanout);
+/* Read the companion OVL and accept a full canvas only when both source
+ * windows provably reference the same backing buffer at the expected offset.
+ * Failure leaves the existing primary scanout usable and output untouched.
+ */
+int mt6985_display_canvas(struct mt6985_display_scanout *scanout,
+                          lk_u32 width, lk_u32 height, struct lk_framebuffer *canvas);
 /* Re-arm the inherited single-frame mutex path and DCS memory-write packet.
  * An already configured companion pipe is armed first, as in BL2_EXT.
  * No CON_CTRL write: corot's verified handoff does not latch bit 1.

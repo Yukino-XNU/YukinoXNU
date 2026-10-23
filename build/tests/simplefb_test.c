@@ -116,9 +116,9 @@ static void renderer(void)
 {
     for (unsigned int format=LK_PIXEL_XRGB8888;format<=LK_PIXEL_BGRA8888;++format) {
         lk_u32 bytes=format==LK_PIXEL_RGB565 ? 2 : 4;
-        struct lk_framebuffer fb={.base=0x1000,.width=31,.height=16,
-            .stride=31*bytes+3,.size=(31*bytes+3)*16,.format=format};
-        unsigned char memory[2200]; memset(memory,0xa5,sizeof(memory));
+        struct lk_framebuffer fb={.base=0x1000,.width=31,.height=32,
+            .stride=31*bytes+3,.size=(31*bytes+3)*32,.format=format};
+        unsigned char memory[4300]; memset(memory,0xa5,sizeof(memory));
         struct lk_fb_console console;
         assert(!lk_simplefb_bind(&console,&fb,memory+16,fb.size,1));
         for (lk_u32 i=0;i<sizeof(memory);++i) assert(memory[i]==0xa5); /* bind writes nothing */
@@ -129,14 +129,14 @@ static void renderer(void)
             format==LK_PIXEL_BGRA8888 ? bgra : format>=LK_PIXEL_XBGR8888 ? rgb : bgr;
         assert(!memcmp(memory+16,background,bytes));
         lk_simplefb_puts("A",&console);
-        for (lk_u32 i=0;i<bytes;++i) assert(memory[16+bytes+i]==0xff); /* A top row, x=1 */
+        for (lk_u32 i=0;i<bytes;++i) assert(memory[16+2*bytes+i]==0xff); /* VGA A, first row x=2. */
         assert(!memcmp(memory+16,background,bytes));
         lk_simplefb_clear(&console);
         lk_simplefb_puts("A\nB",&console);
-        unsigned char expected[8*128];
-        for (lk_u32 y=0;y<8;++y) memcpy(expected+y*31*bytes,memory+16+(8+y)*fb.stride,31*bytes);
+        unsigned char expected[16*128];
+        for (lk_u32 y=0;y<16;++y) memcpy(expected+y*31*bytes,memory+16+(16+y)*fb.stride,31*bytes);
         lk_simplefb_puts("\nC",&console); /* row B scrolls to the first line */
-        for (lk_u32 y=0;y<8;++y) assert(!memcmp(expected+y*31*bytes,memory+16+y*fb.stride,31*bytes));
+        for (lk_u32 y=0;y<16;++y) assert(!memcmp(expected+y*31*bytes,memory+16+y*fb.stride,31*bytes));
         lk_simplefb_puts("\rZ\t0123456789\n",&console);
         assert(console.row<console.rows && console.column<=console.columns);
         for (lk_u32 y=0;y<fb.height;++y) {
@@ -151,23 +151,52 @@ static void renderer(void)
         fb.base=~(lk_u64)0; assert(lk_simplefb_validate(&fb)<0);
         fb.base=0x1000; fb.stride=1; assert(lk_simplefb_validate(&fb)<0);
     }
-    struct lk_framebuffer fb={.base=0x1000,.width=12,.height=16,.stride=48,.size=768,.format=LK_PIXEL_ARGB8888};
-    unsigned char scaled[768];
+    struct lk_framebuffer fb={.base=0x1000,.width=16,.height=32,.stride=64,.size=2048,.format=LK_PIXEL_ARGB8888};
+    unsigned char scaled[2048];
     struct lk_fb_console console;
     assert(!lk_simplefb_bind(&console,&fb,scaled,sizeof(scaled),2));
     lk_simplefb_clear(&console); lk_simplefb_puts("A",&console);
-    assert(!memcmp(scaled+8,"\xff\xff\xff\xff",4));
-    assert(!memcmp(scaled+8+fb.stride,"\xff\xff\xff\xff",4));
+    assert(!memcmp(scaled+16,"\xff\xff\xff\xff",4));
+    assert(!memcmp(scaled+16+fb.stride,"\xff\xff\xff\xff",4));
+}
+
+static void horizontal_canvas(void)
+{
+    struct lk_framebuffer left={.base=0x1000,.width=629,.height=32,.stride=4896,
+        .size=4896*32,.format=LK_PIXEL_ARGB8888};
+    struct lk_framebuffer right=left, canvas;
+    right.base+=(1220-629)*4;
+    assert(!lk_simplefb_join_horizontal(&left,&right,1220,&canvas) && canvas.width==1220);
+    unsigned char *memory=malloc(canvas.size+32); assert(memory);
+    memset(memory,0xa5,canvas.size+32);
+    struct lk_fb_console console;
+    assert(!lk_simplefb_bind(&console,&canvas,memory+16,canvas.size,1));
+    lk_simplefb_clear(&console);
+    for (unsigned int i=0;i<80;++i) lk_simplefb_puts("A",&console);
+    assert(!memcmp(memory+16+634*4,"\xff\xff\xff\xff",4)); /* Text crosses the half-screen seam. */
+    assert(!memcmp(memory+16+1219*4,"\x20\x18\x10\xff",4)); /* Last physical column cleared. */
+    for (unsigned int y=0;y<32;++y)
+        for (unsigned int x=1220*4;x<canvas.stride;++x) assert(memory[16+y*canvas.stride+x]==0xa5);
+    for (unsigned int i=0;i<16;++i) assert(memory[i]==0xa5 && memory[16+canvas.size+i]==0xa5);
+    free(memory);
+    canvas.base=0xdead;
+    right.base+=4; assert(lk_simplefb_join_horizontal(&left,&right,1220,&canvas)<0 && canvas.base==0xdead);
+    right=left; right.base+=(1220-629)*4; right.stride+=4;
+    assert(lk_simplefb_join_horizontal(&left,&right,1220,&canvas)<0);
+    right=left; right.base+=(1220-629)*4; right.format=LK_PIXEL_ABGR8888;
+    assert(lk_simplefb_join_horizontal(&left,&right,1220,&canvas)<0);
+    right=left; right.base+=(1220-629)*4;
+    assert(lk_simplefb_join_horizontal(&left,&right,1300,&canvas)<0);
 }
 
 void lk_platform_puts(const char *text) { (void)text; }
 
 static void preview(const char *path)
 {
-    struct lk_framebuffer fb={.base=0x1000,.width=640,.height=192,.stride=2576,.size=2576*192,.format=LK_PIXEL_ARGB8888};
+    struct lk_framebuffer fb={.base=0x1000,.width=640,.height=320,.stride=2576,.size=2576*320,.format=LK_PIXEL_ARGB8888};
     unsigned char *pixels=malloc(fb.size); assert(pixels);
     struct lk_fb_console console;
-    lk_log_init(); lk_puts("YukinoXNU / lk\nEarly RAM log replay\n");
+    lk_log_init(); lk_puts("YukinoXNU Booted\nEarly RAM log replay\n");
     assert(!lk_simplefb_bind(&console,&fb,pixels,fb.size,2)); lk_simplefb_clear(&console);
     assert(!lk_log_attach(lk_simplefb_puts,&console));
     lk_puts("simplefb console attached\nEL1 / EL2  FDT validated\n0123456789  0xFD91F000\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n[OK] stride checked; padding preserved\n");
@@ -221,7 +250,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
-    metadata(); renderer();
+    metadata(); renderer(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;
 }

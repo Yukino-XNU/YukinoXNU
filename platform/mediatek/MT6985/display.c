@@ -5,7 +5,7 @@
 int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_resources *resources)
 {
     if (!tree || !resources) return -1;
-    struct mt6985_display_resources result;
+    struct mt6985_display_resources result = {0};
     struct lk_memory_range banks[4];
     lk_u32 count;
     int status = lk_fdt_root_resources(tree, "mediatek,mt6985-disp-ovl", 0x14402000,
@@ -25,6 +25,12 @@ int mt6985_display_resources(const struct lk_fdt *tree, struct mt6985_display_re
         if (banks[i].base != expected[i] || banks[i].size != 0x1000) return -1;
     result.mutex = banks[0]; result.side_mutex = banks[1];
     result.ovl_mutex = banks[2]; result.side_ovl_mutex = banks[3];
+    status = lk_fdt_root_resources(tree,"mediatek,mt6985-disp-ovl",0x14602000,banks,4,&count);
+    if (status && status != -2) return status;
+    if (!status) {
+        if (count != 1 || banks[0].size != 0x1000) return -1;
+        result.side_ovl = banks[0];
+    }
     *resources = result;
     return 0;
 }
@@ -95,11 +101,16 @@ void mt6985_display_debug_dump(const struct mt6985_display_view *v)
     for (lk_u32 bank = 0; bank < 4; ++bank) {
         lk_debug_event(names[bank], (lk_uptr)banks[bank]);
         for (lk_u32 id = 0; id < 10; ++id) {
-            lk_u32 offsets[] = {0x20+id*0x20,0x2c+id*0x20,0x30+id*0x20};
-            dump_registers(banks[bank],offsets,3);
+            lk_u32 delta = id * 0x20;
+            lk_u32 mod0 = lk_debug_mmio32(banks[bank] + (0x30+delta)/4);
+            lk_u32 mod1 = lk_debug_mmio32(banks[bank] + (0x34+delta)/4);
+            if (!id || mod0 || mod1) {
+                lk_u32 offsets[] = {0x20+delta,0x2c+delta};
+                dump_registers(banks[bank],offsets,2);
+            }
         }
-        const lk_u32 control[] = {8,0x34};
-        dump_registers(banks[bank],control,2);
+        const lk_u32 control[] = {8};
+        dump_registers(banks[bank],control,1);
     }
 }
 
@@ -122,6 +133,50 @@ void mt6985_display_debug_submission(const struct mt6985_display_scanout *s)
 }
 #endif
 
+static enum mt6985_display_refusal capture_plane(volatile lk_u32 *ovl,
+        const struct lk_memory_range *reserved, lk_u32 *r,
+        struct lk_framebuffer *framebuffer, lk_u32 *selected_layer)
+{
+    r[0] = read_reg(ovl,0x0c); r[1] = read_reg(ovl,0x2c);
+    r[2] = read_reg(ovl,0x24); r[3] = read_reg(ovl,0x20); r[4] = read_reg(ovl,0x324);
+    if (!(r[0] & 1)) return MT6985_DISPLAY_OVL_OFF;
+    if (!(r[1] & 3) || (r[1] & 0x1fc)) return MT6985_DISPLAY_LAYERS;
+    if (r[4] & 7) return MT6985_DISPLAY_EXT_LAYERS;
+    /* Physical layer 1 is above layer 0. A full-ROI opaque render in the
+     * highest enabled physical layer covers lower layers without disabling
+     * them or changing their buffers. Extended layers remain unsupported.
+     */
+    *selected_layer = (r[1] & 2) ? 1 : 0;
+    lk_u32 layer = *selected_layer, delta = 0x20 * layer;
+    r[5] = read_reg(ovl, 0x30 + delta); r[6] = read_reg(ovl, 0x38 + delta);
+    r[7] = read_reg(ovl, 0x3c + delta); r[8] = read_reg(ovl, 0x4c + delta);
+    r[9] = read_reg(ovl, 0x44 + delta); r[10] = read_reg(ovl, 0x40 + delta);
+    r[11] = read_reg(ovl, 0xf40 + delta); r[12] = read_reg(ovl, 0xf4c + delta);
+    r[13] = read_reg(ovl, 0x2d0);
+    r[24] = read_reg(ovl, 0xc0 + delta);
+    /* Refuse compression, rotation, clipping, scaling, color-key, non-memory
+     * layers and 10/16-bit extended formats; do not reinterpret them as linear.
+     */
+    if ((r[2] & (1U << (layer + 4))) || (r[5] & 0xfaf00e00U) || !(r[24] & 1) ||
+        ((r[5] & 0x100) && (r[5] & 255) != 255) ||
+        r[7] || r[8] || r[3] != r[6] || ((r[13] >> (layer * 4)) & 3)) return MT6985_DISPLAY_LAYOUT;
+    lk_u32 format = (r[5] >> 12) & 15, swapped = (r[5] >> 24) & 1;
+    struct lk_framebuffer fb = {
+        .base = ((lk_u64)(r[12] & 15) << 32) | r[11],
+        .width = r[6] & 0x1fff, .height = (r[6] >> 16) & 0x1fff,
+        .stride = (r[9] & 0xffff) | ((r[10] & 15) << 16),
+    };
+    if (format == 2) fb.format = swapped ? LK_PIXEL_ABGR8888 : LK_PIXEL_ARGB8888;
+    else if (format == 3) fb.format = swapped ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888;
+    else return MT6985_DISPLAY_FORMAT;
+    fb.size = (lk_u64)fb.stride * fb.height;
+    struct lk_memory_range pixels = {fb.base, fb.size};
+    if (lk_simplefb_validate(&fb) || !lk_memory_range_contains(reserved, &pixels))
+        return MT6985_DISPLAY_BOUNDS;
+    *framebuffer = fb;
+    return MT6985_DISPLAY_ACCEPTED;
+}
+
 int mt6985_display_capture(const struct mt6985_display_view *view,
                           const struct lk_memory_range *reserved,
                           struct mt6985_display_scanout *s)
@@ -136,16 +191,12 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
         !reserved->base || !reserved->size || reserved->size > ~(lk_u64)0 - reserved->base) return -1;
     s->view = v;
     lk_u32 *r = s->raw;
-    r[0] = read_reg(v.ovl, 0x0c); r[1] = read_reg(v.ovl, 0x2c);
-    r[2] = read_reg(v.ovl, 0x24); r[3] = read_reg(v.ovl, 0x20);
-    r[4] = read_reg(v.ovl, 0x324);
+    enum mt6985_display_refusal plane_status = capture_plane(v.ovl,reserved,r,&s->framebuffer,&s->layer);
+    if (plane_status) return refuse(s,plane_status);
     r[14] = read_reg(v.dsi, 0x10); r[15] = read_reg(v.dsi, 0x14);
     r[16] = read_reg(v.dsi, 0x0c); r[17] = read_reg(v.dsi, 0x60);
     r[20] = read_reg(v.mutex, 0x30); r[21] = read_reg(v.ovl_mutex, 0x30);
     r[22] = read_reg(v.mutex, 0x2c); r[23] = read_reg(v.ovl_mutex, 0x2c);
-    if (!(r[0] & 1)) return refuse(s, MT6985_DISPLAY_OVL_OFF);
-    if (!(r[1] & 3) || (r[1] & 0x1fc)) return refuse(s, MT6985_DISPLAY_LAYERS);
-    if (r[4] & 7) return refuse(s, MT6985_DISPLAY_EXT_LAYERS);
     if ((r[14] & 0x15) || (r[15] & 3)) return refuse(s, MT6985_DISPLAY_DSI_MODE);
     if (!(r[14] & 2)) {
         /* The CRC-verified corot handoff leaves CON_CTRL bit 1 clear, and
@@ -159,37 +210,6 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
             (r[17] & 0x780ff) != 0x8001 || r[27] != 0x002c3909)
             return refuse(s, MT6985_DISPLAY_DSI_OFF);
     }
-    /* Physical layer 1 is above layer 0. A full-ROI opaque render in the
-     * highest enabled physical layer covers lower layers without disabling
-     * them or changing their buffers. Extended layers remain unsupported.
-     */
-    s->layer = (r[1] & 2) ? 1 : 0;
-    lk_u32 layer = s->layer, delta = 0x20 * layer;
-    r[5] = read_reg(v.ovl, 0x30 + delta); r[6] = read_reg(v.ovl, 0x38 + delta);
-    r[7] = read_reg(v.ovl, 0x3c + delta); r[8] = read_reg(v.ovl, 0x4c + delta);
-    r[9] = read_reg(v.ovl, 0x44 + delta); r[10] = read_reg(v.ovl, 0x40 + delta);
-    r[11] = read_reg(v.ovl, 0xf40 + delta); r[12] = read_reg(v.ovl, 0xf4c + delta);
-    r[13] = read_reg(v.ovl, 0x2d0);
-    r[24] = read_reg(v.ovl, 0xc0 + delta);
-    /* Refuse compression, rotation, clipping, scaling, color-key, non-memory
-     * layers and 10/16-bit extended formats; do not reinterpret them as linear.
-     */
-    if ((r[2] & (1U << (layer + 4))) || (r[5] & 0xfaf00e00U) || !(r[24] & 1) ||
-        ((r[5] & 0x100) && (r[5] & 255) != 255) ||
-        r[7] || r[8] || r[3] != r[6] || ((r[13] >> (layer * 4)) & 3)) return refuse(s, MT6985_DISPLAY_LAYOUT);
-    lk_u32 format = (r[5] >> 12) & 15, swapped = (r[5] >> 24) & 1;
-    struct lk_framebuffer fb = {
-        .base = ((lk_u64)(r[12] & 15) << 32) | r[11],
-        .width = r[6] & 0x1fff, .height = (r[6] >> 16) & 0x1fff,
-        .stride = (r[9] & 0xffff) | ((r[10] & 15) << 16),
-    };
-    if (format == 2) fb.format = swapped ? LK_PIXEL_ABGR8888 : LK_PIXEL_ARGB8888;
-    else if (format == 3) fb.format = swapped ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888;
-    else return refuse(s, MT6985_DISPLAY_FORMAT);
-    fb.size = (lk_u64)fb.stride * fb.height;
-    struct lk_memory_range pixels = {fb.base, fb.size};
-    if (lk_simplefb_validate(&fb) || !lk_memory_range_contains(reserved, &pixels))
-        return refuse(s, MT6985_DISPLAY_BOUNDS);
     for (lk_u32 id = 0; id < 10; ++id) {
         lk_u32 offset = id * 0x20;
         if (!(read_reg(v.mutex, 0x30 + offset) & (1U << 20)) ||
@@ -219,8 +239,46 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
         if ((bank & 1) && !s->side_active) continue;
         if (s->mutex_sof[bank] & 0x1c7) return refuse(s, MT6985_DISPLAY_MUTEX);
     }
-    s->framebuffer = fb; s->valid = 1;
+    s->reservation = *reserved; s->valid = 1;
     return 0;
+}
+
+static int capture_canvas(struct mt6985_display_scanout *s,
+                          lk_u32 width, lk_u32 height, struct lk_framebuffer *canvas, int trace)
+{
+    if (!s || !s->valid || !canvas) return -1;
+    s->canvas_valid = 0;
+    if (s->framebuffer.width == width && s->framebuffer.height == height) {
+        *canvas = s->framebuffer;
+        return 0;
+    }
+    if (!s->side_active || !(s->mutex_mod[3][0] & 1) || !s->view.side_ovl) return -2;
+    if ((lk_uptr)s->view.side_ovl & 3) return -1;
+#ifdef LK_DEBUG
+    static const lk_u32 offsets[] = {0x0c,0x20,0x24,0x2c,0x324,
+        0x30,0x38,0x3c,0x40,0x44,0x4c,0xc0,0xf40,0xf4c,
+        0x50,0x58,0x5c,0x60,0x64,0x6c,0xe0,0xf60,0xf6c,0x2d0};
+    if (trace) dump_bank("display.companion.OVL",s->view.side_ovl,offsets,sizeof(offsets)/sizeof(offsets[0]));
+#else
+    (void)trace;
+#endif
+    lk_u32 raw[28] = {0}, layer;
+    struct lk_framebuffer right, result;
+    enum mt6985_display_refusal status = capture_plane(s->view.side_ovl,&s->reservation,raw,&right,&layer);
+    if (trace) lk_debug_event("display.companion.refusal",status);
+    if (status) return -3;
+    if (s->framebuffer.height != height || right.height != height ||
+        lk_simplefb_join_horizontal(&s->framebuffer,&right,width,&result)) return -3;
+    s->companion = right; s->companion_layer = layer;
+    s->canvas = result; s->canvas_valid = 1;
+    *canvas = result;
+    return 0;
+}
+
+int mt6985_display_canvas(struct mt6985_display_scanout *s,
+                          lk_u32 width, lk_u32 height, struct lk_framebuffer *canvas)
+{
+    return capture_canvas(s,width,height,canvas,1);
 }
 
 static int wait_idle(volatile lk_u32 *dsi)
@@ -233,7 +291,7 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
 {
     if (!s || !s->valid || s->mutex_id >= 10) return -1;
     struct mt6985_display_scanout current;
-    struct lk_memory_range range = {s->framebuffer.base, s->framebuffer.size};
+    struct lk_memory_range range = s->reservation;
     if (mt6985_display_capture(&s->view, &range, &current) || current.mutex_id != s->mutex_id || current.layer != s->layer ||
         current.framebuffer.base != s->framebuffer.base || current.framebuffer.width != s->framebuffer.width ||
         current.framebuffer.height != s->framebuffer.height || current.framebuffer.stride != s->framebuffer.stride ||
@@ -244,6 +302,16 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
             current.mutex_mod[bank][1] != s->mutex_mod[bank][1] ||
             current.mutex_sof[bank] != s->mutex_sof[bank] ||
             current.mutex_cfg[bank] != s->mutex_cfg[bank]) return refuse(s, MT6985_DISPLAY_CHANGED);
+    if (s->canvas_valid) {
+        struct lk_framebuffer canvas;
+        if (capture_canvas(&current,s->canvas.width,s->canvas.height,&canvas,0) ||
+            current.companion_layer != s->companion_layer ||
+            current.companion.base != s->companion.base ||
+            current.companion.width != s->companion.width ||
+            current.companion.height != s->companion.height ||
+            current.companion.stride != s->companion.stride ||
+            current.companion.format != s->companion.format) return refuse(s,MT6985_DISPLAY_CHANGED);
+    }
     volatile lk_u32 *dsi = s->view.dsi;
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);

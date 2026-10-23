@@ -26,6 +26,13 @@ struct lk_fb_console {
  */
 int lk_simplefb_from_fdt(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
 int lk_simplefb_validate(const struct lk_framebuffer *framebuffer);
+/* Describe one shared linear canvas fed to two horizontal scanout windows.
+ * Windows may overlap. Geometry, format, stride and source address offsets
+ * must agree; no controller registers or pixels are changed.
+ */
+int lk_simplefb_join_horizontal(const struct lk_framebuffer *left,
+                                const struct lk_framebuffer *right,
+                                lk_u32 width, struct lk_framebuffer *canvas);
 
 /* Bind an already mapped scanout buffer without writing it. Caller establishes
  * ownership, address mapping, display scanout and cache visibility beforehand.

@@ -5,6 +5,7 @@
 #include <lk/log.h>
 #include <lk/pstore.h>
 #include <lk/cpu.h>
+#include <lk/font.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -137,7 +138,7 @@ static void inspect_fdt(lk_u64 address)
             struct lk_memory_range pixels = {framebuffer.base, framebuffer.size};
             if (lk_memory_range_contains(bank, &pixels)) in_ram = 1;
         }
-        lk_u32 scale = framebuffer.width >= 1000 && framebuffer.height >= 1500 ? 4 :
+        lk_u32 scale = framebuffer.width >= 1000 && framebuffer.height >= 1500 ? 3 :
                        framebuffer.width >= 480 && framebuffer.height >= 320 ? 2 : 1;
         if (!in_ram || lk_simplefb_bind(&framebuffer_console, &framebuffer,
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
@@ -150,7 +151,10 @@ static void inspect_fdt(lk_u64 address)
         }
     }
     lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
-    if (!framebuffer_status) lk_puts("YukinoXNU: simplefb console attached\n");
+    if (!framebuffer_status) {
+        lk_puts("YukinoXNU: simplefb console attached\n");
+        lk_puts("YukinoXNU: font=embedded-8x16 ASCII\n");
+    }
     else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
     else lk_puts("YukinoXNU: framebuffer description refused\n");
 }
