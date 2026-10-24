@@ -10,6 +10,9 @@
 #include <lk/smp.h>
 #include <lk/memu.h>
 #include <lk/xnu.h>
+#ifdef LK_DIAGNOSTIC_IRQ
+#include <lk/gic.h>
+#endif
 #include <lk/entropy.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
@@ -304,6 +307,31 @@ static _Noreturn void main_continue(void)
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
     report_hardware();
     if (smp_result.requested) lk_smp_report(&smp_result);
+#ifdef LK_DIAGNOSTIC_IRQ
+    struct lk_xnu_profile irq_profile = {0};
+    struct lk_xnu_io irq_io;
+    struct lk_gic_test irq_result;
+    lk_platform_xnu_profile(&irq_profile);
+    lk_puts("YukinoXNU: Group1 virtual timer IRQ test starting\n");
+    if (!irq_profile.resources || irq_profile.resources(&boot_tree, &irq_io)) {
+        lk_puts("YukinoXNU: IRQ test refused: platform resources unavailable\n");
+    } else {
+        int irq_status = lk_gic_timer_test(irq_io.gicd, irq_io.gicr, LK_VIRTUAL_TIMER_IRQ, &irq_result);
+        lk_puts(irq_status == -2 ? "YukinoXNU: IRQ test REFUSED stage=" :
+                irq_status ? "YukinoXNU: IRQ test FAIL stage=" : "YukinoXNU: IRQ test PASS stage=");
+        lk_putdec(irq_result.stage); lk_puts(" intid="); lk_putdec(irq_result.intid);
+        lk_puts(" gicr="); lk_puthex(irq_result.redistributor);
+        lk_puts(" elapsed_us="); lk_putdec(irq_result.elapsed_us);
+        lk_puts(" counter_hz="); lk_putdec(irq_result.frequency);
+        lk_puts(" gicd_ctlr="); lk_puthex(irq_result.distributor); lk_puts("\n");
+        unsigned char irq_seed[LK_ENTROPY_SEED_SIZE];
+        lk_u64 granules;
+        __asm__ volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(granules));
+        lk_puts("YukinoXNU: XNU preflight MMFR0="); lk_puthex(granules);
+        lk_puts(lk_entropy_seed(irq_seed) ? " hardware_entropy=unavailable\n" : " hardware_entropy=ready\n");
+        lk_entropy_clear(irq_seed);
+    }
+#endif
     lk_boot_status.stage = LK_STAGE_PREPARING_XNU;
     if (lk_boot_status.memory_status) {
         xnu_boot = (struct lk_xnu_boot){.status = LK_XNU_NO_MEMORY,

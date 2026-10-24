@@ -39,6 +39,17 @@ endif
 include $(DEVICE_CONFIG_$(DEVICE))
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
+LK_IRQ_TEST ?= 0
+ifeq ($(LK_IRQ_TEST),1)
+ifeq ($(PLATFORM_VIRTUAL_TIMER_IRQ),)
+$(error This platform has no verified virtual timer INTID)
+endif
+APPLICATION_MODULES += gic
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_IRQ -DLK_VIRTUAL_TIMER_IRQ=$(PLATFORM_VIRTUAL_TIMER_IRQ)
+DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-irq-test
+else ifneq ($(LK_IRQ_TEST),0)
+$(error LK_IRQ_TEST must be 0 or 1)
+endif
 MODULE_SOURCES :=
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
 include $(MODULE_CONFIGS)
@@ -69,13 +80,14 @@ DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
 DEPFILES += $(OUT)/build/tests/xnu_entry.c.d $(OUT)/build/tests/xnu_payload.S.d
 DEPFILES += $(OUT)/build/tests/xnu_kernel_entry.c.d
+DEPFILES += $(OUT)/build/tests/irq_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke irq-smoke check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 xnu-source:
@@ -95,6 +107,10 @@ xnu-linux-headers:
 xnu-linux-smoke: xnu-linux
 	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
+
+irq-smoke:
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin
+	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -164,6 +180,13 @@ $(OUT)/xnu-kernel.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OU
 		--wrap=lk_platform_xnu_profile $(filter %.o,$^) -o $@
 
 $(OUT)/xnu-kernel.bin: $(OUT)/xnu-kernel.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
+$(OUT)/irq-test.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/irq_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs $(filter %.o,$^) -o $@
+
+$(OUT)/irq-test.bin: $(OUT)/irq-test.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
 
@@ -262,14 +285,19 @@ out/tests/random_test: build/tests/random_test.c application/entropy/random.c ap
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
+out/tests/gic_test: build/tests/gic_test.c application/gic/redistributor.c application/include/lk/gic.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
 out/tests/xnu_platform_test: build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
-test: out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+test: out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
 	./out/tests/xnu_platform_test
 	./out/tests/entropy_test
 	./out/tests/random_test
+	./out/tests/gic_test
 	./out/tests/xnu_abi_test
 	./out/tests/xnu_test
 	./out/tests/runtime_memory_test
