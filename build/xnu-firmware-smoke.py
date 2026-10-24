@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real Mach-O SMC path using deterministic QEMU-only firmware."""
 import argparse
+from xnu_boundary import STOP_MARKER, STOP_REASON, validate_boundary
 import hashlib
 import json
 import os
@@ -113,7 +114,8 @@ def main():
                     report.update(passed=True, kernel_entered=True, early_fault_reported=True,
                                   kernel_boot_completed=False)
                     return
-                until(b"image4 interface not available")
+                until(STOP_MARKER)
+                validate_boundary(output)
                 for marker in (b"Darwin Kernel Version", b"firmware/RNDRRS; corecrypto absent",
                                b"XNU Group1 timer IRQ selftest PASS delivered>=3"):
                     if marker not in output: raise ValueError(f"missing {marker!r}")
@@ -132,7 +134,7 @@ def main():
                 if b"Kernel data abort" in output or output.count(b"panic(cpu") != 1:
                     raise ValueError("unexpected kernel failure")
                 report.update(passed=True, kernel_entered=True,
-                              stop_reason="image4 interface not available", kernel_boot_completed=False)
+                              stop_reason=STOP_REASON, trust_cache_unavailable_handled=True, kernel_boot_completed=False)
             finally:
                 proc.terminate()
                 try: tail, _ = proc.communicate(timeout=3)

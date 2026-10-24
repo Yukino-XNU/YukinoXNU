@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check native XNU glyphs and scrolling in guest framebuffer RAM, via QMP."""
 import argparse
+from xnu_boundary import STOP_MARKER, STOP_REASON, TRUST_CACHE_UNAVAILABLE, MAC_INITIALIZED
 from collections import Counter
 import hashlib
 import json
@@ -14,16 +15,26 @@ import subprocess
 import time
 
 
-def decode(raw, font):
-    pixels = struct.unpack('<' + 'I' * (640 * 480), raw)
+WIDTH, HEIGHT = 960, 720
+
+
+def decode(raw, font, cell_height):
+    cell_width = cell_height // 2
+    pixels = struct.unpack('<' + 'I' * (WIDTH * HEIGHT), raw)
     background = Counter(pixels).most_common(1)[0][0]
-    glyphs = {bytes(font[c*16:c*16+16]): chr(c) for c in range(32, 127)}
+    # Compare entire rendered cells with the original packed native font.
+    # Glyph lookup validates scaled pixels, not a serial transcript.
+    glyphs = {}
+    for c in range(32, 127):
+        mask = tuple(sum(bool(font[c*16 + y*16//cell_height] & (1 << (x*8//cell_width))) << x
+                         for x in range(cell_width)) for y in range(cell_height))
+        glyphs[mask] = chr(c)
     rows = []
-    for y in range(30):
+    for y in range(HEIGHT // cell_height):
         line = ''
-        for x in range(80):
-            mask = bytes(sum((pixels[(y*16+j)*640+x*8+i] != background) << i
-                             for i in range(8)) for j in range(16))
+        for x in range(WIDTH // cell_width):
+            mask = tuple(sum((pixels[(y*cell_height+j)*WIDTH+x*cell_width+i] != background) << i
+                             for i in range(cell_width)) for j in range(cell_height))
             line += glyphs.get(mask, '?')
         rows.append(line.rstrip())
     return '\n'.join(rows) + '\n'
@@ -35,6 +46,7 @@ def main():
     parser.add_argument('--firmware', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--high-ram', action='store_true')
+    parser.add_argument('--font-height', type=int, choices=(16, 24, 32), default=24)
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     qemu = root / 'build/tools/llvm/usr/bin/qemu-system-aarch64'
@@ -45,7 +57,8 @@ def main():
     qmp_path.unlink(missing_ok=True)
     report = {'passed': False, 'hardware_tested': False, 'ios_booted': False,
               'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest(),
-              'framebuffer': {'base': '0x5d002000', 'width': 640, 'height': 480, 'stride': 2560}}
+              'framebuffer': {'base': '0x5d002000', 'width': WIDTH, 'height': HEIGHT, 'stride': WIDTH*4},
+              'font_cell': {'width': args.font_height//2, 'height': args.font_height}}
     output = bytearray()
     command = [os.environ.get('QEMU', str(qemu)), '-machine', 'virt,gic-version=3,virtualization=on,secure=on',
                '-cpu', 'max', '-m', '16G' if args.high_ram else '512M', '-smp', '1',
@@ -90,8 +103,8 @@ def main():
                     deadline = time.monotonic() + 20
                     while True:
                         qmp('stop')
-                        qmp('pmemsave', {'val': 0x5d002000, 'size': 640*480*4, 'filename': str(dump)})
-                        raw = dump.read_bytes(); text = decode(raw, font)
+                        qmp('pmemsave', {'val': 0x5d002000, 'size': WIDTH*HEIGHT*4, 'filename': str(dump)})
+                        raw = dump.read_bytes(); text = decode(raw, font, args.font_height)
                         if 'MACH Reboot' in text:
                             break
                         if time.monotonic() >= deadline:
@@ -101,20 +114,22 @@ def main():
                         if select.select([proc.stdout], [], [], .1)[0]:
                             output.extend(os.read(proc.stdout.fileno(), 4096))
                 (args.output / 'framebuffer.txt').write_text(text)
-                # These messages occur after more than 30 lines: their presence
-                # in the 30-row canvas verifies real native scrolling as well.
-                for marker in ('image4 interface not available', 'XNU Group1 timer IRQ selftest PASS delivered>=3'):
-                    if marker not in text:
+                # Late boot messages replace the initial banner in this small
+                # canvas; exact native glyphs verify the scrolling result.
+                compact = re.sub(r'\s+', '', text)
+                for marker in (STOP_MARKER.decode(), TRUST_CACHE_UNAVAILABLE.decode(), MAC_INITIALIZED.decode(),
+                               'XNU Group1 timer IRQ selftest PASS delivered>=3'):
+                    if re.sub(r'\s+', '', marker) not in compact:
                         raise ValueError(f'native framebuffer missing {marker!r}')
                 if 'Darwin Kernel Version' in text:
                     raise ValueError('fixture did not scroll past the initial banner')
                 rgb = bytearray()
                 for b, g, r, _ in struct.iter_unpack('4B', raw):
                     rgb.extend((r, g, b))
-                (args.output / 'framebuffer.ppm').write_bytes(b'P6\n640 480\n255\n' + rgb)
+                (args.output / 'framebuffer.ppm').write_bytes(f'P6\n{WIDTH} {HEIGHT}\n255\n'.encode() + rgb)
                 report.update(passed=True, native_font_verified=True, native_scrolling_verified=True,
                               framebuffer_sha256=hashlib.sha256(raw).hexdigest(),
-                              stop_reason='image4 interface not available', kernel_boot_completed=False)
+                              stop_reason=STOP_REASON, trust_cache_unavailable_handled=True, kernel_boot_completed=False)
             finally:
                 proc.terminate()
                 try:
@@ -126,7 +141,7 @@ def main():
         qmp_path.unlink(missing_ok=True)
         (args.output / 'kernel.log').write_bytes(output)
         (args.output / 'validation.json').write_text(json.dumps(report, indent=2)+'\n')
-    print('Native XNU framebuffer glyphs and scrolling passed; Image4 remains the stop reason')
+    print('Native XNU framebuffer glyphs and scrolling passed; missing platform driver remains the stop reason')
 
 
 if __name__ == '__main__':

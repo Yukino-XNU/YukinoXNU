@@ -101,6 +101,10 @@
     "external_irq_dispatch": false,
     "ipi_dispatch": false,
     "corecrypto_provider": false,
-    "bootstrap_random_source": "explicit MT6985 secure-firmware TRNG, otherwise ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output"
+    "bootstrap_random_source": "explicit MT6985 secure-firmware TRNG, otherwise ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output",
+    "image4_provider": false,
+    "amfi_provider": false,
+    "trust_cache_without_providers": "unavailable; loads not supported, queries not found, zero capabilities",
+    "native_video_font": "native iso_font, 12x24 default; vc-font-height=16/24/32"
   }
 }

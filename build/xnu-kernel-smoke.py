@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run real XNU to its current explicit dependency boundary; never flash a phone."""
 import argparse
+from xnu_boundary import STOP_MARKER, STOP_REASON, validate_boundary
 import hashlib
 import importlib.util
 import json
@@ -56,7 +57,8 @@ def exercise(qemu, env, image, payload, level, cpu, embedded=False, invalid_bund
             proc.stdin.write(b"\r"); proc.stdin.flush()
             # This is an expected missing-dependency failure, NOT a completed
             # kernel boot. Do not turn arbitrary panics into passing checks.
-            until(b"image4 interface not available")
+            until(STOP_MARKER)
+            validate_boundary(output)
             expected = (f"real-kernel probe EL{level}".encode(), b"Darwin Kernel Version 22.6.0:",
                         b"VM bootstrap done:", b"Firehose configured:", b"standard timeslicing quantum",
                         b"iBoot version: YukinoXNU",
@@ -68,7 +70,7 @@ def exercise(qemu, env, image, payload, level, cpu, embedded=False, invalid_bund
             return {"kernel_entered": True, "vm_bootstrap_passed": True,
                     "group1_timer_irq_passed": True,
                     "hardware_random_bootstrap_passed": True,
-                    "stop_reason": "image4 interface not available", "kernel_boot_completed": False}
+                    "stop_reason": STOP_REASON, "trust_cache_unavailable_handled": True, "kernel_boot_completed": False}
         finally:
             proc.terminate()
             try:
@@ -133,7 +135,7 @@ def main():
         report["passed"] = True
     finally:
         (OUT / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Real XNU passed hardware random bootstrap; Image4 and full corecrypto remain missing. No iOS boot claim.")
+    print("Real XNU passed hardware random bootstrap; Image4/AMFI remain unavailable; IOPlatformExpert driver and full corecrypto remain missing. No iOS boot claim.")
 
 
 if __name__ == "__main__":

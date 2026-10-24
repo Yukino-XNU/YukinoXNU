@@ -132,8 +132,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
 #endif
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
 #ifdef LK_XNU_NATIVE_VIDEO_TEST
-    const struct lk_framebuffer video = {.base = 0x5d002000, .size = 640 * 480 * 4,
-        .width = 640, .height = 480, .stride = 640 * 4, .format = LK_PIXEL_XRGB8888};
+    const struct lk_framebuffer video = {.base = 0x5d002000, .size = 960 * 720 * 4,
+        .width = 960, .height = 720, .stride = 960 * 4, .format = LK_PIXEL_XRGB8888};
     map.reserved[map.reserved_count++] = (struct lk_memory_range){video.base, video.size};
 #endif
     if (lk_memory_finalize(&map)) blocked("memory ownership");
