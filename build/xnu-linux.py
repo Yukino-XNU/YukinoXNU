@@ -23,6 +23,9 @@ MANIFEST = ROOT / "build/xnu-linux.json"
 def bootstrap_sources():
     return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c")] + [
         ROOT / "application/xnu/kernel_random.c", ROOT / "application/include/lk/xnu_random.h",
+        ROOT / "application/gic/affinity.c", ROOT / "application/gic/group1.c",
+        ROOT / "application/xnu/kernel_irq.c", ROOT / "application/include/lk/xnu_irq.h",
+        ROOT / "application/include/lk/gic.h", ROOT / "application/include/lk/memory_map.h",
         ROOT / "application/include/lk/entropy.h", ROOT / "application/include/lk/types.h"]
 
 
@@ -174,7 +177,8 @@ def prepare_source():
     destination.mkdir(parents=True, exist_ok=True)
     for path in bootstrap_sources():
         if path.suffix == ".c":
-            target = destination / path.name
+            target = (source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
+                      else destination / path.name)
             if not target.exists() or target.read_bytes() != path.read_bytes():
                 shutil.copy2(path, target)
     for executable in (ROOT / "build/linux").glob("*.py"):

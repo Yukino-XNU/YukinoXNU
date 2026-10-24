@@ -26,7 +26,7 @@ def main():
         env["LD_LIBRARY_PATH"] = str(local.parent.parent / "lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
     args.output.mkdir(parents=True, exist_ok=True)
     report = {"passed": False, "hardware_tested": False, "xnu_tested": False,
-              "scope": "EL1 Group1 timer exception, repeated/timeout restoration, live-timer and EL2 refusal",
+              "scope": "EL1 Group1 timer exception, restoration, permanent kernel setup, NS permissions and EL2 refusal",
               "image_sha256": hashlib.sha256(args.image.read_bytes()).hexdigest(),
               "firmware_sha256": hashlib.sha256(args.firmware.read_bytes()).hexdigest(), "cases": []}
     try:
@@ -59,6 +59,8 @@ def main():
                             raise ValueError(f"{label}: unexpected exception or diagnostic failure")
                     if secure and b"NS protected groups RAZ/WI" not in output:
                         raise ValueError("NS security permissions were not exercised")
+                    if level == 1 and b"permanent Group1 setup PASS delivered=3" not in output:
+                        raise ValueError("permanent kernel timer setup was not exercised")
                     report["cases"].append({"label": label, "passed": True, "tested_cpu_count": 1,
                                             "security_enabled": secure})
                     print(f"{label}: PASS", flush=True)

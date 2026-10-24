@@ -1,0 +1,55 @@
+#include <lk/gic.h>
+#include <lk/xnu_irq.h>
+#include <arm/cpu_data.h>
+#include <arm/cpu_data_internal.h>
+#include <kern/clock.h>
+#include <kern/debug.h>
+#include <kern/misc_protos.h>
+#include <machine/machine_routines.h>
+#include <mach/mach_time.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/arm/protos.h>
+#include <pexpert/device_tree.h>
+
+static struct lk_memory_range distributor, redistributors;
+
+void yukino_gic_init(void)
+{
+    if (!distributor.base) {
+        DTEntry node;
+        const void *value;
+        unsigned size;
+        if (SecureDTLookupEntry(NULL, "/arm-io/gic", &node) != kSuccess ||
+            SecureDTGetProperty(node, "reg", &value, &size) != kSuccess || size != 32)
+            panic("YukinoXNU: missing GICv3 ADT resources");
+        const uint64_t *reg = value;
+        uint64_t soc = pe_arm_get_soc_base_phys();
+        if (!soc || reg[0] > UINT64_MAX - soc || reg[2] > UINT64_MAX - soc ||
+            reg[1] < 0x10000 || reg[1] > 0x1000000 || reg[3] < 0x20000 || reg[3] > 0x10000000 ||
+            reg[1] > UINT64_MAX - soc - reg[0] || reg[3] > UINT64_MAX - soc - reg[2])
+            panic("YukinoXNU: invalid GICv3 ADT windows");
+        distributor = (struct lk_memory_range){ml_io_map(soc + reg[0], reg[1]), reg[1]};
+        redistributors = (struct lk_memory_range){ml_io_map(soc + reg[2], reg[3]), reg[3]};
+    }
+    int stage = lk_gic_group1_init(distributor, redistributors, 27);
+    if (stage) panic("YukinoXNU: Group1 timer setup failed stage=%d", stage);
+}
+
+void yukino_gic_selftest(void)
+{
+    int enabled = 0;
+    if (!PE_parse_boot_argn("yukino-irq-test", &enabled, sizeof(enabled)) || !enabled) return;
+    if (!ml_get_interrupts_enabled()) panic("YukinoXNU: timer selftest needs IRQs enabled");
+    /* Observe rtclock_intr's existing per-CPU counter. Do not fake interrupts,
+     * alter scheduler deadlines or replace the kernel exception vectors. */
+    const volatile uint64_t *timer_events = &getCpuDatap()->cpu_stat.timer_cnt;
+    uint64_t before = *timer_events;
+    uint64_t deadline;
+    nanoseconds_to_deadline(500000000, &deadline);
+    while (*timer_events - before < 3) {
+        if (mach_absolute_time() >= deadline)
+            panic("YukinoXNU: XNU virtual timer IRQ selftest timed out");
+        __asm__ volatile("yield" ::: "memory");
+    }
+    printf("YukinoXNU: XNU Group1 timer IRQ selftest PASS delivered>=3\n");
+}

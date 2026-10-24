@@ -51,11 +51,13 @@ def exercise(qemu, env, image, payload, level, cpu):
             expected = (f"real-kernel probe EL{level}".encode(), b"Darwin Kernel Version 22.6.0:",
                         b"VM bootstrap done:", b"Firehose configured:", b"standard timeslicing quantum",
                         b"iBoot version: YukinoXNU",
+                        b"YukinoXNU: XNU Group1 timer IRQ selftest PASS delivered>=3",
                         b"YukinoXNU: hardware random bootstrap ready (RNDRRS; corecrypto absent)")
             if (not all(marker in output for marker in expected) or b"Kernel data abort" in output or
                     output.count(b"panic(cpu") != 1):
                 raise ValueError("real kernel did not pass the expected initialization checkpoints")
             return {"kernel_entered": True, "vm_bootstrap_passed": True,
+                    "group1_timer_irq_passed": True,
                     "hardware_random_bootstrap_passed": True,
                     "stop_reason": "image4 interface not available", "kernel_boot_completed": False}
         finally:
@@ -84,7 +86,7 @@ def main():
     spec = importlib.util.spec_from_file_location("pack_xnu", ROOT / "build/pack-xnu.py")
     packer = importlib.util.module_from_spec(spec); spec.loader.exec_module(packer)
     payload = OUT / "payload.bin"
-    payload.write_bytes(packer.pack(kernel.read_bytes(), command_line="-v serial=3 debug=0x8 keepsyms=1 -noprogress"))
+    payload.write_bytes(packer.pack(kernel.read_bytes(), command_line="-v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1"))
     report = {"passed": False, "hardware_tested": False, "ios_booted": False,
               "scope": "early initialization and explicit missing-dependency boundary",
               "kernel_boot_completed": False,

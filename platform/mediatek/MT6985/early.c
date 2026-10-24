@@ -20,7 +20,7 @@ void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->model = "YukinoXNU MT6985";
     profile->compatible = "mediatek,mt6985";
     profile->resources = mt6985_xnu_resources;
-    profile->unavailable = "MT6985 XNU interrupt/timer platform port missing";
+    profile->unavailable = "MT6985 XNU external IRQ/IPI and entropy services missing";
 }
 
 int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,

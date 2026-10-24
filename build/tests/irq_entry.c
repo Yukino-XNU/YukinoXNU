@@ -2,6 +2,10 @@
 #include <lk/fdt.h>
 #include <lk/gic.h>
 #include <lk/log.h>
+#include <lk/cpu.h>
+
+extern unsigned char lk_gic_test_vectors[] __attribute__((visibility("hidden")));
+extern volatile lk_u64 lk_gic_test_irq_seen __attribute__((visibility("hidden")));
 
 volatile struct lk_boot_status lk_boot_status;
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk_u64 sctlr)
@@ -15,7 +19,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
         goto failed;
     struct lk_gic_test result;
     if (el != 1) {
-        if (lk_gic_timer_test(reg[0], reg[1], 27, &result) != -2) goto failed;
+        if (lk_gic_timer_test(reg[0], reg[1], 27, &result) != -2 ||
+            lk_gic_group1_init(reg[0], reg[1], 27) != 1) goto failed;
         lk_puts("YukinoXNU: IRQ fixture EL2 safely refused\n");
         goto done;
     }
@@ -70,6 +75,29 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (!lk_gic_timer_test(reg[0], reg[1], 28, &result) || result.stage != 6 ||
         result.intid != 0xffffff || result.elapsed_us < 90000) goto failed;
     if (lk_gic_timer_test(reg[0], reg[1], 27, &result) || result.stage != 7) goto failed;
+    /* Exercise the permanent setup used by XNU without the diagnostic
+     * reconfiguring or restoring GIC state on its behalf. */
+    if (lk_gic_group1_init(reg[0], reg[1], 32) != 1 ||
+        lk_gic_group1_init((struct lk_memory_range){0}, reg[1], 27) != 1) goto failed;
+    if (lk_gic_group1_init(reg[0], reg[1], 27)) goto failed;
+    lk_u64 old_vectors;
+    __asm__ volatile("mrs %0, vbar_el1" : "=r"(old_vectors));
+    __asm__ volatile("msr vbar_el1, %0\n\tisb" :: "r"((lk_uptr)lk_gic_test_vectors) : "memory");
+    lk_u64 frequency = lk_cpu_counter_frequency();
+    for (unsigned round = 0; round < 3; ++round) {
+        lk_gic_test_irq_seen = ~(lk_u64)0;
+        lk_u64 now;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+        __asm__ volatile("msr cntv_cval_el0, %0\n\tmsr cntv_ctl_el0, %1\n\tisb\n\tmsr daifclr, #2\n\tisb"
+                         :: "r"(now + frequency / 100), "r"(1ULL) : "memory");
+        lk_u64 start = lk_cpu_ticks();
+        while (lk_gic_test_irq_seen == ~(lk_u64)0 && lk_cpu_ticks() - start < frequency / 10)
+            __asm__ volatile("nop");
+        __asm__ volatile("msr daifset, #2\n\tisb\n\tmsr cntv_ctl_el0, xzr\n\tisb" ::: "memory");
+        if (lk_gic_test_irq_seen != 27) goto failed;
+    }
+    __asm__ volatile("msr vbar_el1, %0\n\tisb" :: "r"(old_vectors) : "memory");
+    lk_puts("YukinoXNU: permanent Group1 setup PASS delivered=3\n");
     lk_puts("YukinoXNU: IRQ fixture PASS intid=27 repeated=2 busy_refused=1 timeout_restored=1\n");
     goto done;
 failed:
