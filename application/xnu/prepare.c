@@ -3,8 +3,11 @@
 #include <lk/xnu_payload.h>
 #include <lk/adt.h>
 #include <lk/memory.h>
+#include <lk/xnu_trace.h>
 
 _Static_assert(sizeof(struct lk_xnu_boot_args) <= LK_XNU_ADT_OFFSET, "boot_args before ADT");
+_Static_assert(LK_XNU_TRACE_OFFSET >= sizeof(struct lk_xnu_boot_args) &&
+               LK_XNU_TRACE_OFFSET + LK_XNU_TRACE_SIZE <= LK_XNU_ADT_OFFSET, "private trace sidecar before ADT");
 _Static_assert(LK_XNU_ADT_OFFSET + LK_ADT_MAX_SIZE <= LK_XNU_STACK_OFFSET, "ADT before handoff stack");
 _Static_assert(LK_XNU_STACK_OFFSET + LK_XNU_PAGE_SIZE == LK_XNU_METADATA_SIZE, "reserved handoff stack");
 
@@ -168,6 +171,14 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     };
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
+    }
+    if (env->trace) {
+        struct lk_xnu_trace_config trace = *env->trace;
+        if (!profile.trace_io || profile.trace_io(env->tree, &trace.io) ||
+            lk_xnu_trace_build((void *)(lk_uptr)(boot->args + LK_XNU_TRACE_OFFSET), &trace, map,
+                (struct lk_memory_range){base, window}, boot->stack_top)) {
+            blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU early trace resources refused"); return;
+        }
     }
     if (profile.unavailable) { blocked(boot, LK_XNU_HANDOFF_MISSING, profile.unavailable); return; }
     if (!env->counter_frequency || !env->random_seed) {

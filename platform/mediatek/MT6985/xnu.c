@@ -22,6 +22,14 @@ int mt6985_xnu_resources(const struct lk_fdt *tree, struct lk_xnu_io *io)
 }
 
 #ifdef LK_XNU_BOOTSTRAP
+int mt6985_xnu_trace_io(const struct lk_fdt *tree, struct lk_memory_range *io)
+{
+    struct mt6985_display_resources resources;
+    if (!io || mt6985_display_resources(tree, &resources)) return -1;
+    *io = (struct lk_memory_range){0x14000000, 0x02000000};
+    return 0;
+}
+
 int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment *env)
 {
     struct lk_secure_rng_config rng;

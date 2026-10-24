@@ -11,6 +11,7 @@
 #include <lk/memu.h>
 #include <lk/xnu.h>
 #include <lk/xnu_payload.h>
+#include <lk/xnu_trace.h>
 #include <lk/probe.h>
 #ifdef LK_DIAGNOSTIC_IRQ
 #include <lk/gic.h>
@@ -22,6 +23,7 @@
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
+extern char __core_end[] __attribute__((visibility("hidden")));
 
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
@@ -35,6 +37,30 @@ static struct lk_smp_result smp_result;
 static struct lk_xnu_boot xnu_boot;
 static struct lk_memu boot_menu;
 static struct lk_memu_entry boot_entry;
+#if defined(LK_XNU_BOOTSTRAP) && defined(LK_DEBUG)
+static void trace_hex(char *p, lk_u64 v)
+{
+    for (unsigned i = 0; i < 16; ++i) p[i] = "0123456789abcdef"[(v >> ((15-i)*4)) & 15];
+}
+/* Retained LK capsule: no FDT, allocation, serial or persistent-memory access.
+ * Kernel bootstrap maps only this capsule, its pixels and display registers. */
+static void xnu_early_trace(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
+{
+    if (stage >= 0x100 && stage <= 0x1ff) {
+        char text[] = {(char)stage, 0};
+        lk_simplefb_puts(text, &framebuffer_console); return;
+    }
+    char line[] = "YukinoXNU: XNU early stage=00\n";
+    line[sizeof("YukinoXNU: XNU early stage=")-1] = "0123456789abcdef"[(stage >> 4) & 15];
+    line[sizeof("YukinoXNU: XNU early stage=")] = "0123456789abcdef"[stage & 15];
+    lk_simplefb_puts(line, &framebuffer_console);
+    if (stage == 0xff) {
+        char fault[] = "ESR=0000000000000000 ELR=0000000000000000 FAR=0000000000000000\n";
+        trace_hex(fault+4, esr); trace_hex(fault+25, elr); trace_hex(fault+46, far);
+        lk_simplefb_puts(fault, &framebuffer_console);
+    }
+}
+#endif
 static _Noreturn void main_continue(void);
 
 static lk_u64 trace_phase(const char *name, lk_u64 start)
@@ -395,12 +421,22 @@ static _Noreturn void main_continue(void)
 #endif
         unsigned char seed[LK_ENTROPY_SEED_SIZE];
         int seed_status = source.size ? lk_entropy_seed(seed) : -1;
+#if defined(LK_XNU_BOOTSTRAP) && defined(LK_DEBUG)
+        const struct lk_xnu_trace_config trace = {
+            .callback = (lk_uptr)xnu_early_trace,
+            .code = {(lk_uptr)__image_start, (lk_uptr)__core_end - (lk_uptr)__image_start},
+            .framebuffer = {framebuffer_console.framebuffer.base, framebuffer_console.framebuffer.size},
+        };
+#endif
         const struct lk_xnu_environment env = {
             .actual_ram = hardware.dram_status ? 0 : hardware.dram.bytes,
             .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp_result,
             .counter_frequency = counter_frequency, .tree = &boot_tree,
             .random_seed = seed_status ? 0 : seed,
             .framebuffer = lk_boot_status.framebuffer_status == 1 ? &framebuffer_console.framebuffer : 0,
+#if defined(LK_XNU_BOOTSTRAP) && defined(LK_DEBUG)
+            .trace = &trace,
+#endif
         };
         lk_xnu_prepare(&memory_map, source, &env, &xnu_boot);
         lk_entropy_clear(seed);

@@ -7,9 +7,27 @@
 #include <lk/memu.h>
 #include <lk/xnu.h>
 #include <lk/xnu_payload.h>
+#include <lk/endian.h>
 #ifdef LK_DIAGNOSTIC_RNG
 #include <lk/secure_rng.h>
 #include <lk/adt.h>
+#include <lk/xnu_trace.h>
+static void trace_callback(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
+{
+    if (stage >= 0x100) {
+        char text[] = {(char)stage, 0}; lk_puts(text); return;
+    }
+    lk_puts("YukinoXNU: trace-stage="); lk_puthex(stage);
+    if (stage == 0xff) {
+        lk_puts(" ESR="); lk_puthex(esr); lk_puts(" ELR="); lk_puthex(elr);
+        lk_puts(" FAR="); lk_puthex(far);
+    }
+    lk_puts("\n");
+}
+static int trace_io(const struct lk_fdt *tree, struct lk_memory_range *io)
+{
+    (void)tree; *io = (struct lk_memory_range){0x08000000, 0x02000000}; return 0;
+}
 /* Deterministic EL3 firmware is only a protocol fixture, never phone entropy. */
 static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environment *env)
 {
@@ -26,11 +44,34 @@ static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environmen
  * Single CPU, 512 MiB: the model is specified by xnu-kernel-smoke.py, not FDT. */
 extern unsigned char __image_start[] __attribute__((visibility("hidden")));
 extern unsigned char __image_end[] __attribute__((visibility("hidden")));
+extern unsigned char __core_end[] __attribute__((visibility("hidden")));
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map map;
 static struct lk_xnu_boot kernel;
 static struct lk_smp_result smp;
 static struct lk_memu menu;
+/* Test-only QEMU model selection; not a production hardware inventory path.
+ * The runner explicitly requests either 512M or 16G and checks this marker. */
+static int high_ram_fixture;
+static int map_collision_fixture;
+static int model(const struct lk_fdt_event *e, void *unused)
+{
+    (void)unused;
+    static int memory;
+    if (e->depth != 1) return 0;
+    if (e->type == LK_FDT_NODE_BEGIN) {
+        const char *a=e->name, *b="memory@40000000";
+        while (*a && *a == *b) {++a; ++b;}
+        memory = *a == *b;
+    } else if (memory && e->type == LK_FDT_PROPERTY && e->size == 16 &&
+               e->name[0]=='r' && e->name[1]=='e' && e->name[2]=='g' && !e->name[3]) {
+        high_ram_fixture = lk_read_be32(e->value)==0 && lk_read_be32(e->value+4)==0x40000000 &&
+                           lk_read_be32(e->value+8)==4 && lk_read_be32(e->value+12)==0;
+        map_collision_fixture = lk_read_be32(e->value)==0 && lk_read_be32(e->value+4)==0x40000000 &&
+                                lk_read_be32(e->value+8)==0 && lk_read_be32(e->value+12)==0x40000000;
+    }
+    return 0;
+}
 
 static int resources(const struct lk_fdt *tree, struct lk_xnu_io *io)
 {
@@ -48,6 +89,7 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 #ifdef LK_DIAGNOSTIC_RNG
     profile->describe = firmware_tree;
     profile->single_cpu = 1;
+    profile->trace_io = trace_io;
 #endif
 }
 static _Noreturn void blocked(const char *reason)
@@ -64,6 +106,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     lk_cpu_enable_icache(el);
     struct lk_fdt fdt; lk_u64 begin = 0, end = 0;
     if (lk_fdt_open((void *)(lk_uptr)x0, LK_FDT_MAX_SIZE, &fdt)) blocked("FDT");
+    if (lk_fdt_visit(&fdt, model, 0)) blocked("test model");
     int a = lk_fdt_chosen_u64(&fdt, "linux,initrd-start", &begin);
     int b = lk_fdt_chosen_u64(&fdt, "linux,initrd-end", &end);
     if ((a != -2 || b != -2) && (a || b || end <= begin)) blocked("initrd bounds");
@@ -76,6 +119,17 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
         (lk_uptr)__image_end - (lk_uptr)__image_start};
     map.reserved[1] = (struct lk_memory_range){x0, fdt.total_size};
     map.reserved_count = 2;
+    lk_u64 actual_ram = (map_collision_fixture ? 1024ULL : 512ULL) * 1024 * 1024;
+    if (high_ram_fixture) {
+        actual_ram = 16ULL * 1024 * 1024 * 1024;
+        /* Match the first usable captured corot range, including its end gap. */
+        map.banks[1] = (struct lk_memory_range){0x140000000, 0xffffe000}; map.bank_count = 2;
+        map.reserved[map.reserved_count++] = map.banks[0];
+        lk_puts("YukinoXNU: QEMU high-RAM fixture, XNU window above 4 GiB\n");
+    }
+#ifdef LK_DIAGNOSTIC_RNG
+    map.reserved[map.reserved_count++] = (struct lk_memory_range){0x5e000000, 4096};
+#endif
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
     if (lk_memory_finalize(&map)) blocked("memory ownership");
     struct lk_smp_config config = {.count = 1, .conduit = el == 2 ? LK_PSCI_SMC : LK_PSCI_HVC};
@@ -87,12 +141,30 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
     unsigned char seed[LK_ENTROPY_SEED_SIZE];
     if (lk_entropy_seed(seed)) blocked("hardware entropy unavailable");
-    const struct lk_xnu_environment env = {.actual_ram = 512ULL * 1024 * 1024,
+#ifdef LK_DIAGNOSTIC_RNG
+    const struct lk_xnu_trace_config trace = {.callback = (lk_uptr)trace_callback,
+        .code = {(lk_uptr)__image_start, (lk_uptr)__core_end - (lk_uptr)__image_start},
+        .framebuffer = {0x5e000000, 4096}};
+#endif
+    const struct lk_xnu_environment env = {.actual_ram = actual_ram,
         .random_seed = seed, .counter_frequency = lk_cpu_counter_frequency(),
-        .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp};
+        .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp,
+#ifdef LK_DIAGNOSTIC_RNG
+        .trace = &trace,
+#endif
+    };
     lk_xnu_prepare(&map, source, &env, &kernel);
     lk_entropy_clear(seed);
     if (!kernel.ready) blocked(kernel.unavailable);
+#ifdef LK_DIAGNOSTIC_RNG
+    if (map_collision_fixture) {
+        /* Deliberately corrupt this test-only sidecar AFTER producer validation.
+         * The kernel must refuse the collision without replacing its RAM TTE. */
+        volatile lk_u64 *trace_data = (void *)(lk_uptr)(kernel.args + LK_XNU_TRACE_OFFSET);
+        trace_data[(LK_XNU_TRACE_HEADER + 2*16)/8] = kernel.physical_base;
+        lk_puts("YukinoXNU: QEMU trace map-collision fixture\n");
+    }
+#endif
     lk_puts("YukinoXNU: real XNU prepared before menu\n");
     static struct lk_memu_entry item;
     item = (struct lk_memu_entry){.name = "Real XNU (QEMU probe only)",

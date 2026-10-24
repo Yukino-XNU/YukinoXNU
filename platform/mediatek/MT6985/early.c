@@ -23,6 +23,7 @@ void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 #ifdef LK_XNU_BOOTSTRAP
     profile->single_cpu = 1;
     profile->describe = mt6985_xnu_describe;
+    profile->trace_io = mt6985_xnu_trace_io;
     profile->unavailable = 0; /* Timer-only, single-CPU kernel bring-up. */
 #else
     profile->unavailable = "MT6985 XNU: select the single-CPU bring-up build";

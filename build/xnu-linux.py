@@ -24,6 +24,8 @@ def bootstrap_sources():
     return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
         ROOT / "application/arch/arm64/smccc.S",
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
+        ROOT / "application/xnu/kernel_trace.c", ROOT / "application/include/lk/xnu_trace.h",
+        ROOT / "application/include/lk/xnu_trace_asm.h",
         ROOT / "application/include/lk/secure_rng.h",
         ROOT / "application/simplefb/console.c", ROOT / "application/simplefb/layout.c",
         ROOT / "application/font/builtin.c", ROOT / "application/include/lk/font.h",
@@ -187,6 +189,7 @@ def prepare_source():
     for path in bootstrap_sources():
         if path.suffix in (".c", ".S"):
             target = (source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
+                      else source / "osfmk/arm64/yukino_trace.c" if path.name == "kernel_trace.c"
                       else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
                       else source / "osfmk/arm64/yukino_display.c" if path.name == "xnu_console.c"
                       else destination / "smccc.s" if path.suffix == ".S"
