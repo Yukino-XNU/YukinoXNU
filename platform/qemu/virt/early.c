@@ -62,3 +62,12 @@ int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config)
     /* The dedicated QEMU fixture explicitly supplies its synthetic topology. */
     return -1;
 }
+#ifdef LK_DIAGNOSTIC_RNG
+#include <lk/secure_rng.h>
+int lk_platform_secure_rng_config(const struct lk_fdt *tree, struct lk_secure_rng_config *cfg)
+{
+    (void)tree;
+    if (cfg) *cfg = (struct lk_secure_rng_config){0};
+    return -1; /* Test firmware is never advertised as a real entropy source. */
+}
+#endif

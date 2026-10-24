@@ -50,9 +50,18 @@ DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-irq-test
 else ifneq ($(LK_IRQ_TEST),0)
 $(error LK_IRQ_TEST must be 0 or 1)
 endif
+LK_RNG_TEST ?= 0
+ifeq ($(LK_RNG_TEST),1)
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_RNG
+DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-rng-test
+MODULE_SOURCES_RNG := application/entropy/secure_probe.c application/arch/arm64/smccc.S
+else ifneq ($(LK_RNG_TEST),0)
+$(error LK_RNG_TEST must be 0 or 1)
+endif
 MODULE_SOURCES :=
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
 include $(MODULE_CONFIGS)
+MODULE_SOURCES += $(MODULE_SOURCES_RNG)
 APP_INCLUDE_FLAGS := -Iapplication/include
 PLATFORM_INCLUDE_FLAGS := $(addprefix -I,$(PLATFORM_INCLUDES))
 
@@ -92,14 +101,14 @@ DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
 DEPFILES += $(OUT)/build/tests/xnu_entry.c.d $(OUT)/build/tests/xnu_payload.S.d
 DEPFILES += $(OUT)/build/tests/xnu_kernel_entry.c.d
-DEPFILES += $(OUT)/build/tests/irq_entry.c.d
+DEPFILES += $(OUT)/build/tests/irq_entry.c.d $(OUT)/build/tests/secure_rng_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke rng-smoke check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 xnu-source:
@@ -117,7 +126,7 @@ xnu-linux-headers:
 	python3 build/xnu-linux.py headers
 
 xnu-linux-smoke: xnu-linux
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 
 # Requires an already built source-only kernel; never refreshes shared tools
@@ -126,14 +135,22 @@ xnu-bundle-smoke:
 	python3 build/pack-xnu.py --kernel out/xnu/linux/kernel \
 		--command-line '-v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1' \
 		--output out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE=out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin \
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE=out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin \
 		out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin \
 		--embedded --output out/xnu/embedded-smoke/$(TOOLCHAIN)
 
 irq-smoke:
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
 	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --firmware out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
+
+rng-smoke:
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=0 LK_RNG_TEST=1 \
+		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
+		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin
+	python3 build/secure-rng-smoke.py out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
+		--firmware out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin \
+		--output out/platform/mt6985/rng/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -218,6 +235,19 @@ $(OUT)/irq-secure.elf: $(OUT)/build/tests/irq_secure.S.o | toolchain
 	$(LINKER) -Ttext=0 --entry=irq_secure_reset --no-undefined --fatal-warnings $< -o $@
 
 $(OUT)/irq-secure.bin: $(OUT)/irq-secure.elf | toolchain
+	$(OBJCOPY) -O binary $< $@
+
+$(OUT)/secure-rng.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/secure_rng_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs $(filter %.o,$^) -o $@
+
+$(OUT)/secure-rng.bin: $(OUT)/secure-rng.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
+$(OUT)/secure-rng-firmware.elf: $(OUT)/build/tests/secure_rng_firmware.S.o | toolchain
+	$(LINKER) -Ttext=0 --entry=rng_fixture_reset --no-undefined --fatal-warnings $< -o $@
+
+$(OUT)/secure-rng-firmware.bin: $(OUT)/secure-rng-firmware.elf | toolchain
 	$(OBJCOPY) -O binary $< $@
 
 check: all
@@ -331,11 +361,17 @@ out/tests/gic_test: build/tests/gic_test.c application/gic/redistributor.c appli
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
+out/tests/secure_rng_test: build/tests/secure_rng_test.c application/entropy/secure_probe.c application/entropy/seed.c platform/mediatek/MT6985/entropy.c application/fdt/fdt.c $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
 out/tests/xnu_platform_test: build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 test: out/tests/keys_test out/tests/pmif_test out/tests/corot_keys_test out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+test: out/tests/secure_rng_test
+	./out/tests/secure_rng_test
 	./out/tests/xnu_platform_test
 	./out/tests/entropy_test
 	./out/tests/random_test
@@ -381,7 +417,7 @@ boot-v2: all
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb

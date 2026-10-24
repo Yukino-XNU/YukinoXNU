@@ -16,6 +16,9 @@
 #include <lk/gic.h>
 #endif
 #include <lk/entropy.h>
+#ifdef LK_DIAGNOSTIC_RNG
+#include <lk/secure_rng.h>
+#endif
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -309,6 +312,21 @@ static _Noreturn void main_continue(void)
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
     report_hardware();
     if (smp_result.requested) lk_smp_report(&smp_result);
+#ifdef LK_DIAGNOSTIC_RNG
+    struct lk_secure_rng_config rng_cfg;
+    struct lk_secure_rng_report rng_result;
+    lk_puts("YukinoXNU: firmware RNG probe starting\n");
+    if (lk_platform_secure_rng_config(&boot_tree, &rng_cfg)) {
+        lk_puts("YukinoXNU: firmware RNG probe REFUSED: FDT protocol mismatch\n");
+    } else {
+        int rng_status = lk_secure_rng_probe(&rng_cfg, &rng_result);
+        lk_puts(rng_status ? "YukinoXNU: firmware RNG probe FAIL stage=" : "YukinoXNU: firmware RNG probe PASS stage=");
+        lk_putdec(rng_result.stage); lk_puts(" bytes="); lk_putdec(rng_result.bytes);
+        lk_puts(" calls="); lk_putdec(rng_result.calls);
+        if (rng_result.error) { lk_puts(" status="); lk_puthex(rng_result.error); }
+        lk_puts("\n");
+    }
+#endif
 #ifdef LK_DIAGNOSTIC_IRQ
     struct lk_xnu_profile irq_profile = {0};
     struct lk_xnu_io irq_io;
