@@ -3,6 +3,7 @@
 #include <lk/types.h>
 
 int lk_cpu_dsu110_decode(lk_u64 config, lk_u32 *cores, lk_u32 *pes);
+const char *lk_cpu_arm_part(lk_u32 part);
 /* Report the executing ARM64 CPU only; does not start other cores. */
 void lk_cpu_log_boot_info(void);
 /* Local I-cache only. MMU, D-cache and firmware frequency controls untouched. */

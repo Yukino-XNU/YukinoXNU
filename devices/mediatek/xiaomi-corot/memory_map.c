@@ -191,13 +191,24 @@ struct persistent_discovery {
     lk_u32 root_address, root_size, reserved_address, reserved_size, ranges;
 };
 
+static int persistent_name(const char *name)
+{
+    const char prefix[] = "mblock-";
+    for (lk_u32 i = 0; i < sizeof(prefix) - 1; ++i)
+        if (*name++ != prefix[i]) return 0;
+    if (*name < '0' || *name > '9') return 0;
+    while (*name >= '0' && *name <= '9') ++name;
+    /* mblock numbering can change with the bootloader reservation order. */
+    return equal(name, "-pstore");
+}
+
 static int persistent_node(const struct lk_fdt_event *event, void *context)
 {
     struct persistent_discovery *state = context;
     if (event->type == LK_FDT_NODE_BEGIN) {
         if (event->depth == 1) state->reserved = equal(event->name, "reserved-memory");
         if (event->depth == 2) {
-            state->target = state->reserved && equal(event->name, "mblock-2-pstore");
+            state->target = state->reserved && persistent_name(event->name);
             if (state->target) {
                 if (state->found++) return -1;
                 state->status = 1;
@@ -289,10 +300,12 @@ int lk_device_persistent_console(const struct lk_fdt *tree, struct lk_memory_ran
 {
     if (!tree || !range) return -1;
     struct persistent_discovery state = {0};
-    if (lk_fdt_visit(tree, persistent_node, &state) || profile_parameters(tree) ||
-        state.found != 1 || !state.no_map || !state.compatible || !state.reg ||
+    if (lk_fdt_visit(tree, persistent_node, &state)) return -1;
+    if (state.found != 1) return -2;
+    if (profile_parameters(tree)) return -3;
+    if (!state.no_map || !state.compatible || !state.reg ||
         !state.status || !state.root_address || !state.root_size ||
-        !state.reserved_address || !state.reserved_size || !state.ranges) return -1;
+        !state.reserved_address || !state.reserved_size || !state.ranges) return -4;
     *range = (struct lk_memory_range){0x4811f000, 0x40000};
     return 0;
 }

@@ -1,0 +1,35 @@
+#pragma once
+#define LK_SMP_MAX_CPUS 16
+#define LK_SMP_STACK_SHIFT 12
+#ifndef __ASSEMBLER__
+#include <lk/types.h>
+
+#define LK_MPIDR_AFFINITY_MASK 0xff00ffffffULL
+enum lk_psci_conduit { LK_PSCI_NONE, LK_PSCI_SMC, LK_PSCI_HVC };
+enum lk_smp_state { LK_SMP_OFF, LK_SMP_REQUESTED, LK_SMP_READY, LK_SMP_DONE, LK_SMP_FAULT, LK_SMP_REJECTED };
+struct lk_smp_config {
+    enum lk_psci_conduit conduit;
+    lk_u32 count;
+    lk_u64 affinity[LK_SMP_MAX_CPUS];
+};
+struct lk_smp_cpu {
+    lk_u64 target, mpidr, midr, exception_level, sctlr, stack_pointer;
+    lk_u64 checksum, esr, elr, far;
+    lk_u32 state;
+    int cpu_on;
+} __attribute__((aligned(128)));
+struct lk_smp_result {
+    lk_u32 requested, online, passed, primary, psci_version;
+};
+/* SoC topology addresses/conduit only. Count comes from hardware inventory. */
+int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config);
+int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *result);
+void lk_smp_report(const struct lk_smp_result *result);
+void lk_smp_boot(lk_u32 hardware_pes);
+lk_u64 lk_psci_call(lk_u64 conduit, lk_u64 function, lk_u64 argument0,
+                    lk_u64 argument1, lk_u64 argument2);
+extern volatile struct lk_smp_cpu lk_smp_cpus[LK_SMP_MAX_CPUS]
+    __attribute__((visibility("hidden")));
+extern unsigned char lk_secondary_stacks[] __attribute__((visibility("hidden")));
+void lk_secondary_entry(void) __attribute__((visibility("hidden")));
+#endif

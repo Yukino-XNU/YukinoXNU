@@ -7,6 +7,7 @@
 #include <lk/cpu.h>
 #include <lk/font.h>
 #include <lk/hardware.h>
+#include <lk/smp.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -109,23 +110,31 @@ static void inspect_fdt(lk_u64 address)
 #ifdef LK_DIAGNOSTIC_RAMOOPS
     struct lk_memory_range persistent;
     int persistent_status = lk_device_persistent_console(&tree, &persistent);
+    const char *persistent_stage = "profile";
     if (!persistent_status) {
         int in_ram = 0;
         for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
             const struct lk_memory_range *bank = &memory_map.banks[i];
             if (lk_memory_range_contains(bank, &persistent)) in_ram = 1;
         }
-        if (!in_ram) persistent_status = -1;
+        if (!in_ram) { persistent_status = -1; persistent_stage = "RAM bounds"; }
         for (lk_u32 i = 0; i < extra_count; ++i) {
             if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
                 (persistent.base < extra[i].base + extra[i].size &&
-                 extra[i].base < persistent.base + persistent.size)) persistent_status = -1;
+                 extra[i].base < persistent.base + persistent.size)) {
+                persistent_status = -1; persistent_stage = "overlap";
+            }
         }
-        if (!persistent_status) persistent_status = lk_log_persist_attach(
-            (volatile void *)(lk_uptr)persistent.base, (lk_u32)persistent.size);
+        if (!persistent_status) {
+            persistent_stage = "bind";
+            persistent_status = lk_log_persist_attach(
+                (volatile void *)(lk_uptr)persistent.base, (lk_u32)persistent.size);
+        }
     }
-    lk_puts(persistent_status ? "YukinoXNU: persistent console refused\n" :
-            "YukinoXNU: corot ramoops diagnostic v1 attached\n");
+    if (persistent_status) {
+        lk_puts("YukinoXNU: persistent console refused at "); lk_puts(persistent_stage);
+        lk_puts(" status="); lk_puthex((lk_u64)persistent_status); lk_puts("\n");
+    } else lk_puts("YukinoXNU: corot ramoops diagnostic v1 attached\n");
     lk_debug_event("pstore.status", (lk_u64)persistent_status);
 #endif
 #ifdef LK_DIAGNOSTIC_WATCHDOG
@@ -191,22 +200,24 @@ static void inspect_fdt(lk_u64 address)
     lk_puts("YukinoXNU: memory map planned (no allocation)\n");
 }
 
-static void report_hardware(void)
+static lk_u32 report_hardware(void)
 {
     struct lk_hardware_info info;
     lk_hardware_probe(&info);
     if (!info.cpu_status) {
         lk_puts("YukinoXNU: CPU cores (DSU)="); lk_putdec(info.cores);
         lk_puts(" PEs="); lk_putdec(info.pes);
-        lk_puts(" running=1 (SMP not started)\n");
-    } else lk_puts("YukinoXNU: CPU cores (hardware)=unknown; running=1\n");
+        lk_puts(" boot_online=1\n");
+    } else lk_puts("YukinoXNU: CPU cores (hardware)=unknown; boot_online=1\n");
     if (!info.dram_status) {
         lk_puts("YukinoXNU: physical RAM (EMI)="); lk_putdec(info.dram.bytes / (1024 * 1024));
-        lk_puts(" MiB channels="); lk_putdec(info.dram.channels);
-        lk_puts(" ranks<="); lk_putdec(info.dram.ranks); lk_puts("\n");
+        lk_puts(" MiB controllers="); lk_putdec(info.dram.controllers);
+        lk_puts(" channels="); lk_putdec(info.dram.channels);
+        lk_puts(" max_ranks="); lk_putdec(info.dram.ranks); lk_puts("\n");
     } else lk_puts("YukinoXNU: physical RAM (hardware)=unknown\n");
     lk_debug_event("hardware.cpu.status", (lk_u64)info.cpu_status);
     lk_debug_event("hardware.dram.status", (lk_u64)info.dram_status);
+    return info.cpu_status ? 0 : info.pes;
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -249,7 +260,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_puts((runtime_sctlr & 4) ? " D=on" : " D=off");
     lk_puts((runtime_sctlr & 1) ? " MMU=on\n" : " MMU=off\n");
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
-    report_hardware();
+    lk_smp_boot(report_hardware());
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY

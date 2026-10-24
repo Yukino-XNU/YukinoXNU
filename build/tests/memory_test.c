@@ -184,7 +184,7 @@ static void persistent_profile_tests(void)
         " ramoops.ecc=1", " ramoops.ftrace_size=0", " ramoops.record_size=8192",
         " ramoops.mem_type=2", " ramoops.mem_address=0x48090000",
         " ramoops.console_size=18446744073709551616", " ramoops.ecc=0x"};
-    for (unsigned int variant = 0; variant < 14; ++variant) {
+    for (unsigned int variant = 0; variant < 17; ++variant) {
         used = strings_used = 0;
         memset(structure, 0, sizeof(structure)); memset(strings, 0, sizeof(strings));
         memset(blob, 0, sizeof(blob));
@@ -196,12 +196,19 @@ static void persistent_profile_tests(void)
         prop("bootargs", args, (unsigned int)strlen(args) + 1); emit(2);
         begin("reserved-memory"); number("#address-cells", 2); number("#size-cells", 2);
         if (variant == 12) number("ranges", 1); else prop("ranges", NULL, 0);
-        begin("mblock-2-pstore");
+        begin(variant == 14 ? "mblock-42-pstore" :
+              variant == 15 ? "mblock--pstore" : "mblock-2-pstore");
         reg("reg", 2, variant == 9 ? 0x480a0000 : 0x48090000, 0xe0000);
         prop("compatible", "mediatek,pstore", 16);
         if (variant != 10) prop("no-map", NULL, 0);
         if (variant == 11) prop("status", "disabled", 9);
-        emit(2); emit(2); emit(2); emit(9);
+        emit(2);
+        if (variant == 16) {
+            begin("mblock-43-pstore");
+            reg("reg", 2, 0x48090000, 0xe0000);
+            prop("compatible", "mediatek,pstore", 16); prop("no-map", NULL, 0); emit(2);
+        }
+        emit(2); emit(2); emit(9);
         unsigned int structure_offset = 56, strings_offset = structure_offset + used;
         write32(blob, 0xd00dfeed); write32(blob + 4, strings_offset + strings_used);
         write32(blob + 8, structure_offset); write32(blob + 12, strings_offset);
@@ -213,7 +220,7 @@ static void persistent_profile_tests(void)
         struct lk_memory_range range = {0, 0};
         assert(!lk_fdt_open(blob, strings_offset + strings_used, &tree));
         int status = lk_device_persistent_console(&tree, &range);
-        if (variant < 2) {
+        if (variant < 2 || variant == 14) {
             assert(!status && range.base == 0x4811f000 && range.size == 0x40000);
         } else assert(status < 0 && !range.base && !range.size);
     }

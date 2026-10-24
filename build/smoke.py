@@ -47,10 +47,16 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("--debug", action="store_true", help="require the debug RAM layout and trace")
     parser.add_argument("--exception", action="store_true", help="test the isolated BRK fixture")
+    parser.add_argument("--smp", action="store_true", help="test eight PSCI targets and private CPU contexts")
+    parser.add_argument("--cpus", type=int, default=1, help="physical QEMU CPUs (eight targets in the SMP fixture)")
     parser.add_argument("--framebuffer", action="store_true", help="test the synthetic RAM framebuffer")
     parser.add_argument("--reject-framebuffer", action="store_true", help="test refusal of the overlapping fixture")
     parser.add_argument("--dtb", type=Path, help="QEMU-only DTB fixture")
     args = parser.parse_args()
+    if args.smp and (args.exception or args.framebuffer or args.reject_framebuffer or args.dtb):
+        parser.error("--smp is an independent fixture")
+    if args.cpus < 1 or args.cpus > 8 or (not args.smp and args.cpus != 1):
+        parser.error("--cpus must be 1..8 and requires --smp when greater than one")
     if args.framebuffer and (not args.dtb or args.exception):
         parser.error("--framebuffer requires --dtb and cannot be combined with --exception")
     if args.reject_framebuffer and (not args.dtb or args.exception or args.framebuffer):
@@ -69,7 +75,7 @@ def main():
     spec = importlib.util.spec_from_file_location("read_log", root / "build/read-log.py")
     decoder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(decoder)
-    prefix = ("exception" if args.exception else "simplefb" if args.framebuffer else
+    prefix = (f"smp{args.cpus}" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
               "overlap" if args.reject_framebuffer else "smoke")
     for level, virt in ((1, "off"), (2, "on")):
         dump = args.image.parent / f"{prefix}-el{level}.ram"
@@ -79,7 +85,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="lk-qmp-", dir=scratch) as temporary:
             qmp_path = Path(temporary) / "qmp.sock"
             command = [qemu, "-machine", f"virt,virtualization={virt}",
-                       "-cpu", "cortex-a57", "-m", "128M", "-smp", "1",
+                       "-cpu", "cortex-a57", "-m", "128M", "-smp", str(args.cpus),
                        "-display", "none", "-monitor", "none", "-serial", "stdio",
                        "-qmp", f"unix:{qmp_path},server=on,wait=off",
                        "-nic", "none", "-kernel", str(args.image.resolve())]
@@ -114,7 +120,19 @@ def main():
                 raise ValueError("debug RAM log capacity not selected")
             if record["dropped"]: raise ValueError("RAM log overflowed")
             text = record["text"]
-            if args.exception:
+            if args.smp:
+                expected = (f"YukinoXNU: SMP fixture EL{level}",
+                            f"YukinoXNU: SMP online={args.cpus}/8 selftest={args.cpus}/8",
+                            "YukinoXNU: SMP workers idle (no scheduler)",
+                            "YukinoXNU: SMP fixture checks passed")
+                expected += tuple(f"YukinoXNU: cpu{i} Cortex-A57 MPIDR=" for i in range(args.cpus))
+                if text.count(" test=pass\n") != args.cpus or "FAILED" in text or " test=FAIL" in text:
+                    raise ValueError("incorrect per-core acknowledgments/selftest")
+                if args.cpus < 8 and text.count("CPU_ON=0xfffffffffffffffe state=1") != 8 - args.cpus:
+                    raise ValueError("unavailable CPUs were not reported as PSCI INVALID_PARAMETERS")
+                serial_text = "".join(line for line in text.splitlines(keepends=True)
+                                      if not line.startswith("YukinoXNU: debug "))
+            elif args.exception:
                 expected = (f"YukinoXNU: exception fixture EL{level}",
                             "YukinoXNU: optional probe recovery passed",
                             "YukinoXNU: exception esr=0x00000000f2000123 elr=0x")
@@ -126,7 +144,7 @@ def main():
                             "YukinoXNU: platform=qemu name=virt",
                             "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
                             "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader",
-                            "YukinoXNU: CPU cores (hardware)=unknown; running=1",
+                            "YukinoXNU: CPU cores (hardware)=unknown; boot_online=1",
                             "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
@@ -163,7 +181,7 @@ def main():
             (args.image.parent / f"{prefix}-el{level}.json").write_text(json.dumps(record, indent=2) + "\n")
         except (OSError, ValueError) as error:
             parser.exit(1, f"EL{level} entry failed: {error}\n")
-        mode = ("exception" if args.exception else "simplefb" if args.framebuffer else
+        mode = (f"SMP {args.cpus}/8" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
                 "overlap refusal" if args.reject_framebuffer else "entry")
         print(f"QEMU EL{level}: {mode} and exported RAM log passed")
 

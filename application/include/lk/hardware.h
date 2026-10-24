@@ -3,17 +3,23 @@
 
 enum lk_hw_cpu_kind { LK_HW_CPU_NONE, LK_HW_CPU_DSU110 };
 enum lk_hw_dram_kind { LK_HW_DRAM_NONE, LK_HW_DRAM_MTK_EMI_V2 };
+#define LK_HW_MAX_EMI_CONTROLLERS 2
+#define LK_HW_MAX_EMI_CHANNELS 4
+struct lk_emi_layout {
+    lk_u64 central, channels[LK_HW_MAX_EMI_CHANNELS];
+};
 struct lk_hardware_layout {
     enum lk_hw_cpu_kind cpu_kind;
     enum lk_hw_dram_kind dram_kind;
-    lk_u64 emi_central, emi_channels[4];
+    lk_u32 emi_count;
+    struct lk_emi_layout emi[LK_HW_MAX_EMI_CONTROLLERS];
 };
 struct lk_hardware_io {
     int (*read32)(lk_u64 address, lk_u32 *value, void *context);
     int (*read_dsu)(lk_u64 *value, void *context);
     void *context;
 };
-struct lk_dram_info { lk_u64 bytes; lk_u32 channels, ranks; };
+struct lk_dram_info { lk_u64 bytes; lk_u32 controllers, channels, ranks; };
 struct lk_hardware_info {
     lk_u32 cores, pes;
     struct lk_dram_info dram;

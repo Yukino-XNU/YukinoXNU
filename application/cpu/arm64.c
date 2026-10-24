@@ -1,7 +1,7 @@
 #include <lk/cpu.h>
 #include <lk/log.h>
 
-static const char *arm_part(lk_u32 part)
+const char *lk_cpu_arm_part(lk_u32 part)
 {
     switch (part) {
     case 0xd03: return "Cortex-A53";
@@ -21,7 +21,7 @@ void lk_cpu_log_boot_info(void)
     __asm__ volatile("mrs %0, revidr_el1" : "=r"(revidr));
     lk_u32 implementer = (midr >> 24) & 255, part = (midr >> 4) & 4095;
     lk_puts("YukinoXNU: boot CPU ");
-    lk_puts(implementer == 0x41 ? arm_part(part) : "unidentified implementer");
+    lk_puts(implementer == 0x41 ? lk_cpu_arm_part(part) : "unidentified implementer");
     lk_puts("\nYukinoXNU: CPU MIDR="); lk_puthex(midr);
     lk_puts(" MPIDR="); lk_puthex(mpidr);
     lk_puts(" REVIDR="); lk_puthex(revidr);

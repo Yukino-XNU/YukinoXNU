@@ -1,5 +1,6 @@
 #include <lk/platform.h>
 #include <lk/hardware.h>
+#include <lk/smp.h>
 #include <lk/types.h>
 
 /* QEMU virt's PL011. This address is not shared with physical phone platforms. */
@@ -45,4 +46,11 @@ void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
 {
     /* virt has no selected hardware inventory backend. No FDT fallback. */
     *layout = (struct lk_hardware_layout){0};
+}
+
+int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config)
+{
+    (void)hardware_pes; (void)config;
+    /* The dedicated QEMU fixture explicitly supplies its synthetic topology. */
+    return -1;
 }

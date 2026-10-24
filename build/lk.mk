@@ -64,7 +64,7 @@ QEMU_OUT := out/qemu-virt/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
-DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d
+DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
@@ -103,6 +103,14 @@ $(OUT)/exception.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT
 		$(filter %.o,$^) -o $@
 
 $(OUT)/exception.bin: $(OUT)/exception.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
+$(OUT)/smp.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/smp_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs \
+		$(filter %.o,$^) -o $@
+
+$(OUT)/smp.bin: $(OUT)/smp.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
 
@@ -204,13 +212,15 @@ boot-v2: all
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --framebuffer --dtb out/tests/simplefb.dtb $(QEMU_OUT)/lk.bin
 	./out/tests/simplefb_test --overlap-dtb out/tests/simplefb-overlap.dtb
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --reject-framebuffer --dtb out/tests/simplefb-overlap.dtb $(QEMU_OUT)/lk.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --smp --cpus 8 $(QEMU_OUT)/smp.bin
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --smp --cpus 4 $(QEMU_OUT)/smp.bin
 
 clean:
 	rm -rf -- $(OUT)

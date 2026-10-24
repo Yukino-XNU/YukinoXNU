@@ -1,5 +1,6 @@
 #include <lk/platform.h>
 #include <lk/hardware.h>
+#include <lk/smp.h>
 #include <platform/bootinfo.h>
 #ifdef LK_DIAGNOSTIC_WATCHDOG
 #include <platform/watchdog.h>
@@ -53,7 +54,24 @@ void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
     *layout = (struct lk_hardware_layout){
         .cpu_kind = LK_HW_CPU_DSU110,
         .dram_kind = LK_HW_DRAM_MTK_EMI_V2,
-        .emi_central = 0x10219000,
-        .emi_channels = {0x10235000, 0x10245000, 0x10255000, 0x10265000},
+        /* Two physical EMIs, each with its own channel-enable field. These
+         * are distinct controllers, not two aliases of one register bank.
+         */
+        .emi_count = 2,
+        .emi = {
+            {.central = 0x10219000, .channels = {0x10235000, 0x10245000}},
+            {.central = 0x1021d000, .channels = {0x10255000, 0x10265000}},
+        },
     };
+}
+
+int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config)
+{
+    if (!hardware_pes || hardware_pes > 8) return -1;
+    *config = (struct lk_smp_config){.conduit = LK_PSCI_SMC, .count = hardware_pes};
+    /* Single DSU, one PE per core: MT6985 places core IDs in MPIDR.Aff1.
+     * This is the processor address map; CPU inventory still comes from DSU.
+     */
+    for (lk_u32 i = 0; i < hardware_pes; ++i) config->affinity[i] = (lk_u64)i << 8;
+    return 0;
 }
