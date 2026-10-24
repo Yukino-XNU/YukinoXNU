@@ -141,6 +141,53 @@ static void cached_glyph(struct lk_fb_console *console, unsigned char ch,
     }
 }
 
+static void fill_words(volatile lk_u64 *pixels, lk_u64 value, lk_u64 count)
+{
+#if defined(__aarch64__)
+    lk_u64 blocks = count / 16;
+    if (blocks) {
+        /* Eight aligned pairs per 128 bytes, without SIMD/cache assumptions.
+         * Both pointer and counter are early-clobber: value must remain in
+         * a separate register throughout the loop. No writes past count.
+         */
+        __asm__ volatile(
+            "1: stp %[value], %[value], [%[pixels], #0]\n"
+            "stp %[value], %[value], [%[pixels], #16]\n"
+            "stp %[value], %[value], [%[pixels], #32]\n"
+            "stp %[value], %[value], [%[pixels], #48]\n"
+            "stp %[value], %[value], [%[pixels], #64]\n"
+            "stp %[value], %[value], [%[pixels], #80]\n"
+            "stp %[value], %[value], [%[pixels], #96]\n"
+            "stp %[value], %[value], [%[pixels], #112]\n"
+            "add %[pixels], %[pixels], #128\n"
+            "subs %[blocks], %[blocks], #1\n"
+            "b.ne 1b\n"
+            : [pixels] "+&r"(pixels), [blocks] "+&r"(blocks)
+            : [value] "r"(value) : "cc", "memory");
+    }
+    count &= 15;
+#endif
+    while (count--) *pixels++ = value;
+}
+
+static void fill_pixels(volatile unsigned char *pixels, lk_u64 size,
+                         lk_u32 bytes, lk_u32 value, lk_u64 wide)
+{
+    if (!((lk_uptr)pixels & (bytes - 1))) {
+        while (size && ((lk_uptr)pixels & 7)) {
+            store_pixel(pixels, bytes, value);
+            pixels += bytes; size -= bytes;
+        }
+        lk_u64 words = size / 8;
+        fill_words((volatile lk_u64 *)pixels, wide, words);
+        pixels += words * 8; size -= words * 8;
+    }
+    while (size) {
+        store_pixel(pixels, bytes, value);
+        pixels += bytes; size -= bytes;
+    }
+}
+
 static void clear_rows(struct lk_fb_console *console, lk_u32 first, lk_u32 end)
 {
     lk_u64 begin = clock_now(console);
@@ -149,13 +196,12 @@ static void clear_rows(struct lk_fb_console *console, lk_u32 first, lk_u32 end)
     lk_u64 wide = bytes == 2 ? (lk_u64)value * 0x0001000100010001ULL :
                               (lk_u64)value << 32 | value;
     lk_u32 width = console->framebuffer.width * bytes;
-    for (lk_u32 y = first; y < end; ++y) {
-        volatile unsigned char *p = console->pixels + (lk_u64)y * console->framebuffer.stride;
-        lk_u32 x = 0;
-        if (!((lk_uptr)p & 7))
-            for (; x + 8 <= width; x += 8) *(volatile lk_u64 *)(p + x) = wide;
-        for (; x < width; x += bytes) store_pixel(p + x, bytes, value);
-    }
+    volatile unsigned char *pixels = console->pixels + (lk_u64)first * console->framebuffer.stride;
+    if (console->framebuffer.stride == width)
+        fill_pixels(pixels, (lk_u64)(end - first) * width, bytes, value, wide);
+    else
+        for (lk_u32 y = first; y < end; ++y, pixels += console->framebuffer.stride)
+            fill_pixels(pixels, width, bytes, value, wide);
     console->dirty = 1;
     console->stats.clear_ticks += clock_now(console) - begin;
 }

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include "fill_cases.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -401,6 +402,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
+    assert(!bulk_fill_cases());
     metadata(); renderer(); glyph_cache_equivalence(); streaming(); first_paint(); fragmented_log_line(); profiling(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;

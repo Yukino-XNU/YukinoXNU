@@ -151,7 +151,8 @@ def main():
                             "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
                 if args.handoff:
-                    expected += ("YukinoXNU: entry CPU Cortex-A57 affinity=0x0000000000000000",
+                    expected += ("YukinoXNU: bulk fill bounds passed",
+                                 "YukinoXNU: entry CPU Cortex-A57 affinity=0x0000000000000000",
                                  "YukinoXNU: main CPU Cortex-A57 affinity=0x0000000000000001",
                                  "YukinoXNU: CPU cores (DSU)=8 PEs=8", "YukinoXNU: SMP online=8/8 selftest=8/8")
                 else:
