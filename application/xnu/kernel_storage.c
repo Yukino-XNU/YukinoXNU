@@ -29,6 +29,7 @@ static struct {
     vm_offset_t regs, allocation;
     struct lk_virtio_block virtio;
     struct lk_ufs_host ufs;
+    struct lk_ufs_device_info ufs_info;
     struct lk_ufs_device units[8];
     struct lk_block source;
     lk_u64 partition_first;
@@ -101,6 +102,9 @@ static void report_ufs_link(const struct lk_dma_io *io,const struct lk_ufs_link_
     printf("YukinoXNU: UFS refclk=0x%x/0x%x gates=0x%x/0x%x firmware=0x%x result=0x%llx\n",
         link->refclk_before,link->refclk_after,link->clock_ao,link->clock_pdn,
         link->firmware_command,link->firmware_result);
+    for(unsigned i=0;i<link->startup_count;++i)
+        printf("YukinoXNU: UFS startup%u result=0x%x HCS=0x%x probe=0x%x\n",
+            i+1,link->startup_result[i],link->startup_status[i],link->startup_probe[i]);
     if(!error)return;
     printf("YukinoXNU: UFS UIC cmd=0x%x arg=0x%x result=0x%x IS=0x%x HCS=0x%x DBR=0x%x\n",
         link->uic.command,link->uic.argument,link->uic.result,h.interrupts,h.status,h.doorbell);
@@ -117,6 +121,7 @@ static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
     PE_parse_boot_argn("yukino-root-partition",wanted,sizeof(wanted));
     int error;unsigned matches=0;*available=0;
     for (unsigned lun=0;lun<8;++lun) {
+        if(!(storage.ufs_info.enabled_luns&(1U<<lun)))continue;
         struct lk_block disk;
         error=lk_ufs_device_open(&storage.ufs,lun,&storage.units[lun],&disk);
         if (error) {
@@ -171,15 +176,19 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
     }
     io->sync=ufs_sync;
     struct lk_ufs_link_state link={0};
-    /* One resume attempt, then at most one source-defined cold recovery.
+    /* Normal source-defined cold probe, then at most one recovery.
      * Recovery may abort only the slot whose DMA/list we own. */
     for(unsigned attempt=0;attempt<2;++attempt){
-        error=lk_xnu_platform_ufs_prepare(io,platform_map,&link,attempt!=0);
+        error=lk_xnu_platform_ufs_prepare(io,platform_map,&link,attempt ? LK_UFS_RECOVER:LK_UFS_COLD);
         report_ufs_link(io,&link,error);
         if(!error)error=lk_ufs_open_inherited(&storage.ufs,io);
         if(!error)error=lk_ufs_nop(&storage.ufs);
         if(!error && link.restarted)error=lk_ufs_device_init(&storage.ufs);
+        if(!error)error=lk_ufs_read_device_info(&storage.ufs,&storage.ufs_info);
         if(!error){
+            printf("YukinoXNU: UFS device spec=0x%x manufacturer=0x%x LUs=%u enabled=0x%x\n",
+                storage.ufs_info.spec_version,storage.ufs_info.manufacturer,
+                storage.ufs_info.lun_count,storage.ufs_info.enabled_luns);
             unsigned available;
             error=scan_ufs(io,&available);
             if(!error || (storage.ufs.ready && (available || error!=LK_BLOCK_NOT_FOUND)))

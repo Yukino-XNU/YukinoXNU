@@ -14,10 +14,11 @@ struct model {
     lk_u64 physical,ticks;
     lk_u32 regs[0x2300/4],ao[0x1000/4],pdn[0x1000/4];
     lk_u32 savepower,debugclock;
-    unsigned uics,queries,nops,flag_reads;
+    unsigned uics,queries,nops,flag_reads,startups,resets,reset_low;
+    unsigned startup_failures;int duplicate_startup,bad_descriptor,unsupported_descriptor,startup_error_up;
     int uic_hang,uic_result,uic_fatal,uic_no_async,uic_line_reset,refclk_hang,firmware_fail,reset_hang,device_stuck;
     unsigned writes,commands,unit_attention;
-    int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished;
+    int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished,task_stop_hang;
 };
 static struct model *firmware_model;
 int lk_smccc_smc64(lk_u32 fid,lk_u64 command,lk_u64 a,lk_u64 b,struct lk_smc_result *out)
@@ -25,6 +26,10 @@ int lk_smccc_smc64(lk_u32 fid,lk_u64 command,lk_u64 a,lk_u64 b,struct lk_smc_res
     assert(fid==0xc2000276 && firmware_model && out);
     assert((command==32 && a<=1 && b==1) || (command==8 && a<=1 && b<=1) ||
            (command==2 && a<=1 && !b));
+    if(command==2){
+        if(!a){assert(!firmware_model->reset_low);firmware_model->reset_low=1;}
+        else {assert(firmware_model->reset_low);firmware_model->reset_low=0;}
+    }
     memset(out,0,sizeof(*out));out->a[0]=firmware_model->firmware_fail ? ~(lk_u64)0:0;
     return 0;
 }
@@ -45,8 +50,10 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     struct model *m=context;assert(!(reg&3) && reg<sizeof(m->regs));++m->writes;
     if(reg==0x20){m->regs[reg/4]&=~n;return;}
     m->regs[reg/4]=n;
+    if(reg==0x80 && !n && m->task_stop_hang){m->regs[reg/4]=1;return;}
     if(reg==0x144){if(!m->refclk_hang)m->regs[reg/4]=n|2;return;}
     if(reg==0x34 && !n){
+        ++m->resets;
         if(m->reset_hang){m->regs[reg/4]=1;return;}
         m->regs[0x58/4]=0;m->regs[0x78/4]=0;m->regs[0x30/4]=8;
         m->regs[0x22c8/4]=1;return;
@@ -59,6 +66,17 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
         if(n==1)m->regs[0x9c/4]=attr==0xd0a6 ? m->savepower:attr==0xd0a1 ? m->debugclock:0;
         if(n==2){if(attr==0xd0a6)m->savepower=m->regs[0x9c/4];
             if(attr==0xd0a1)m->debugclock=m->regs[0x9c/4];}
+        if(n==0x16){
+            ++m->startups;
+            if(m->startup_error_up){
+                m->regs[0x98/4]=1;m->regs[0x22c8/4]=0x20000001;
+                m->regs[0x30/4]=0x10f;m->regs[0x20/4]|=0x400;return;
+            }
+            if(m->startup_failures || (m->duplicate_startup && (m->regs[0x30/4]&1))){
+                if(m->startup_failures)--m->startup_failures;
+                m->regs[0x98/4]=1;m->regs[0x20/4]|=0x400;return;
+            }
+        }
         if(n==0x18 || n==0x16){m->regs[0x22c8/4]=0x20000001;m->regs[0x30/4]=0x10f;}
         m->regs[0x20/4]|=0x400|(n==0x18 && !m->uic_no_async ? 0x20:0);
         if(m->uic_line_reset){m->regs[0x20/4]|=4;m->regs[0x38/4]=0x80000010;}
@@ -85,10 +103,19 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     if(cmd[0]==0){++m->nops;rsp[0]=0x20;}
     else if(cmd[0]==0x16){
         ++m->queries;rsp[0]=0x36;memcpy(rsp+12,cmd+12,4);
-        assert(cmd[13]==1 && !cmd[14] && !cmd[15]);
-        if(cmd[12]==6){assert(cmd[5]==0x81);m->flag_reads=2;}
+        if(cmd[12]==1){
+            assert(cmd[5]==1 && !cmd[15] && !cmd[18] && cmd[19]==255);
+            unsigned char *d=rsp+32;unsigned n=cmd[13]==0 ? 0x59:0x2d;
+            d[0]=n;d[1]=cmd[13];
+            if(cmd[13]==0){assert(!cmd[14]);d[6]=1;d[16]=4;d[24]=1;d[25]=0xce;}
+            else {assert(cmd[13]==2);d[2]=cmd[14];d[3]=cmd[14]==2;}
+            rsp[19]=n;rsp[11]=n;
+            if(m->bad_descriptor)d[0]=n+1;
+            if(m->unsupported_descriptor)rsp[6]=0xfc;
+        }else if(cmd[12]==6){assert(cmd[5]==0x81);m->flag_reads=2;}
         else {assert(cmd[12]==5 && cmd[5]==1);
-            be32(rsp+20,m->device_stuck || m->flag_reads-- ? 1:0);}
+            be32(rsp+20,m->device_stuck || m->flag_reads ? 1:0);
+            if(m->flag_reads)--m->flag_reads;}
     }else if(cmd[2]!=2 || m->unit_attention){
         rsp[7]=2;rsp[11]=20;rsp[33]=18;rsp[34]=0x70;
         rsp[36]=m->unit_attention ? 6:5;
@@ -156,7 +183,7 @@ static void link_tests(struct model *m)
     m->ao[1]=15;m->pdn[1]=3;
     m->regs[0x22c0/4]=0x12345678;
     assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,0));
-    assert(s.stage==9 && !s.restarted && m->savepower==0 && m->debugclock==32 &&
+    assert(s.stage==9 && !s.restarted && m->savepower==13 && m->debugclock==0 &&
            s.refclk_after==3 && !m->ao[1] && !m->pdn[1] && m->regs[0x22c0/4]==0x12345678);
     assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_nop(&h) && m->nops==1);
     assert(!lk_ufs_device_init(&h) && m->queries==4);
@@ -171,6 +198,17 @@ static void link_tests(struct model *m)
     m->regs[0x20/4]=4;m->regs[0x30/4]=0x108;
     assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,1) && s.restarted && !m->regs[0x58/4]);
     assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_nop(&h) && !lk_ufs_device_init(&h));
+    io=fixture(m);m->duplicate_startup=1;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,LK_UFS_COLD) && s.startup_count==1 && m->startups==1 && m->resets==1);
+    io=fixture(m);m->startup_failures=2;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,LK_UFS_COLD) && s.startup_count==3 &&
+        s.startup_result[0]==1 && s.startup_result[1]==1 && !s.startup_result[2] && m->resets==3);
+    io=fixture(m);m->startup_error_up=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,LK_UFS_COLD)==LK_BLOCK_IO && s.startup_count==3);
+    io=fixture(m);m->startup_failures=3;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,LK_UFS_COLD)==LK_BLOCK_IO && s.startup_count==3);
+    io=fixture(m);m->regs[0x58/4]=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,LK_UFS_COLD)==LK_BLOCK_BUSY && !m->writes);
     io=fixture(m);m->reset_hang=1;
     assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_TIMEOUT && s.stage==4);
     io=fixture(m);m->firmware_fail=1;
@@ -194,6 +232,16 @@ static void link_tests(struct model *m)
     io=fixture(m);assert(lk_ufs_uic(&io,0x99,0,0,&u)==LK_BLOCK_UNSUPPORTED && !m->writes);
     io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->device_stuck=1;
     assert(lk_ufs_device_init(&h)==LK_BLOCK_TIMEOUT);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));
+    struct lk_ufs_device_info info;
+    assert(!lk_ufs_read_device_info(&h,&info) && info.spec_version==0x400 &&
+        info.manufacturer==0x1ce && info.enabled_luns==4 && m->queries==9);
+    m->bad_descriptor=1;
+    assert(lk_ufs_read_device_info(&h,&info)==LK_BLOCK_IO);
+    m->bad_descriptor=0;m->unsupported_descriptor=1;
+    assert(lk_ufs_read_device_info(&h,&info)==LK_BLOCK_UNSUPPORTED && h.ready && h.query_status==0xfc);
+    unsigned char descriptor[255];lk_u32 size=255;unsigned before=m->commands;
+    assert(lk_ufs_read_descriptor(&h,1,0,descriptor,&size)==LK_BLOCK_INVALID && m->commands==before);
     io=fixture(m);m->regs[0x28/4]=1;
     assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_UNSUPPORTED && !m->writes);
 }
@@ -204,6 +252,7 @@ int main(void)
     struct lk_dma_io io=fixture(&m);struct lk_ufs_host host;struct lk_ufs_device device;struct lk_block disk;
     struct lk_ufs_snapshot snapshot;assert(!lk_ufs_snapshot(&io,&snapshot) && !m.writes);
     assert(!lk_ufs_open_inherited(&host,&io));
+    assert(((lk_u64)m.regs[0x74/4]<<32|m.regs[0x70/4])==m.physical+0x800 && m.regs[0x80/4]==1);
     m.unit_attention=1;assert(!lk_ufs_device_open(&host,2,&device,&disk));
     assert(disk.size==4096 && disk.count==0x200000 && !disk.write && !disk.flush && m.commands==3);
     unsigned char *data=malloc(0x101000);assert(data);
@@ -218,6 +267,8 @@ int main(void)
     m.bad_tag=1;unsigned char tur[6]={0};assert(lk_ufs_scsi_read(&host,2,tur,6,NULL,0)==LK_BLOCK_IO && !host.ready);
     io=fixture(&m);m.regs[0x58/4]=1;assert(lk_ufs_open_inherited(&host,&io)==LK_BLOCK_BUSY && !m.writes);
     io=fixture(&m);m.regs[0x78/4]=1;assert(lk_ufs_open_inherited(&host,&io)==LK_BLOCK_BUSY && !m.writes);
+    io=fixture(&m);m.task_stop_hang=1;
+    assert(lk_ufs_open_inherited(&host,&io)==LK_BLOCK_TIMEOUT && host.stage==3 && !m.regs[0x58/4]);
     io=fixture(&m);m.regs[0]=0;assert(lk_ufs_open_inherited(&host,&io)==LK_BLOCK_UNSUPPORTED && !m.writes);
     io=fixture(&m);m.regs[0x20/4]=0x800;assert(lk_ufs_open_inherited(&host,&io)==LK_BLOCK_IO && !m.writes);
     io=fixture(&m);assert(!lk_ufs_open_inherited(&host,&io));m.hang=1;host.timeout_us=2000;

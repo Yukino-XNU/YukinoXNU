@@ -9,6 +9,7 @@
  */
 #include <platform/ufs.h>
 #include <lk/ufs.h>
+#include <lk/ufshci.h>
 #include <lk/smccc.h>
 #include <lk/memory.h>
 #define FATAL_IS 0x70884U
@@ -55,17 +56,25 @@ static int update(const struct lk_dma_io *io,struct lk_ufs_link_state *s,lk_u32 
     return error ? error:dme(io,s,1,attr,(s->uic.value&~clear)|set);
 }
 static int reset(const struct lk_dma_io *io,const struct lk_dma_io *ao,
-                 const struct lk_dma_io *pdn,struct lk_ufs_link_state *s)
+                 const struct lk_dma_io *pdn,struct lk_ufs_link_state *s,int device)
 {
     s->stage=4;
-    /* HCE=0 is the DMA fence. Do not reuse or free an outstanding command
-     * until the controller has acknowledged disable. No doorbell clearing. */
-    wr(io,0x60,0);wr(io,0x80,0);wr(io,0x34,0);
-    int error=wait_bits(io,0x34,1,0,50000);if(error)return error;
-    if((error=firmware(s,2,0,0)))return error; /* device RST_n low */
-    delay(io,10);
-    if((error=firmware(s,2,1,0)))return error;
-    delay(io,10000);
+    int error;
+    /* ufs_mtk_device_reset: assert RST_n, disable HBA inside that pulse,
+     * wait >=10us, release and wait >=10ms before host initialization. */
+    if(device && (error=firmware(s,2,0,0)))return error;
+    wr(io,REG_UTP_TRANSFER_REQ_LIST_RUN_STOP,0);
+    wr(io,REG_UTP_TASK_REQ_LIST_RUN_STOP,0);
+    wr(io,REG_CONTROLLER_ENABLE,0);
+    error=wait_bits(io,REG_CONTROLLER_ENABLE,1,0,50000);
+    if(device){
+        delay(io,10);
+        int released=firmware(s,2,1,0);
+        if(error)return error;
+        if(released)return released;
+        delay(io,10000);
+    }else if(error)return error;
+    /* HCE=0 acknowledgement fences the old DMA before any reuse. */
     /* MT6985 reset-controller bindings: assert via SET 0x48, release via
      * CLEAR 0x4c. Linux deliberately does not assert MPHY reset (AO bit9). */
     wr(pdn,0x48,2);wr(pdn,0x48,1);wr(ao,0x48,1U<<8);
@@ -80,23 +89,24 @@ static int reset(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     return 0;
 }
 int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
-                       const struct lk_dma_io *pdn,struct lk_ufs_link_state *s,int recover)
+                       const struct lk_dma_io *pdn,struct lk_ufs_link_state *s,int mode)
 {
     if(!s)return LK_BLOCK_INVALID;
     memset(s,0,sizeof(*s));s->stage=1;
     if(!io || !io->read32 || !io->write32 || !io->time_us ||
        !ao || !ao->read32 || !ao->write32 || !pdn || !pdn->read32 || !pdn->write32)
         return LK_BLOCK_INVALID;
-    lk_u32 mode;int error=mt6985_ufs_legacy_mode(io,&mode);if(error)return error;
+    if(mode<LK_UFS_INHERITED || mode>LK_UFS_COLD)return LK_BLOCK_INVALID;
+    lk_u32 queue;int error=mt6985_ufs_legacy_mode(io,&queue);if(error)return error;
     lk_ufs_snapshot(io,&s->before);
     if(s->before.enable==0xffffffffU || s->before.cap==0xffffffffU)return LK_BLOCK_IO;
     if(s->before.doorbell || s->before.task_doorbell){
         /* Only our failed slot may be aborted. Never reset a bootloader queue. */
         lk_u64 list=(lk_u64)s->before.list_high<<32|s->before.list_low;
-        if(!recover || !io->physical || list!=io->physical || s->before.task_doorbell ||
+        if(mode!=LK_UFS_RECOVER || !io->physical || list!=io->physical || s->before.task_doorbell ||
            s->before.doorbell!=1)return LK_BLOCK_BUSY;
     }
-    if(!recover && !(s->before.enable&1))return LK_BLOCK_UNSUPPORTED;
+    if(mode==LK_UFS_INHERITED && !(s->before.enable&1))return LK_BLOCK_UNSUPPORTED;
     s->stage=2;
     /* Linux resume: HCI power, MPHY v1 power, bulk gate enable, refclk hold. */
     if((error=firmware(s,32,0,1)) || (error=firmware(s,32,1,1)))return error;
@@ -113,7 +123,7 @@ int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     delay(io,100);
     if((error=firmware(s,8,1,1)))return error;
     wr(io,0x24,0);wr(io,0x18,0); /* bootstrap has no runtime clock gating */
-    if(recover && (error=reset(io,ao,pdn,s)))return error;
+    if(mode!=LK_UFS_INHERITED && (error=reset(io,ao,pdn,s,1)))return error;
     if(rd(io,0x20)&FATAL_IS)return LK_BLOCK_IO;
     s->ip_version=rd(io,0x2240);s->probe_before=probe(io,s);
     s->stage=5;
@@ -126,25 +136,36 @@ int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     }
     if((error=dme(io,s,1,0xd0a8,0)))return error; /* UniPro LPM off */
     lk_u32 state=p>>28;
-    if(!recover && state==3){
+    if(mode==LK_UFS_INHERITED && state==3){
         s->stage=6;
         if((error=lk_ufs_uic(io,0x18,0,0,&s->uic)))return error;
-    }else if(recover || state==0 || state==1 || state==4){
-        s->stage=7;
-        if((error=dme(io,s,1,0x155e,0)) || /* local TX LCC off */
-           (error=update(io,s,0xd0a6,1U<<6,0)))return error;
-        /* ufshcd_link_startup repeats startup for a device whose active
-         * state is unknown. Stay in default PWM-G1 / one-lane SLOW-AUTO. */
-        for(unsigned pass=0;pass<2;++pass)
-            if((error=lk_ufs_uic(io,0x16,0,0,&s->uic)))return error;
-        (void)rd(io,0x38); /* LINERESET indication after successful startup */
+    }else if(mode!=LK_UFS_INHERITED || state==0 || state==1 || state==4){
+        /* Full cold-probe link sequence, bounded like ufshcd_link_startup.
+         * Retry failed startup by re-enabling the host, not by resetting an
+         * already active link a second time. Record each attempt separately. */
+        for(unsigned attempt=0;attempt<3;++attempt){
+            s->stage=7;
+            if((error=dme(io,s,1,0xd0a8,0)) ||
+               (error=dme(io,s,1,0x155e,0)) ||
+               (error=update(io,s,0xd0a6,1U<<6,0)))return error;
+            error=lk_ufs_uic(io,UIC_CMD_DME_LINK_STARTUP,0,0,&s->uic);
+            s->startup_result[attempt]=s->uic.result;
+            s->startup_status[attempt]=rd(io,REG_CONTROLLER_STATUS);
+            s->startup_probe[attempt]=s->probe_after=probe(io,s);
+            s->startup_count=attempt+1;
+            if(!error && (s->startup_status[attempt]&1) && (s->probe_after>>28)==2)break;
+            if(!error)error=LK_BLOCK_IO;
+            if(attempt==2)return error;
+            if((error=reset(io,ao,pdn,s,0)))return error;
+        }
+        (void)rd(io,REG_UIC_ERROR_CODE_PHY_ADAPTER_LAYER);
         s->restarted=1;
     }else if(state!=2)return LK_BLOCK_UNSUPPORTED;
     s->stage=8;
-    /* ufs_mtk_cfg_unipro_cg(false): hold clocks during polled bootstrap I/O.
-     * Disable deep stall as in pre_link, including inherited bootloader links. */
-    if((error=update(io,s,0xd0a6,0x4d,0)) ||
-       (error=update(io,s,0xd0a1,0,1U<<5)))return error;
+    /* Match ufs_mtk_post_link: enable RX/SYS/TX clock gating, release
+     * forced TX symbol clock. Do not substitute a different low-power policy. */
+    if((error=update(io,s,0xd0a6,1U<<6,0xd)) ||
+       (error=update(io,s,0xd0a1,1U<<5,0)))return error;
     s->probe_after=probe(io,s);
     if((s->probe_after>>28)!=2 || (rd(io,0x30)&0xf)!=0xf)return LK_BLOCK_IO;
     s->stage=9;return 0;

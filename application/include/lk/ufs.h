@@ -8,7 +8,7 @@ struct lk_ufs_snapshot {
 struct lk_ufs_host {
     struct lk_dma_io io;
     struct lk_ufs_snapshot snapshot;
-    lk_u32 timeout_us, stage, ocs, scsi_status, response;
+    lk_u32 timeout_us, stage, ocs, scsi_status, response, query_status;
     unsigned char tag, sense_key, asc, ascq;
     int ready;
 };
@@ -35,7 +35,15 @@ struct lk_ufs_link_state {
     lk_u32 stage, ip_version, probe_before, probe_after;
     lk_u32 refclk_before, refclk_after, clock_ao, clock_pdn, firmware_command;
     lk_u64 firmware_result;
+    lk_u32 startup_count, startup_result[3], startup_status[3], startup_probe[3];
     int restarted;
 };
 /* After a link/device reset: NOP handshake, set and poll fDeviceInit. */
 int lk_ufs_device_init(struct lk_ufs_host *);
+
+/* COLD is the normal kernel-driver probe; INHERITED remains diagnostic only. */
+enum lk_ufs_probe_mode { LK_UFS_INHERITED=0, LK_UFS_RECOVER=1, LK_UFS_COLD=2 };
+
+struct lk_ufs_device_info { lk_u32 spec_version, manufacturer, lun_count, enabled_luns; };
+int lk_ufs_read_descriptor(struct lk_ufs_host *,unsigned,unsigned,unsigned char *,lk_u32 *);
+int lk_ufs_read_device_info(struct lk_ufs_host *,struct lk_ufs_device_info *);
