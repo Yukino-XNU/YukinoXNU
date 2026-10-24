@@ -5,6 +5,7 @@
 #include <kern/clock.h>
 #include <kern/debug.h>
 #include <kern/misc_protos.h>
+#include <kern/timer_call.h>
 #include <machine/machine_routines.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
@@ -12,6 +13,13 @@
 #include <pexpert/device_tree.h>
 
 static struct lk_memory_range distributor, redistributors;
+static volatile unsigned selftest_callbacks;
+
+static void selftest_timer(timer_call_param_t unused0, timer_call_param_t unused1)
+{
+    (void)unused0; (void)unused1;
+    ++selftest_callbacks;
+}
 
 void yukino_gic_init(void)
 {
@@ -40,16 +48,30 @@ void yukino_gic_selftest(void)
     int enabled = 0;
     if (!PE_parse_boot_argn("yukino-irq-test", &enabled, sizeof(enabled)) || !enabled) return;
     if (!ml_get_interrupts_enabled()) panic("YukinoXNU: timer selftest needs IRQs enabled");
-    /* Observe rtclock_intr's existing per-CPU counter. Do not fake interrupts,
-     * alter scheduler deadlines or replace the kernel exception vectors. */
+    /* Request real native timer callbacks instead of depending on incidental
+     * scheduler ticks during console setup. The normal queue programs the
+     * timer, and rtclock_intr must service each separate future deadline. */
     const volatile uint64_t *timer_events = &getCpuDatap()->cpu_stat.timer_cnt;
     uint64_t before = *timer_events;
-    uint64_t deadline;
-    nanoseconds_to_deadline(500000000, &deadline);
-    while (*timer_events - before < 3) {
-        if (mach_absolute_time() >= deadline)
-            panic("YukinoXNU: XNU virtual timer IRQ selftest timed out");
-        __asm__ volatile("yield" ::: "memory");
+    timer_call_data_t call;
+    timer_call_setup(&call, selftest_timer, NULL);
+    selftest_callbacks = 0;
+    for (unsigned target = 1; target <= 3; ++target) {
+        uint64_t fire, timeout;
+        nanoseconds_to_deadline(1000000, &fire);
+        nanoseconds_to_deadline(500000000, &timeout);
+        timer_call_enter(&call, fire, TIMER_CALL_SYS_CRITICAL | TIMER_CALL_LOCAL);
+        while (selftest_callbacks < target) {
+            if (mach_absolute_time() >= timeout) {
+                timer_call_cancel(&call);
+                panic("YukinoXNU: XNU virtual timer IRQ selftest timed out events=%llu callbacks=%u",
+                    *timer_events - before, selftest_callbacks);
+            }
+            __asm__ volatile("yield" ::: "memory");
+        }
     }
+    timer_call_cancel(&call);
+    if (*timer_events - before < 3)
+        panic("YukinoXNU: native timer callbacks did not traverse rtclock_intr");
     printf("YukinoXNU: XNU Group1 timer IRQ selftest PASS delivered>=3\n");
 }

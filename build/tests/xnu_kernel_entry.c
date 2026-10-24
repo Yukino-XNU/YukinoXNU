@@ -131,6 +131,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     map.reserved[map.reserved_count++] = (struct lk_memory_range){0x5e000000, 4096};
 #endif
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
+#ifdef LK_XNU_NATIVE_VIDEO_TEST
+    const struct lk_framebuffer video = {.base = 0x5d002000, .size = 640 * 480 * 4,
+        .width = 640, .height = 480, .stride = 640 * 4, .format = LK_PIXEL_XRGB8888};
+    map.reserved[map.reserved_count++] = (struct lk_memory_range){video.base, video.size};
+#endif
     if (lk_memory_finalize(&map)) blocked("memory ownership");
     struct lk_smp_config config = {.count = 1, .conduit = el == 2 ? LK_PSCI_SMC : LK_PSCI_HVC};
 #ifdef LK_DIAGNOSTIC_RNG
@@ -148,6 +153,9 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
 #endif
     const struct lk_xnu_environment env = {.actual_ram = actual_ram,
         .random_seed = seed, .counter_frequency = lk_cpu_counter_frequency(),
+#ifdef LK_XNU_NATIVE_VIDEO_TEST
+        .framebuffer = &video,
+#endif
         .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp,
 #ifdef LK_DIAGNOSTIC_RNG
         .trace = &trace,

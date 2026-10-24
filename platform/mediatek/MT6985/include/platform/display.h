@@ -46,6 +46,9 @@ int mt6985_display_capture(const struct mt6985_display_view *view,
  */
 int mt6985_display_canvas(struct mt6985_display_scanout *scanout,
                           lk_u32 width, lk_u32 height, struct lk_framebuffer *canvas);
+/* Adopt BGRX pixels without interpreting their unused high byte as alpha.
+ * Only the validated primary/companion layer AEN bits are changed. */
+int mt6985_display_opaque(struct mt6985_display_scanout *scanout);
 /* Re-arm the inherited single-frame mutex path and DCS memory-write packet.
  * An already configured companion pipe is armed first, as in BL2_EXT.
  * No CON_CTRL write: corot's verified handoff does not latch bit 1.

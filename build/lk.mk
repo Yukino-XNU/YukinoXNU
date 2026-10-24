@@ -113,7 +113,7 @@ endif
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
 DEPFILES += $(OUT)/build/tests/xnu_entry.c.d $(OUT)/build/tests/xnu_payload.S.d
-DEPFILES += $(OUT)/build/tests/xnu_kernel_entry.c.d
+DEPFILES += $(OUT)/build/tests/xnu_kernel_entry.c.d $(OUT)/build/tests/xnu_vc_entry.c.d
 DEPFILES += $(OUT)/build/tests/irq_entry.c.d $(OUT)/build/tests/secure_rng_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(PLATFORM_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
@@ -236,6 +236,14 @@ $(OUT)/xnu-kernel.bin: $(OUT)/xnu-kernel.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
 
+$(OUT)/xnu-vc-kernel.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/xnu_vc_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs \
+		--wrap=lk_platform_xnu_profile $(filter %.o,$^) -o $@
+
+$(OUT)/xnu-vc-kernel.bin: $(OUT)/xnu-vc-kernel.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
 $(OUT)/irq-test.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/irq_entry.c.o application/arch/arm64/link.ld | toolchain
 	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs $(filter %.o,$^) -o $@
 
@@ -340,13 +348,13 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wil
 XNU_TEST_SOURCES := build/tests/xnu_test.c application/xnu/macho.c application/xnu/prepare.c application/xnu/platform.c application/xnu/payload.c \
                     application/xnu/trace.c \
                     application/xnu/adt.c application/xnu/boot_args.c application/memu/state.c application/memory/ranges.c \
-                    application/simplefb/console.c application/font/builtin.c
+                    application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
 out/tests/xnu_test: $(XNU_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_TEST_SOURCES) -o $@
 
 XNU_ABI_TEST_SOURCES := build/tests/xnu_abi_test.c application/xnu/adt.c application/xnu/boot_args.c application/xnu/payload.c application/xnu/macho.c application/memory/ranges.c \
-                        application/simplefb/console.c application/font/builtin.c
+                        application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
 out/tests/xnu_abi_test: $(XNU_ABI_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_ABI_TEST_SOURCES) -o $@
@@ -384,7 +392,7 @@ out/tests/xnu_platform_test: build/tests/xnu_platform_test.c application/xnu/pla
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 # Optional read-only check against a captured live FDT, supplied as argv[1].
-out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c application/simplefb/console.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 

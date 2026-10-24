@@ -67,7 +67,7 @@ int yukino_display_activate(const struct lk_framebuffer *fb)
         return -1;
     }
     yukino_trace_stage(0x34);
-    return 0;
+    return mt6985_display_opaque(&scanout);
 }
 
 int yukino_display_present(void)

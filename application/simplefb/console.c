@@ -39,16 +39,6 @@ void lk_simplefb_set_clock(struct lk_fb_console *console, lk_u64 (*ticks)(void))
     if (console) console->ticks = ticks;
 }
 
-int lk_simplefb_validate(const struct lk_framebuffer *fb)
-{
-    if (!fb || fb->format < LK_PIXEL_XRGB8888 || fb->format > LK_PIXEL_BGRA8888 ||
-        !fb->base || !fb->size || fb->size > ~(lk_u64)0 - fb->base ||
-        fb->width < LK_FONT_WIDTH || fb->height < LK_FONT_HEIGHT || fb->width > 8192 || fb->height > 8192 ||
-        fb->stride > 1024 * 1024 || fb->size > 256ULL * 1024 * 1024 ||
-        fb->stride < fb->width * pixel_bytes(fb->format) ||
-        (lk_u64)fb->stride * fb->height > fb->size) return -1;
-    return 0;
-}
 
 int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer *fb,
                      void *mapping, lk_u64 mapping_size, lk_u32 scale)

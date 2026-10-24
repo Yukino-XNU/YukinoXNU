@@ -1,6 +1,17 @@
 #include <lk/simplefb.h>
 #include <lk/memory_map.h>
 
+int lk_simplefb_validate(const struct lk_framebuffer *fb)
+{
+    if (!fb || fb->format < LK_PIXEL_XRGB8888 || fb->format > LK_PIXEL_BGRA8888 ||
+        !fb->base || !fb->size || fb->size > ~(lk_u64)0 - fb->base ||
+        fb->width < LK_FONT_WIDTH || fb->height < LK_FONT_HEIGHT || fb->width > 8192 || fb->height > 8192 ||
+        fb->stride > 1024 * 1024 || fb->size > 256ULL * 1024 * 1024 ||
+        fb->stride < fb->width * (fb->format == LK_PIXEL_RGB565 ? 2U : 4U) ||
+        (lk_u64)fb->stride * fb->height > fb->size) return -1;
+    return 0;
+}
+
 int lk_simplefb_join_horizontal(const struct lk_framebuffer *left,
                                 const struct lk_framebuffer *right,
                                 lk_u32 width, struct lk_framebuffer *canvas)

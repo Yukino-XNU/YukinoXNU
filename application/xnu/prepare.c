@@ -165,9 +165,8 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         .virtual_base = boot->virtual_base, .physical_base = base, .memory_size = window,
         .actual_memory_size = env->actual_ram, .top_of_kernel_data = base + boot->allocation_size,
         .adt_base = boot->adt, .adt_size = boot->adt_size, .command_line = payload.command_line,
-        /* A platform serial renderer owns command-mode display updates;
-         * Apple's passive Boot_Video renderer cannot submit those frames. */
-        .framebuffer = profile.describe ? 0 : env->framebuffer,
+        /* XNU's native vc console consumes Boot_Video directly. */
+        .framebuffer = env->framebuffer,
     };
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;

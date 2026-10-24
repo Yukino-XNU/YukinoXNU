@@ -262,7 +262,7 @@ static int wait_idle(volatile lk_u32 *dsi)
     return -4;
 }
 
-int mt6985_display_present(struct mt6985_display_scanout *s)
+static int validate_scanout(struct mt6985_display_scanout *s)
 {
     if (!s || !s->valid || s->mutex_id >= 10) return -1;
     struct mt6985_display_scanout current;
@@ -287,6 +287,37 @@ int mt6985_display_present(struct mt6985_display_scanout *s)
             current.companion.stride != s->companion.stride ||
             current.companion.format != s->companion.format) return refuse(s,MT6985_DISPLAY_CHANGED);
     }
+    return 0;
+}
+
+int mt6985_display_opaque(struct mt6985_display_scanout *s)
+{
+    int status = validate_scanout(s);
+    if (status) return status;
+    volatile lk_u32 *planes[] = {s->view.ovl, s->view.side_ovl};
+    const lk_u32 layers[] = {s->layer, s->companion_layer};
+    const lk_u32 count = s->canvas_valid ? 2U : 1U;
+    lk_u32 control[2];
+    for (lk_u32 i = 0; i < count; ++i)
+        control[i] = read_reg(planes[i], 0x30 + layers[i] * 0x20);
+    /* Native Boot_Video is BGRX: XNU leaves the high byte unused. The vendor
+     * OVL driver clears AEN for opaque XRGB8888 too. Disable blending on the
+     * adopted planes, preserving their pixel format, address and geometry. */
+    for (lk_u32 i = 0; i < count; ++i)
+        if (control[i] & 0x100)
+            write_reg(planes[i], 0x30 + layers[i] * 0x20, control[i] & ~0x100U);
+    barrier();
+    for (lk_u32 i = 0; i < count; ++i)
+        if (read_reg(planes[i], 0x30 + layers[i] * 0x20) != (control[i] & ~0x100U))
+            return refuse(s, MT6985_DISPLAY_CHANGED);
+    s->raw[5] &= ~0x100U;
+    return 0;
+}
+
+int mt6985_display_present(struct mt6985_display_scanout *s)
+{
+    int status = validate_scanout(s);
+    if (status) return status;
     volatile lk_u32 *dsi = s->view.dsi;
     if (wait_idle(dsi)) return refuse(s, MT6985_DISPLAY_BUSY);
     lk_u32 start = read_reg(dsi, 0), queue = read_reg(dsi, 0x60);
