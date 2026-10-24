@@ -47,14 +47,17 @@ def exercise(qemu, env, image, payload, level, cpu):
             proc.stdin.write(b"\r"); proc.stdin.flush()
             # This is an expected missing-dependency failure, NOT a completed
             # kernel boot. Do not turn arbitrary panics into passing checks.
-            until(b"YukinoXNU: corecrypto provider missing")
+            until(b"image4 interface not available")
             expected = (f"real-kernel probe EL{level}".encode(), b"Darwin Kernel Version 22.6.0:",
                         b"VM bootstrap done:", b"Firehose configured:", b"standard timeslicing quantum",
-                        b"iBoot version: YukinoXNU")
-            if not all(marker in output for marker in expected) or b"Kernel data abort" in output:
+                        b"iBoot version: YukinoXNU",
+                        b"YukinoXNU: hardware random bootstrap ready (RNDRRS; corecrypto absent)")
+            if (not all(marker in output for marker in expected) or b"Kernel data abort" in output or
+                    output.count(b"panic(cpu") != 1):
                 raise ValueError("real kernel did not pass the expected initialization checkpoints")
             return {"kernel_entered": True, "vm_bootstrap_passed": True,
-                    "stop_reason": "corecrypto provider missing", "kernel_boot_completed": False}
+                    "hardware_random_bootstrap_passed": True,
+                    "stop_reason": "image4 interface not available", "kernel_boot_completed": False}
         finally:
             proc.terminate()
             try:
@@ -97,7 +100,7 @@ def main():
         report["passed"] = True
     finally:
         (OUT / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Real XNU reached VM/allocator/IOKit initialization; corecrypto is still missing. No iOS boot claim.")
+    print("Real XNU passed hardware random bootstrap; Image4 and full corecrypto remain missing. No iOS boot claim.")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LinuxXnuTests(unittest.TestCase):
+    def test_entropy_status_in_both_object_formats(self):
+        directory = ROOT / "out/tests/xnu-linux"
+        directory.mkdir(parents=True, exist_ok=True)
+        llvm = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
+        if not (llvm / "clang").is_file():
+            self.skipTest("Linux XNU toolchain is not installed")
+        env = os.environ.copy()
+        env["TMPDIR"] = str(directory)
+        for target in ("aarch64-none-elf", "arm64-apple-macos13.5"):
+            with self.subTest(target=target):
+                obj = directory / (target + "-entropy.o")
+                subprocess.run([str(llvm / "clang"), "--target=" + target,
+                                "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror",
+                                "-I" + str(ROOT / "application/include"), "-c",
+                                str(ROOT / "application/entropy/arm64.c"), "-o", str(obj)],
+                               check=True, env=env, capture_output=True)
+                assembly = subprocess.check_output([str(llvm / "llvm-objdump"), "-d", str(obj)], text=True)
+                self.assertIn("RNDRRS", assembly)
+                self.assertRegex(assembly, r"cset\s+w[0-9]+, ne")
+
     def test_allocator_pointer_assertions(self):
         compiler = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin/clang"
         if not compiler.is_file():

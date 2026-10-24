@@ -20,6 +20,12 @@ LLVM = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
 MANIFEST = ROOT / "build/xnu-linux.json"
 
 
+def bootstrap_sources():
+    return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c")] + [
+        ROOT / "application/xnu/kernel_random.c", ROOT / "application/include/lk/xnu_random.h",
+        ROOT / "application/include/lk/entropy.h", ROOT / "application/include/lk/types.h"]
+
+
 def digest(path):
     value = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -33,6 +39,7 @@ def build_fingerprint():
     files += sorted(path for path in (ROOT / "build/linux").rglob("*")
                     if path.is_file() and "__pycache__" not in path.parts)
     files += sorted((ROOT / "platform/common/xnu/8796").glob("*.patch"))
+    files += bootstrap_sources()
     value = hashlib.sha256()
     for path in files:
         value.update(str(path.relative_to(ROOT)).encode() + b"\0")
@@ -163,6 +170,13 @@ def prepare_source():
         for patch in patches:
             run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], patch.stem, source)
         stamp.write_text(json.dumps({"sha256": fingerprint}) + "\n")
+    destination = source / "libkern/yukino"
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in bootstrap_sources():
+        if path.suffix == ".c":
+            target = destination / path.name
+            if not target.exists() or target.read_bytes() != path.read_bytes():
+                shutil.copy2(path, target)
     for executable in (ROOT / "build/linux").glob("*.py"):
         executable.chmod(0o755)
     return source
@@ -213,7 +227,8 @@ def make_options(source, jobs):
                "TARGET_CONFIGS": "RELEASE ARM64 VMAPPLE", "VERBOSE": "YES", "RC_DARWIN_KERNEL_VERSION": "22.6.0"}
     # Upstream tracks command-line flags, including for assembly. Changing our
     # wrappers/profile must invalidate objects just like changing the compiler.
-    options["OTHER_CFLAGS"] = "-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16]
+    options["OTHER_CFLAGS"] = ("-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16] +
+                              " -I" + str(ROOT / "application/include"))
     warnings = "unused-parameter missing-field-initializers unknown-warning-option deprecated-declarations unused-but-set-variable enum-enum-conversion enum-conversion reserved-identifier single-bit-bitfield-constant-conversion null-pointer-subtraction invalid-offsetof gnu-folding-constant reorder-init-list void-pointer-to-enum-cast void-pointer-to-int-cast pointer-to-int-cast sign-compare c99-designator cast-function-type-strict"
     options["WARNFLAGS_STD"] = "-Wall -Wextra -Werror " + " ".join("-Wno-" + name for name in warnings.split())
     for name in ("strip", "lipo", "libtool", "otool", "nm", "nmedit"):
@@ -306,6 +321,7 @@ def finish(kernel, manifest):
                "xnu_source": json.loads((ROOT / "xnu/source.json").read_text()),
                "manifest_sha256": digest(MANIFEST),
                "build_fingerprint": build_fingerprint(),
+               "bootstrap_sources": {str(path.relative_to(ROOT)): digest(path) for path in bootstrap_sources()},
                "patches": {path.name: digest(path) for path in patches},
                "compiler": subprocess.check_output([str(LLVM / "clang"), "--version"], text=True).splitlines()[0],
                "undefined_symbols": [], "hardware_boot_verified": False, "ios_boot_verified": False,

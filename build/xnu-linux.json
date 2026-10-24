@@ -97,6 +97,7 @@
     "hardware_boot_verified": false,
     "apple_hypercalls": false,
     "paravirtual_ticket_locks": false,
-    "corecrypto_provider": false
+    "corecrypto_provider": false,
+    "bootstrap_random_source": "ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output"
   }
 }

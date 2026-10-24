@@ -8,7 +8,8 @@ int lk_entropy_word(lk_u64 *value)
     if (((features >> 60) & 15) != 1) return -2;
     /* FEAT_RNG RNDRRS reseeds its DRBG before returning. Numeric sysreg syntax
      * permits the generic ARMv8 build; feature detection precedes execution. */
-    __asm__ volatile("mrs %0, S3_3_C2_C4_1; cset %w1, ne"
+    /* Darwin's assembler treats ';' as a comment, unlike the ELF target. */
+    __asm__ volatile("mrs %0, S3_3_C2_C4_1\n\tcset %w1, ne"
                      : "=r"(result), "=r"(available) : : "cc");
     if (!available) return -1;
     *value = result;
