@@ -126,6 +126,15 @@ class LinuxXnuTests(unittest.TestCase):
             self.assertRegex(assembly, r"smc\s+#0")
             self.assertRegex(assembly, r"stp\s+x19, x30")
             self.assertRegex(assembly, r"ldp\s+x19, x30")
+            self.assertIn("lk_smccc_smc64", assembly)
+            smc64 = assembly[assembly.index("<" + ("_" if target.startswith("arm64-apple") else "") + "lk_smccc_smc64>:"):]
+            self.assertRegex(smc64, r"tbz\s+w0, #(30|0x1e)")
+            self.assertRegex(smc64, r"cbz\s+x4")
+            self.assertRegex(smc64, r"mov\s+x19, x4")
+            self.assertNotRegex(smc64, r"mov\s+[wx][123], [wx]zr")
+            for reg in range(4, 8):
+                self.assertRegex(smc64, r"mov\s+x" + str(reg) + r", xzr")
+
 
     def test_entropy_status_in_both_object_formats(self):
         directory = ROOT / "out/tests/xnu-linux"

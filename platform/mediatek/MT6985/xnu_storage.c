@@ -15,3 +15,23 @@ int lk_xnu_platform_ufs(const char *compatible, lk_u64 address, lk_u64 size,
     int error=lk_xnu_platform_ufs_resource(compatible,address,size);
     return error ? error:mt6985_ufs_legacy_mode(io,mode);
 }
+
+static lk_u32 power_read(void *context,lk_u32 offset)
+{return *(volatile lk_u32 *)((lk_uptr)context+offset);}
+static void power_write(void *context,lk_u32 offset,lk_u32 value)
+{
+    *(volatile lk_u32 *)((lk_uptr)context+offset)=value;
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+}
+int lk_xnu_platform_ufs_prepare(const struct lk_dma_io *io,lk_u64 (*map)(lk_u64,lk_u64),
+                                 struct lk_ufs_link_state *state,int recover)
+{
+    if(!map)return LK_BLOCK_INVALID;
+    lk_u64 ao=map(0x112b8000,0x1000),pdn=map(0x112bb000,0x1000);
+    if(!ao || !pdn)return LK_BLOCK_IO;
+    struct lk_dma_io a={.context=(void *)(lk_uptr)ao,.read32=power_read,.write32=power_write};
+    struct lk_dma_io p={.context=(void *)(lk_uptr)pdn,.read32=power_read,.write32=power_write};
+    return mt6985_ufs_prepare(io,&a,&p,state,recover);
+}

@@ -422,7 +422,7 @@ out/tests/block_test: build/tests/block_test.c application/block/io.c applicatio
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -lz -o $@
 
-out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c platform/mediatek/MT6985/ufs.c platform/mediatek/MT6985/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
+out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c application/ufs/uic.c platform/mediatek/MT6985/ufs.c platform/mediatek/MT6985/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 

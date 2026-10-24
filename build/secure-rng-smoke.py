@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QEMU-only SMC32 transport tests. Deterministic responses are not entropy."""
+"""QEMU-only SMC32/64 transport tests. Deterministic responses are not entropy."""
 import argparse
 import hashlib
 import json
@@ -24,7 +24,7 @@ def main():
         env["LD_LIBRARY_PATH"] = str(local.parent.parent / "lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
     args.output.mkdir(parents=True, exist_ok=True)
     report = {"passed": False, "hardware_tested": False, "entropy_verified": False,
-              "scope": "SMC32 ABI, argument/register preservation, deterministic protocol failures and EL2 refusal",
+              "scope": "SMC32/64 ABI, argument/register preservation, deterministic protocol failures and EL2 refusal",
               "image_sha256": hashlib.sha256(args.image.read_bytes()).hexdigest(), "cases": []}
     try:
         for secure in (True, False):
@@ -36,7 +36,7 @@ def main():
                      f"loader,file={args.image.resolve()},addr=0x40200000,force-raw=on"] if secure else
                     ["-kernel", str(args.image.resolve())])
             output = bytearray()
-            marker = b"SMC32 fixture PASS" if secure else b"SMC32 fixture EL2 refused"
+            marker = b"SMC32 fixture PASS" if secure else b"SMC32/64 fixture EL2 refused"
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
                 try:
                     deadline = time.monotonic() + 10
@@ -47,6 +47,8 @@ def main():
                             output.extend(os.read(proc.stdout.fileno(), 4096))
                         if b"FAILED" in output or b"YukinoXNU: exception" in output or len(output) > 65536:
                             raise ValueError(f"{label}: unexpected failure")
+                    if secure and b"SMC64 fixture PASS" not in output:
+                        raise ValueError("SMC64 fixture result missing")
                     report["cases"].append({"label": label, "passed": True})
                     print(label + ": PASS (transport only)", flush=True)
                 finally:

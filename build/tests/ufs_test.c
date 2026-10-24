@@ -6,14 +6,28 @@
 #include <lk/ufs.h>
 #include <lk/endian.h>
 #include <lk/xnu_storage.h>
+#include <lk/smccc.h>
+#include <platform/ufs.h>
 
 struct model {
     unsigned char *dma,*device_dma;
     lk_u64 physical,ticks;
-    lk_u32 regs[64];
+    lk_u32 regs[0x2300/4],ao[0x1000/4],pdn[0x1000/4];
+    lk_u32 savepower,debugclock;
+    unsigned uics,queries,nops,flag_reads;
+    int uic_hang,uic_result,uic_fatal,uic_no_async,uic_line_reset,refclk_hang,firmware_fail,reset_hang,device_stuck;
     unsigned writes,commands,unit_attention;
     int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished;
 };
+static struct model *firmware_model;
+int lk_smccc_smc64(lk_u32 fid,lk_u64 command,lk_u64 a,lk_u64 b,struct lk_smc_result *out)
+{
+    assert(fid==0xc2000276 && firmware_model && out);
+    assert((command==32 && a<=1 && b==1) || (command==8 && a<=1 && b<=1) ||
+           (command==2 && a<=1 && !b));
+    memset(out,0,sizeof(*out));out->a[0]=firmware_model->firmware_fail ? ~(lk_u64)0:0;
+    return 0;
+}
 static void le32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
 static void be32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(24-i*8);}
 static unsigned char *pointer(struct model *m,lk_u64 address,unsigned bytes)
@@ -31,6 +45,25 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     struct model *m=context;assert(!(reg&3) && reg<sizeof(m->regs));++m->writes;
     if(reg==0x20){m->regs[reg/4]&=~n;return;}
     m->regs[reg/4]=n;
+    if(reg==0x144){if(!m->refclk_hang)m->regs[reg/4]=n|2;return;}
+    if(reg==0x34 && !n){
+        if(m->reset_hang){m->regs[reg/4]=1;return;}
+        m->regs[0x58/4]=0;m->regs[0x78/4]=0;m->regs[0x30/4]=8;
+        m->regs[0x22c8/4]=1;return;
+    }
+    if(reg==0x90){
+        ++m->uics;if(m->uic_hang)return;
+        m->regs[0x98/4]=m->uic_result;
+        if(m->uic_fatal){m->regs[0x20/4]|=4;return;}
+        unsigned attr=m->regs[0x94/4]>>16;
+        if(n==1)m->regs[0x9c/4]=attr==0xd0a6 ? m->savepower:attr==0xd0a1 ? m->debugclock:0;
+        if(n==2){if(attr==0xd0a6)m->savepower=m->regs[0x9c/4];
+            if(attr==0xd0a1)m->debugclock=m->regs[0x9c/4];}
+        if(n==0x18 || n==0x16){m->regs[0x22c8/4]=0x20000001;m->regs[0x30/4]=0x10f;}
+        m->regs[0x20/4]|=0x400|(n==0x18 && !m->uic_no_async ? 0x20:0);
+        if(m->uic_line_reset){m->regs[0x20/4]|=4;m->regs[0x38/4]=0x80000010;}
+        return;
+    }
     if(reg!=0x58)return;
     assert(n==1 && m->regs[0x60/4]==1 && !m->regs[0x24/4]);++m->commands;
     if(m->hang)return;
@@ -42,14 +75,21 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     }
     assert(lk_read_le32(tr+8)==15);
     unsigned char *cmd=pointer(m,lk_read_le64(tr+16),512);
-    lk_u32 expected=lk_read_be32(cmd+12),dw=lk_read_le32(tr);
+    lk_u32 expected=cmd[0]==1 ? lk_read_be32(cmd+12):0,dw=lk_read_le32(tr);
     assert(dw==((1U<<28)|(1U<<24)|(expected ? 2U<<25:0)));
-    assert(cmd[0]==1 && cmd[1]==(expected ? 0x40:0) && cmd[3]==0);
+    assert((cmd[0]==0 || cmd[0]==1 || cmd[0]==0x16) && cmd[1]==(expected ? 0x40:0) && cmd[3]==0);
     unsigned char *rsp=cmd+((lk_read_le32(tr+24)>>16)*4);
     assert((lk_read_le32(tr+24)&0xffff)*4==512);
     rsp[0]=0x21;rsp[2]=cmd[2];rsp[3]=m->bad_tag ? 1:cmd[3];
     le32(tr+8,m->ocs);
-    if(cmd[2]!=2 || m->unit_attention){
+    if(cmd[0]==0){++m->nops;rsp[0]=0x20;}
+    else if(cmd[0]==0x16){
+        ++m->queries;rsp[0]=0x36;memcpy(rsp+12,cmd+12,4);
+        assert(cmd[13]==1 && !cmd[14] && !cmd[15]);
+        if(cmd[12]==6){assert(cmd[5]==0x81);m->flag_reads=2;}
+        else {assert(cmd[12]==5 && cmd[5]==1);
+            be32(rsp+20,m->device_stuck || m->flag_reads-- ? 1:0);}
+    }else if(cmd[2]!=2 || m->unit_attention){
         rsp[7]=2;rsp[11]=20;rsp[33]=18;rsp[34]=0x70;
         rsp[36]=m->unit_attention ? 6:5;
         if(m->unit_attention)--m->unit_attention;
@@ -94,8 +134,68 @@ static struct lk_dma_io fixture(struct model *m)
 {
     unsigned char *dma=m->dma,*device_dma=m->device_dma;memset(m,0,sizeof(*m));
     m->dma=dma;m->device_dma=device_dma;memset(device_dma,0,LK_UFS_DMA_BYTES);m->physical=0x140000000ULL;
-    m->regs[0]=1U<<24;m->regs[8/4]=0x400;m->regs[0x34/4]=1;m->regs[0x30/4]=3;m->regs[0x60/4]=1;
+    m->regs[0]=1U<<24;m->regs[8/4]=0x400;m->regs[0x34/4]=1;m->regs[0x30/4]=0x10f;m->regs[0x60/4]=1;
+    m->regs[0x2240/4]=0x360000;m->regs[0x22c8/4]=0x20000001;
+    m->savepower=0x4d;firmware_model=m;
     return (struct lk_dma_io){m,rd,wr,tick,sync_dma,dma,m->physical,LK_UFS_DMA_BYTES};
+}
+static lk_u32 side_read(void *context,lk_u32 offset)
+{return ((lk_u32 *)context)[offset/4];}
+static void side_write(void *context,lk_u32 offset,lk_u32 value)
+{
+    lk_u32 *p=context;
+    assert(offset==0xc || offset==0x48 || offset==0x4c);
+    if(offset==0xc)p[1]&=~value;
+    else p[offset/4]=value;
+}
+static void link_tests(struct model *m)
+{
+    struct lk_dma_io io=fixture(m),ao={.context=m->ao,.read32=side_read,.write32=side_write},
+        pdn={.context=m->pdn,.read32=side_read,.write32=side_write};
+    struct lk_ufs_link_state s;struct lk_ufs_host h;struct lk_ufs_uic_result u;
+    m->ao[1]=15;m->pdn[1]=3;
+    m->regs[0x22c0/4]=0x12345678;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,0));
+    assert(s.stage==9 && !s.restarted && m->savepower==0 && m->debugclock==32 &&
+           s.refclk_after==3 && !m->ao[1] && !m->pdn[1] && m->regs[0x22c0/4]==0x12345678);
+    assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_nop(&h) && m->nops==1);
+    assert(!lk_ufs_device_init(&h) && m->queries==4);
+    io=fixture(m);m->regs[0x22c8/4]=0x30000001;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,0) && !s.restarted && s.uic.command==2);
+    io=fixture(m);m->regs[0x22c8/4]=0x10000001;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,0) && s.restarted);
+    io=fixture(m);m->regs[0x58/4]=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,0)==LK_BLOCK_BUSY && !m->writes);
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_BUSY && !m->writes);
+    m->regs[0x50/4]=(lk_u32)m->physical;m->regs[0x54/4]=m->physical>>32;
+    m->regs[0x20/4]=4;m->regs[0x30/4]=0x108;
+    assert(!mt6985_ufs_prepare(&io,&ao,&pdn,&s,1) && s.restarted && !m->regs[0x58/4]);
+    assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_nop(&h) && !lk_ufs_device_init(&h));
+    io=fixture(m);m->reset_hang=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_TIMEOUT && s.stage==4);
+    io=fixture(m);m->firmware_fail=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,0)==LK_BLOCK_UNSUPPORTED && !m->writes);
+    io=fixture(m);m->refclk_hang=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,0)==LK_BLOCK_TIMEOUT && s.stage==3);
+    io=fixture(m);m->uic_hang=1;
+    assert(lk_ufs_uic(&io,1,0xd0a60000,0,&u)==LK_BLOCK_TIMEOUT);
+    io=fixture(m);m->uic_result=1;
+    assert(lk_ufs_uic(&io,2,0xd0a80000,0,&u)==LK_BLOCK_IO && u.result==1);
+    io=fixture(m);m->uic_no_async=1;
+    assert(lk_ufs_uic(&io,0x18,0,0,&u)==LK_BLOCK_TIMEOUT);
+    io=fixture(m);m->uic_line_reset=1;
+    assert(!lk_ufs_uic(&io,0x16,0,0,&u) && !(m->regs[0x20/4]&4));
+    io=fixture(m);m->uic_line_reset=1;m->regs[0x3c/4]=0x80008002;
+    assert(lk_ufs_uic(&io,0x16,0,0,&u)==LK_BLOCK_IO && u.errors[1]==0x80008002);
+    io=fixture(m);m->uic_fatal=1;
+    assert(lk_ufs_uic(&io,1,0xd0a60000,0,&u)==LK_BLOCK_IO && (m->regs[0x20/4]&4));
+    io=fixture(m);m->regs[0x24/4]=0x400;
+    assert(lk_ufs_uic(&io,1,0,0,&u)==LK_BLOCK_BUSY && !m->writes);
+    io=fixture(m);assert(lk_ufs_uic(&io,0x99,0,0,&u)==LK_BLOCK_UNSUPPORTED && !m->writes);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->device_stuck=1;
+    assert(lk_ufs_device_init(&h)==LK_BLOCK_TIMEOUT);
+    io=fixture(m);m->regs[0x28/4]=1;
+    assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_UNSUPPORTED && !m->writes);
 }
 int main(void)
 {
@@ -139,6 +239,7 @@ int main(void)
     m.regs[0x28/4]=1;
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
+    link_tests(&m);
     free(data);free(m.dma);free(m.device_dma);
-    puts("UFS noncoherent DMA visibility, inherited ownership, 64-bit DMA, UPIU/PRDT, capacity, LUNs, read-only and timeout tests passed");
+    puts("UFS DMA visibility, NOP/device-init, MT6985 clocks/resume/cold recovery, UIC errors/timeouts, queue ownership and read-only tests passed");
 }

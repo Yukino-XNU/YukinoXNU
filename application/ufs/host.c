@@ -70,18 +70,23 @@ static int allowed(const unsigned char *c,unsigned n,lk_u32 size)
     default: return 0;
     }
 }
-int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
-                     void *out,lk_u32 count)
+static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
+                     void *out,lk_u32 count,int management)
 {
     if(!h || !h->ready || lun>7 || count>MAX_IO || (count && !out))return LK_BLOCK_INVALID;
-    if(!allowed(cdb,cdb_len,count))return LK_BLOCK_READ_ONLY;
+    if(!management && !allowed(cdb,cdb_len,count))return LK_BLOCK_READ_ONLY;
     h->ocs=15;h->scsi_status=0;h->sense_key=0;h->asc=0;h->ascq=0;h->response=0;
     unsigned char *mem=h->io.memory,*req=mem+UCD,*rsp=mem+RESPONSE;
     if(rd(h,0x58) || rd(h,0x78)){h->ready=0;return LK_BLOCK_BUSY;}
     memset(mem,0,32);memset(req,0,1024+4*16);
-    req[0]=1;req[1]=count ? 0x40:0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
+    req[0]=management==1 ? 0:management ? 0x16:1;req[1]=count ? 0x40:0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
     for(unsigned i=0;i<4;++i)req[12+i]=(unsigned char)(count>>(24-i*8));
-    memcpy(req+16,cdb,cdb_len);
+    if(cdb_len)memcpy(req+16,cdb,cdb_len);
+    if(management>=2){
+        /* Only fDeviceInit SET/READ_FLAG, never an arbitrary query API. */
+        req[5]=management==2 ? 0x81:1;
+        req[12]=management==2 ? 6:5;req[13]=1;
+    }
     le32(mem,(1U<<28)|(1U<<24)|(count ? 2U<<25:0));le32(mem+8,0xf);
     le32(mem+16,(lk_u32)(h->io.physical+UCD));le32(mem+20,(h->io.physical+UCD)>>32);
     le32(mem+24,(512U/4U)<<16 | (512U/4U));
@@ -109,8 +114,15 @@ int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char
     h->sense_key=0;h->asc=0;h->ascq=0;
     lk_u32 interrupts=rd(h,0x20);
     if(interrupts&1)wr(h,0x20,1);
-    if(h->ocs || (interrupts&FATAL_IS) || rsp[0]!=0x21 || rsp[2]!=lun || rsp[3]!=req[3] || rsp[6]){
+    if(h->ocs || (interrupts&FATAL_IS) || rsp[0]!=(management==1 ? 0x20:management ? 0x36:0x21) || rsp[2]!=lun || rsp[3]!=req[3] || rsp[6]){
         h->ready=0;return LK_BLOCK_IO;
+    }
+    if(management>=2){
+        if(rsp[12]!=req[12] || rsp[13]!=1 || rsp[14] || rsp[15]){
+            h->ready=0;return LK_BLOCK_IO;
+        }
+        h->response=lk_read_be32(rsp+20);
+        h->stage=7;return 0;
     }
     if(h->scsi_status){
         unsigned length=(unsigned)rsp[32]<<8 | rsp[33];
@@ -121,4 +133,27 @@ int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char
     if((rsp[1]&0x60) || lk_read_be32(rsp+12))return LK_BLOCK_IO;
     if(count)memcpy(out,mem+DATA,count);
     h->stage=7;return 0;
+}
+
+int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
+                     void *out,lk_u32 count)
+{
+    return transfer(h,lun,cdb,cdb_len,out,count,0);
+}
+int lk_ufs_nop(struct lk_ufs_host *h)
+{
+    return transfer(h,0,0,0,0,0,1);
+}
+
+int lk_ufs_device_init(struct lk_ufs_host *h)
+{
+    int error=transfer(h,0,0,0,0,0,2);if(error)return error;
+    lk_u64 start=h->io.time_us(h->io.context);
+    do {
+        error=transfer(h,0,0,0,0,0,3);
+        if(error || !h->response)return error;
+        lk_u64 pause=h->io.time_us(h->io.context);
+        while(h->io.time_us(h->io.context)-pause<500){}
+    }while(h->io.time_us(h->io.context)-start<5000000U);
+    return LK_BLOCK_TIMEOUT;
 }

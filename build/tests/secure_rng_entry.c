@@ -10,7 +10,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     struct lk_smc_result raw = {{0}};
     if (el == 2) {
         if (lk_smccc_smc32(0x8200026a, 0x74726e67, &raw) != -1 || raw.a[0]) goto fail;
-        lk_puts("YukinoXNU: SMC32 fixture EL2 refused\n"); goto done;
+        if (lk_smccc_smc64(0xc200fffe, 1, 2, 3, &raw) != -1 || raw.a[0]) goto fail;
+        lk_puts("YukinoXNU: SMC32/64 fixture EL2 refused\n"); goto done;
     }
     register lk_u64 guard __asm__("x19") = 0x123456789abcdef0ULL;
     __asm__ volatile("" : "+r"(guard));
@@ -31,6 +32,17 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (lk_secure_rng_probe(&cfg, &r) != -2 || r.calls != 1) goto fail;
     cfg.fid = 0x8200026f;
     if (lk_secure_rng_probe(&cfg, &r) || r.bytes != 64) goto fail;
+    raw=(struct lk_smc_result){{0x55,0x66,0x77,0x88}};
+    if(lk_smccc_smc64(0x8200026a,1,2,3,&raw)!=-1 || raw.a[0]!=0x55 ||
+       raw.a[1]!=0x66 || raw.a[2]!=0x77 || raw.a[3]!=0x88)goto fail;
+    __asm__ volatile("" : "+r"(guard));
+    status=lk_smccc_smc64(0xc200fffe,0x123456789abcdef0ULL,
+                          0xfedcba9876543210ULL,0x55aa33cc77ee1199ULL,&raw);
+    __asm__ volatile("" : "+r"(guard));
+    if(status || guard!=0x123456789abcdef0ULL || raw.a[0] ||
+       raw.a[1]!=0x123456789abcdef0ULL || raw.a[2]!=0xfedcba9876543210ULL ||
+       raw.a[3]!=0x55aa33cc77ee1199ULL)goto fail;
+    lk_puts("YukinoXNU: SMC64 fixture PASS (full-width arguments and callee-saved register)\n");
     lk_puts("YukinoXNU: SMC32 fixture PASS (deterministic ABI test; not an entropy source)\n");
     goto done;
 fail:

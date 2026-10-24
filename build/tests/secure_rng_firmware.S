@@ -68,6 +68,9 @@ rng_fixture_smc:
     mov x0, #0x10000
     eret
 3:
+    ldr w9, =0xc200fffe
+    cmp w0, w9
+    b.eq smc64_fixture
     ldr w9, =0x74726e67
     cmp w1, w9
     b.ne rng_fixture_bad
@@ -104,6 +107,22 @@ rng_fixture_smc:
     orr x2, x2, #0xffffffff00000000
     orr x3, x3, #0xffffffff00000000
 2:  eret
+smc64_fixture:
+    orr x9, x4, x5
+    orr x9, x9, x6
+    orr x9, x9, x7
+    cbnz x9, rng_fixture_bad
+    ldr x9, =0x123456789abcdef0
+    cmp x1, x9
+    b.ne rng_fixture_bad
+    ldr x9, =0xfedcba9876543210
+    cmp x2, x9
+    b.ne rng_fixture_bad
+    ldr x9, =0x55aa33cc77ee1199
+    cmp x3, x9
+    b.ne rng_fixture_bad
+    mov x0, #0
+    eret
 rng_fixture_zero:
     mov x0, #0
     mov x1, #0

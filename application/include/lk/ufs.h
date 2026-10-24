@@ -22,3 +22,20 @@ int lk_ufs_open_inherited(struct lk_ufs_host *, const struct lk_dma_io *);
 int lk_ufs_scsi_read(struct lk_ufs_host *, unsigned char, const unsigned char *, unsigned,
                      void *, lk_u32);
 int lk_ufs_device_open(struct lk_ufs_host *, unsigned char, struct lk_ufs_device *, struct lk_block *);
+
+struct lk_ufs_uic_result { lk_u32 command, argument, result, value, interrupts, status, errors[5]; };
+/* Bounded, polled link management only. No HCI/device reset or media access.
+ * Allowed commands: DME_GET/SET, LINK_STARTUP and HIBERNATE_EXIT. */
+int lk_ufs_uic(const struct lk_dma_io *, lk_u32, lk_u32, lk_u32, struct lk_ufs_uic_result *);
+int lk_ufs_nop(struct lk_ufs_host *);
+
+struct lk_ufs_link_state {
+    struct lk_ufs_snapshot before;
+    struct lk_ufs_uic_result uic;
+    lk_u32 stage, ip_version, probe_before, probe_after;
+    lk_u32 refclk_before, refclk_after, clock_ao, clock_pdn, firmware_command;
+    lk_u64 firmware_result;
+    int restarted;
+};
+/* After a link/device reset: NOP handshake, set and poll fDeviceInit. */
+int lk_ufs_device_init(struct lk_ufs_host *);

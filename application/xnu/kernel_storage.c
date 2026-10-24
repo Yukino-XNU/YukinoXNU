@@ -91,6 +91,68 @@ static int partition_read(void *context,lk_u64 lba,lk_u32 count,void *out)
     if (lba>storage.disk.count || count>storage.disk.count-lba) return LK_BLOCK_INVALID;
     return storage.source.read(storage.source.context,storage.partition_first+lba,count,out);
 }
+static lk_u64 platform_map(lk_u64 address,lk_u64 size)
+{ return ml_io_map(address,size); }
+static void report_ufs_link(const struct lk_dma_io *io,const struct lk_ufs_link_state *link,int error)
+{
+    struct lk_ufs_snapshot h;lk_ufs_snapshot(io,&h);
+    printf("YukinoXNU: UFS link status=%d stage=%u reset=%d IP=0x%x probe=0x%x/0x%x\n",
+        error,link->stage,link->restarted,link->ip_version,link->probe_before,link->probe_after);
+    printf("YukinoXNU: UFS refclk=0x%x/0x%x gates=0x%x/0x%x firmware=0x%x result=0x%llx\n",
+        link->refclk_before,link->refclk_after,link->clock_ao,link->clock_pdn,
+        link->firmware_command,link->firmware_result);
+    if(!error)return;
+    printf("YukinoXNU: UFS UIC cmd=0x%x arg=0x%x result=0x%x IS=0x%x HCS=0x%x DBR=0x%x\n",
+        link->uic.command,link->uic.argument,link->uic.result,h.interrupts,h.status,h.doorbell);
+    printf("YukinoXNU: UFS UIC PA=0x%x DL=0x%x NL=0x%x TL=0x%x DME=0x%x\n",
+        link->uic.errors[0] ? link->uic.errors[0]:h.uic[0],
+        link->uic.errors[1] ? link->uic.errors[1]:h.uic[1],
+        link->uic.errors[2] ? link->uic.errors[2]:h.uic[2],
+        link->uic.errors[3] ? link->uic.errors[3]:h.uic[3],
+        link->uic.errors[4] ? link->uic.errors[4]:h.uic[4]);
+}
+static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
+{
+    char wanted[64]={0};
+    PE_parse_boot_argn("yukino-root-partition",wanted,sizeof(wanted));
+    int error;unsigned matches=0;*available=0;
+    for (unsigned lun=0;lun<8;++lun) {
+        struct lk_block disk;
+        error=lk_ufs_device_open(&storage.ufs,lun,&storage.units[lun],&disk);
+        if (error) {
+            printf("YukinoXNU: UFS LUN%u status=%d OCS=%u SCSI=%u sense=%u/%u/%u\n",lun,error,
+                storage.ufs.ocs,storage.ufs.scsi_status,storage.ufs.sense_key,storage.ufs.asc,storage.ufs.ascq);
+            if (!storage.ufs.ready) {
+                struct lk_ufs_snapshot failed;
+                lk_ufs_snapshot(io,&failed);
+                printf("YukinoXNU: UFS failed stage=%u DMA=0x%llx list=0x%llx RUN=0x%x\n",
+                    storage.ufs.stage,io->physical,(uint64_t)failed.list_high<<32|failed.list_low,failed.running);
+                printf("YukinoXNU: UFS HCS=0x%x IS=0x%x DBR=0x%x AHIT=0x%x response=0x%x\n",
+                    failed.status,failed.interrupts,failed.doorbell,failed.ahit,storage.ufs.response);
+                printf("YukinoXNU: UFS UIC PA=0x%x DL=0x%x NL=0x%x TL=0x%x DME=0x%x\n",
+                    failed.uic[0],failed.uic[1],failed.uic[2],failed.uic[3],failed.uic[4]);
+                return error;
+            }
+            continue;
+        }
+        ++*available;
+        printf("YukinoXNU: UFS LUN%u blocks=%llu block_size=%u MiB=%llu read-only\n",lun,
+            disk.count,disk.size,disk.count*disk.size>>20);
+        if (!wanted[0]) continue;
+        struct lk_gpt_partition partition;
+        error=lk_gpt_find(&disk,wanted,storage.scratch,sizeof(storage.scratch),&partition);
+        if (error==LK_BLOCK_NOT_FOUND) continue;
+        if (error) {
+            printf("YukinoXNU: UFS LUN%u GPT partition=%s status=%d\n",lun,wanted,error);
+            return error;
+        }
+        if (matches++) return LK_BLOCK_INVALID;
+        storage.source=disk; storage.partition_first=partition.first;
+        storage.disk=(struct lk_block){NULL,partition.count,disk.size,partition_read,NULL,NULL};
+    }
+    if (!wanted[0]) printf("YukinoXNU: UFS probe complete; no root partition selected\n");
+    return matches==1 ? 0:LK_BLOCK_NOT_FOUND;
+}
 static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg[2],struct lk_dma_io *io)
 {
     uint32_t mode=0,read_only=0;
@@ -108,47 +170,30 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
         return native_error(error);
     }
     io->sync=ufs_sync;
-    error=lk_ufs_open_inherited(&storage.ufs,io);
-    if (error) {
-        printf("YukinoXNU: UFS host unavailable stage=%u status=%d\n",storage.ufs.stage,error);
-        return native_error(error);
-    }
-    char wanted[64]={0};
-    PE_parse_boot_argn("yukino-root-partition",wanted,sizeof(wanted));
-    unsigned matches=0;
-    for (unsigned lun=0;lun<8;++lun) {
-        struct lk_block disk;
-        error=lk_ufs_device_open(&storage.ufs,lun,&storage.units[lun],&disk);
-        if (error) {
-            printf("YukinoXNU: UFS LUN%u status=%d OCS=%u SCSI=%u sense=%u/%u/%u\n",lun,error,
-                storage.ufs.ocs,storage.ufs.scsi_status,storage.ufs.sense_key,storage.ufs.asc,storage.ufs.ascq);
-            if (!storage.ufs.ready) {
-                struct lk_ufs_snapshot failed;
-                lk_ufs_snapshot(io,&failed);
-                printf("YukinoXNU: UFS failed stage=%u DMA=0x%llx list=0x%llx RUN=0x%x\n",
-                    storage.ufs.stage,io->physical,(uint64_t)failed.list_high<<32|failed.list_low,failed.running);
-                printf("YukinoXNU: UFS HCS=0x%x IS=0x%x DBR=0x%x AHIT=0x%x response=0x%x\n",
-                    failed.status,failed.interrupts,failed.doorbell,failed.ahit,storage.ufs.response);
-                printf("YukinoXNU: UFS UIC PA=0x%x DL=0x%x NL=0x%x TL=0x%x DME=0x%x\n",
-                    failed.uic[0],failed.uic[1],failed.uic[2],failed.uic[3],failed.uic[4]);
+    struct lk_ufs_link_state link={0};
+    /* One resume attempt, then at most one source-defined cold recovery.
+     * Recovery may abort only the slot whose DMA/list we own. */
+    for(unsigned attempt=0;attempt<2;++attempt){
+        error=lk_xnu_platform_ufs_prepare(io,platform_map,&link,attempt!=0);
+        report_ufs_link(io,&link,error);
+        if(!error)error=lk_ufs_open_inherited(&storage.ufs,io);
+        if(!error)error=lk_ufs_nop(&storage.ufs);
+        if(!error && link.restarted)error=lk_ufs_device_init(&storage.ufs);
+        if(!error){
+            unsigned available;
+            error=scan_ufs(io,&available);
+            if(!error || (storage.ufs.ready && (available || error!=LK_BLOCK_NOT_FOUND)))
                 return native_error(error);
-            }
-            continue;
         }
-        printf("YukinoXNU: UFS LUN%u blocks=%llu block_size=%u MiB=%llu read-only\n",lun,
-            disk.count,disk.size,disk.count*disk.size>>20);
-        if (!wanted[0]) continue;
-        struct lk_gpt_partition partition;
-        error=lk_gpt_find(&disk,wanted,storage.scratch,sizeof(storage.scratch),&partition);
-        if (error==LK_BLOCK_NOT_FOUND) continue;
-        if (error) return native_error(error);
-        if (matches++) return EINVAL;
-        storage.source=disk; storage.partition_first=partition.first;
-        storage.disk=(struct lk_block){NULL,partition.count,disk.size,partition_read,NULL,NULL};
+        printf("YukinoXNU: UFS handshake status=%d host_stage=%u OCS=%u response=0x%x\n",
+            error,storage.ufs.stage,storage.ufs.ocs,storage.ufs.response);
+        report_ufs_link(io,&link,error);
+        if(error==LK_BLOCK_BUSY || error==LK_BLOCK_INVALID || attempt)return native_error(error);
+        printf("YukinoXNU: UFS restarting controller and link once\n");
     }
-    if (!wanted[0]) printf("YukinoXNU: UFS probe complete; no root partition selected\n");
-    return matches==1 ? 0:ENOENT;
+    return native_error(error);
 }
+
 static int open_disk(__unused dev_t dev, int flags, __unused int kind, __unused struct proc *p)
 { return !storage.initialized || storage.error ? ENXIO : (flags&FWRITE) && !storage.disk.write ? EROFS:0; }
 static int close_disk(__unused dev_t dev, __unused int flags, __unused int kind, __unused struct proc *p)

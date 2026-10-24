@@ -52,7 +52,7 @@ def bootstrap_sources():
     storage = [ROOT / path for path in ("application/block/io.c", "application/block/gpt.c",
         "application/virtio/block.c", "application/xnu/kernel_storage.c",
         "application/include/lk/block.h", "application/include/lk/virtio_block.h",
-        "application/ufs/host.c", "application/ufs/scsi.c", "application/include/lk/ufs.h",
+        "application/ufs/host.c", "application/ufs/scsi.c", "application/ufs/uic.c", "application/include/lk/ufs.h",
         "application/include/lk/xnu_storage.h", "application/include/lk/endian.h",
         "platform/mediatek/MT6985/ufs.c", "platform/mediatek/MT6985/xnu_storage.c",
         "platform/mediatek/MT6985/include/platform/ufs.h")]
@@ -62,7 +62,7 @@ def bootstrap_sources():
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_trace.c", ROOT / "application/xnu/kernel_trace_vectors.S", ROOT / "application/include/lk/xnu_trace.h",
         ROOT / "application/include/lk/xnu_trace_asm.h",
-        ROOT / "application/include/lk/secure_rng.h",
+        ROOT / "application/include/lk/secure_rng.h", ROOT / "application/include/lk/smccc.h",
         ROOT / "application/simplefb/layout.c",
         ROOT / "application/include/lk/font.h",
         ROOT / "application/include/lk/simplefb.h", ROOT / "application/include/lk/fdt.h",
