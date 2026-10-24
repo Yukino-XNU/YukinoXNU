@@ -109,8 +109,8 @@ xnu-linux-smoke: xnu-linux
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 
 irq-smoke:
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin
-	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
+	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --firmware out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -189,6 +189,13 @@ $(OUT)/irq-test.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)
 $(OUT)/irq-test.bin: $(OUT)/irq-test.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
+
+# Separate test-only EL3 image; production lk continues to reject EL3 entry.
+$(OUT)/irq-secure.elf: $(OUT)/build/tests/irq_secure.S.o | toolchain
+	$(LINKER) -Ttext=0 --entry=irq_secure_reset --no-undefined --fatal-warnings $< -o $@
+
+$(OUT)/irq-secure.bin: $(OUT)/irq-secure.elf | toolchain
+	$(OBJCOPY) -O binary $< $@
 
 check: all
 	python3 build/check-image.py $(OUT)/lk.bin --elf $(OUT)/lk.elf

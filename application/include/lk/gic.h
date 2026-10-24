@@ -6,6 +6,8 @@ int lk_gicr_find(const volatile void *mapping, lk_u64 size, lk_u64 mpidr, lk_u64
 struct lk_gic_test {
     lk_u64 redistributor, elapsed_us;
     lk_u32 stage, intid, distributor, frequency;
+    /* Stage 5: group/priority, trigger, EOI, PMR, PPI ownership, group enable. */
+    lk_u32 detail, group, priority, config, enabled, pmr;
 };
 /* Opt-in EL1 diagnostic, one virtual timer IRQ through non-secure Group 1.
  * Refuses an active timer/PPI or legacy routing. Restores modified state on

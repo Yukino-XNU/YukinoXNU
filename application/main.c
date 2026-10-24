@@ -324,6 +324,14 @@ static _Noreturn void main_continue(void)
         lk_puts(" elapsed_us="); lk_putdec(irq_result.elapsed_us);
         lk_puts(" counter_hz="); lk_putdec(irq_result.frequency);
         lk_puts(" gicd_ctlr="); lk_puthex(irq_result.distributor); lk_puts("\n");
+        if (irq_status) {
+            lk_puts("YukinoXNU: IRQ detail="); lk_putdec(irq_result.detail);
+            lk_puts(" group="); lk_puthex(irq_result.group);
+            lk_puts(" priority="); lk_puthex(irq_result.priority);
+            lk_puts(" config="); lk_puthex(irq_result.config);
+            lk_puts(" enabled="); lk_puthex(irq_result.enabled);
+            lk_puts(" pmr="); lk_puthex(irq_result.pmr); lk_puts("\n");
+        }
         unsigned char irq_seed[LK_ENTROPY_SEED_SIZE];
         lk_u64 granules;
         __asm__ volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(granules));

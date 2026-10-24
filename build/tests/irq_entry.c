@@ -22,6 +22,20 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     /* QEMU test setup only. Real firmware's ARE/SRE configuration is never
      * changed by the production diagnostic. QEMU starts with groups disabled. */
     volatile lk_u32 *ctl = (volatile lk_u32 *)(lk_uptr)reg[0].base;
+    if (!(*ctl & 64)) {
+        if (reg[1].base != 0x080a0000) goto failed;
+        lk_u64 rd;
+        if (lk_gicr_find((const volatile void *)(lk_uptr)reg[1].base, reg[1].size, 0, &rd)) goto failed;
+        volatile lk_u32 *groups = (volatile lk_u32 *)(lk_uptr)(reg[1].base + rd + 0x10080);
+        if (*groups) goto failed;
+        *groups = ~0U;
+        if (*groups) goto failed;
+        lk_puts("YukinoXNU: IRQ fixture NS protected groups RAZ/WI\n");
+        /* The EL3 fixture leaves PPI29 Secure. It must be refused, not silently
+         * reassigned or mistaken for a usable NS timer. */
+        if (lk_gic_timer_test(reg[0], reg[1], 29, &result) != -2 ||
+            result.stage != 5 || result.detail != 5) goto failed;
+    }
     if (!(*ctl & 16)) {
         if (*ctl & 3) goto failed;
         lk_u32 before = *ctl;
@@ -38,6 +52,8 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
         if (lk_gic_timer_test(reg[0], reg[1], 27, &result)) {
             lk_puts("YukinoXNU: IRQ failure stage="); lk_putdec(result.stage);
             lk_puts(" intid="); lk_putdec(result.intid); lk_puts("\n");
+            lk_puts("YukinoXNU: IRQ failure detail="); lk_putdec(result.detail);
+            lk_puts(" pmr="); lk_puthex(result.pmr); lk_puts("\n");
             goto failed;
         }
         if (result.intid != 27 || result.stage != 7 || result.elapsed_us < 9000 ||

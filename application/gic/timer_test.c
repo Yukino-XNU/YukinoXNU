@@ -52,6 +52,10 @@ int lk_gic_timer_test(struct lk_memory_range distributor, struct lk_memory_range
         ((id >> 4 & 15) != 3 && (id >> 4 & 15) != 4)) return -1;
     lk_u32 dist_ctl = read32(dist, 0);
     r->distributor = dist_ctl;
+    /* DS is visible as 1 only in the single-security-state view. With
+     * security enabled, NS IGROUPR/IGRPMODR are RAZ/WI (IHI0069H.b
+     * 12.11.12/14). Firmware must already assign the PPI to Non-secure. */
+    int single_state = !!(dist_ctl & 64);
     /* Never change ARE or reset the distributor inherited from firmware.
      * With ARE=1, Group 1 enable is bit 1 in both the NS and single-state views. */
     if (!(dist_ctl & 16) || (dist_ctl & 0x80000000)) return -2;
@@ -83,26 +87,42 @@ int lk_gic_timer_test(struct lk_memory_range distributor, struct lk_memory_range
     write32(rd, 0x10180, bit);
     if (wait_clear(rd, 0, 8, timeout)) goto restore;
     STAGE(5);
-    write32(rd, 0x10080, old_group | bit);
-    write32(rd, 0x10d00, old_modifier & ~bit);
+    if (single_state) write32(rd, 0x10080, old_group | bit);
     write32(rd, priority_offset, old_priority & ~(255U << priority_shift));
     write32(rd, config_offset, old_config & ~edge_bit);
     sync();
-    if (!(read32(rd, 0x10080) & bit) || (read32(rd, 0x10d00) & bit) ||
-        (read32(rd, config_offset) & edge_bit) ||
-        ((read32(rd, priority_offset) >> priority_shift) & 255)) goto restore;
+    r->group = read32(rd, 0x10080);
+    r->priority = (read32(rd, priority_offset) >> priority_shift) & 255;
+    r->config = read32(rd, config_offset);
+    r->detail = 1;
+    if (single_state && !(r->group & bit)) goto restore;
+    r->detail = 2;
+    if ((r->config & edge_bit) || r->priority) goto restore;
     WRITE(IGRPEN1, 0);
     WRITE(CTLR, old_ctl & ~2ULL); /* ICC_CTLR_EL1.EOImode is bit 1, not bit 0. */
     sync();
+    r->detail = 3;
     if (READ(CTLR) & 2) goto restore;
     WRITE(BPR1, 0);
     WRITE(PMR, 0x10); /* Only the highest priority is eligible during the probe. */
+    r->pmr = READ(PMR);
+    r->detail = 4;
+    /* A Secure firmware mask can make NS PMR RAZ/WI; do not claim routing
+     * works merely because the timer's priority register reads as zero. */
+    if (!r->pmr) { status = -2; goto restore; }
     write32(dist, 0, dist_ctl | 2);
     write32(rd, 0x10100, bit);
     sync();
     WRITE(IGRPEN1, 1);
     sync();
+    r->enabled = read32(rd, 0x10100);
+    r->detail = 5;
+    /* Enable readback proves that this PPI is accessible to NS. Secure PPIs
+     * are RAZ/WI, even though an unreadable priority also appears as zero. */
+    if (!(r->enabled & bit)) { status = -2; goto restore; }
+    r->detail = 6;
     if (!(READ(IGRPEN1) & 1) || !(read32(dist, 0) & 2)) goto restore;
+    r->detail = 0;
     lk_gic_test_irq_seen = ~(lk_u64)0;
     WRITE("vbar_el1", (lk_uptr)lk_gic_test_vectors);
     sync();
@@ -127,8 +147,7 @@ restore:
     write32(rd, 0x10180, bit);
     if (wait_clear(rd, 0, 8, timeout)) status = -1;
     write32(rd, 0x10280, bit); /* Clear only the diagnostic timer's pending state. */
-    write32(rd, 0x10080, old_group);
-    write32(rd, 0x10d00, old_modifier);
+    if (single_state) write32(rd, 0x10080, old_group);
     write32(rd, priority_offset, old_priority);
     write32(rd, config_offset, old_config);
     if (old_enable & bit) write32(rd, 0x10100, bit);
