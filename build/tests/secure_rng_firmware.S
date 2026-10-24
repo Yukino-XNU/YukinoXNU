@@ -6,7 +6,7 @@ rng_fixture_reset:
     adr x0, rng_fixture_vectors
     msr vbar_el3, x0
     msr tpidr_el3, xzr
-    /* Test-only GIC ownership, matching our NS timer fixture. */
+    /* Test-only NS ownership: virtual timer PPI 27 and self-IPI SGI 1. */
     mov x1, #15
     msr S3_6_C12_C12_5, x1
     isb
@@ -23,7 +23,7 @@ rng_fixture_reset:
 2:  ldr w1, [x3, #0x14]
     tbnz w1, #2, 2b
     add x3, x3, #0x10000
-    mov w1, #0x08000000
+    ldr w1, =0x08000002
     str w1, [x3, #0x80]
     str wzr, [x3, #0xd00]
     mov w1, #0x32

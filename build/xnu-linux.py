@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -18,12 +19,40 @@ TOOLS = ROOT / "build/tools/xnu-linux"
 OUT = ROOT / "out/xnu/linux"
 LLVM = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
 MANIFEST = ROOT / "build/xnu-linux.json"
+DEVICE_CONFIG = ROOT / "devices/mediatek/xiaomi-corot/device.mk"
+
+
+def patch_series(device_config=None):
+    """Apply shared, SoC and device overlays in that order, without make evaluation."""
+    config = Path(device_config or DEVICE_CONFIG).resolve()
+    if not config.is_relative_to((ROOT / "devices").resolve()) or config.name != "device.mk":
+        raise ValueError("XNU device configuration must be a devices/.../device.mk file")
+    values = {}
+    for line in config.read_text().splitlines():
+        match = re.fullmatch(r"\s*(SOC_VENDOR|SOC)\s*:=\s*([A-Za-z0-9_-]+)\s*(?:#.*)?", line)
+        if match:
+            if match[1] in values:
+                raise ValueError(f"duplicate {match[1]} in {config}")
+            values[match[1]] = match[2]
+    if set(values) != {"SOC_VENDOR", "SOC"}:
+        raise ValueError(f"literal SOC_VENDOR and SOC are required in {config}")
+    directories = (ROOT / "platform/common/xnu/8796",
+                   ROOT / "platform" / values["SOC_VENDOR"] / values["SOC"] / "xnu/8796",
+                   config.parent / "xnu/8796")
+    result = []
+    for directory in directories:
+        for path in sorted(directory.glob("*.patch")):
+            if not path.resolve().is_relative_to(ROOT.resolve()) or not path.is_file():
+                raise ValueError(f"invalid XNU patch: {path}")
+            result.append(path)
+    return result
 
 
 def bootstrap_sources():
     return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
         ROOT / "application/arch/arm64/smccc.S",
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
+        ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_trace.c", ROOT / "application/xnu/kernel_trace_vectors.S", ROOT / "application/include/lk/xnu_trace.h",
         ROOT / "application/include/lk/xnu_trace_asm.h",
         ROOT / "application/include/lk/secure_rng.h",
@@ -48,11 +77,21 @@ def digest(path):
     return value.hexdigest()
 
 
+def pthread_patches():
+    return sorted((ROOT / "platform/common/libpthread/514.100.2").glob("*.patch"))
+
+
+def crypto_patches():
+    return sorted((ROOT / "platform/common/bearssl/7bea48e5").glob("*.patch"))
+
+
 def build_fingerprint():
-    files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json"]
+    files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json", DEVICE_CONFIG]
     files += sorted(path for path in (ROOT / "build/linux").rglob("*")
                     if path.is_file() and "__pycache__" not in path.parts)
-    files += sorted((ROOT / "platform/common/xnu/8796").glob("*.patch"))
+    files += patch_series()
+    files += pthread_patches()
+    files += crypto_patches()
     files += bootstrap_sources()
     value = hashlib.sha256()
     for path in files:
@@ -171,9 +210,10 @@ def bootstrap(manifest, jobs):
 
 def prepare_source():
     run([sys.executable, ROOT / "build/fetch-xnu.py"], "xnu-source")
-    patches = sorted((ROOT / "platform/common/xnu/8796").glob("*.patch"))
+    patches = patch_series()
     fingerprint = hashlib.sha256((ROOT / "xnu/source.json").read_bytes() +
-                                 b"".join(path.read_bytes() for path in patches)).hexdigest()
+                                 b"".join(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes()
+                                          for path in patches)).hexdigest()
     stamp = OUT / "source-patches.json"
     source = OUT / "source"
     if source.exists():
@@ -187,8 +227,10 @@ def prepare_source():
     destination = source / "libkern/yukino"
     destination.mkdir(parents=True, exist_ok=True)
     for path in bootstrap_sources():
-        if path.suffix in (".c", ".S"):
-            target = (source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
+        if path.suffix in (".c", ".S", ".cpp"):
+            target = (source / "iokit/Kernel/arm/YukinoPlatformExpert.cpp" if path.name == "kernel_platform.cpp"
+                      else source / "iokit/Kernel/arm/YukinoCPU.cpp" if path.name == "kernel_cpu.cpp"
+                      else source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
                       else source / "osfmk/arm64/yukino_trace.c" if path.name == "kernel_trace.c"
                       else source / "osfmk/arm64/yukino_trace_vectors.s" if path.name == "kernel_trace_vectors.S"
                       else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
@@ -200,6 +242,29 @@ def prepare_source():
     for executable in (ROOT / "build/linux").glob("*.py"):
         executable.chmod(0o755)
     return source
+
+
+def stage_pthread(source, manifest):
+    provider = ROOT / "build/tools" / manifest["sources"]["libpthread"]["directory"]
+    target = source / "bsd/pthread/yukino_provider"
+    for directory in ("kern", "private", "include"):
+        shutil.copytree(provider / directory, target / directory, dirs_exist_ok=True)
+    shutil.copy2(ROOT / "build/linux/sdk/TargetConditionals.h", target / "TargetConditionals.h")
+    for patch in pthread_patches():
+        run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], "pthread-" + patch.stem, target)
+
+
+def stage_crypto(source, manifest):
+    provider = ROOT / "build/tools" / manifest["sources"]["bearssl"]["directory"]
+    target = source / "libkern/crypto/yukino_bearssl"
+    shutil.copytree(provider / "inc", target / "inc", dirs_exist_ok=True)
+    (target / "src/symcipher").mkdir(parents=True, exist_ok=True)
+    for name in ("inner.h", "config.h", *["symcipher/" + name + ".c" for name in
+                 ("aes_ct", "aes_ct_enc", "aes_ct_dec", "aes_ct_cbcenc", "aes_ct_cbcdec")]):
+        shutil.copy2(provider / "src" / name, target / "src" / name)
+    shutil.copy2(provider / "LICENSE.txt", target / "LICENSE.txt")
+    for patch in crypto_patches():
+        run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], "bearssl-" + patch.stem, target)
 
 
 def stage_sdk(manifest):
@@ -337,13 +402,16 @@ def finish(kernel, manifest):
     output.with_suffix(".part").replace(output)
     run([sys.executable, ROOT / "build/pack-xnu.py", "--kernel", output, "--output", OUT / "payload.bin",
          "--report", OUT / "payload.json"], "pack-xnu")
-    patches = sorted((ROOT / "platform/common/xnu/8796").glob("*.patch"))
+    patches = patch_series()
     receipt = {"success": True, "profile": manifest["profile"], "loader_inspection": layout,
                "xnu_source": json.loads((ROOT / "xnu/source.json").read_text()),
                "manifest_sha256": digest(MANIFEST),
                "build_fingerprint": build_fingerprint(),
                "bootstrap_sources": {str(path.relative_to(ROOT)): digest(path) for path in bootstrap_sources()},
-               "patches": {path.name: digest(path) for path in patches},
+               "device_config": str(DEVICE_CONFIG.relative_to(ROOT)),
+               "patches": {str(path.relative_to(ROOT)): digest(path) for path in patches},
+               "provider_patches": {str(path.relative_to(ROOT)): digest(path)
+                                    for path in pthread_patches() + crypto_patches()},
                "compiler": subprocess.check_output([str(LLVM / "clang"), "--version"], text=True).splitlines()[0],
                "undefined_symbols": [], "hardware_boot_verified": False, "ios_boot_verified": False,
                "artifacts": {str(path.relative_to(OUT)): {"size": path.stat().st_size, "sha256": digest(path)}
@@ -354,10 +422,15 @@ def finish(kernel, manifest):
 
 
 def main():
+    global DEVICE_CONFIG
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("tools", "headers", "kernel"))
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 12))
+    parser.add_argument("--device-config", type=Path, default=DEVICE_CONFIG,
+                        help="device.mk selecting SoC and device XNU overlays (default: corot)")
     args = parser.parse_args()
+    DEVICE_CONFIG = args.device_config.resolve()
+    patch_series()  # Reject unsupported configuration before downloading or building.
     if not 1 <= args.jobs <= 128:
         parser.error("--jobs must be between 1 and 128")
     if any(character.isspace() for character in str(ROOT)):
@@ -374,6 +447,8 @@ def main():
         if args.stage == "tools":
             return
         source = prepare_source()
+        stage_pthread(source, manifest)
+        stage_crypto(source, manifest)
         stage_sdk(manifest)
         install = TOOLS / "bin/install"
         install.unlink(missing_ok=True)

@@ -144,6 +144,10 @@ static void loading(void)
     assert(!lk_adt_validate((const void *)(lk_uptr)boot.adt, boot.adt_size));
     const void *value; lk_u32 size;
     assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt, boot.adt_size,
+                         "/", "compatible", &value, &size));
+    const char compatible[] = "yukino,fixture\0yukino,arm64";
+    assert(size == sizeof(compatible) && !memcmp(value, compatible, size));
+    assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt, boot.adt_size,
                          "/chosen/memory-map", "Kernel-__TEXT", &value, &size));
     assert(size == 16);
     lk_xnu_prepare(&map, (struct lk_memory_range){0}, &env, &boot);

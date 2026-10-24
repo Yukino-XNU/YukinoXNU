@@ -39,8 +39,21 @@ void yukino_gic_init(void)
         distributor = (struct lk_memory_range){ml_io_map(soc + reg[0], reg[1]), reg[1]};
         redistributors = (struct lk_memory_range){ml_io_map(soc + reg[2], reg[3]), reg[3]};
     }
-    int stage = lk_gic_group1_init(distributor, redistributors, 27);
+    int stage = lk_gic_group1_init(distributor, redistributors, 27, 1);
     if (stage) panic("YukinoXNU: Group1 timer setup failed stage=%d", stage);
+}
+
+void yukino_send_self_ipi(void)
+{
+    uint64_t affinity = __builtin_arm_rsr64("MPIDR_EL1");
+    unsigned aff0 = affinity & 255;
+    if (aff0 >= 16) panic("YukinoXNU: SGI range selector unsupported");
+    uint64_t target = (((affinity >> 32) & 255) << 48) |
+        (((affinity >> 16) & 255) << 32) | (((affinity >> 8) & 255) << 16) |
+        (1ULL << 24) | (1ULL << aff0);
+    __builtin_arm_dsb(DSB_ISHST);
+    __builtin_arm_wsr64("ICC_SGI1R_EL1", target);
+    __builtin_arm_isb(ISB_SY);
 }
 
 void yukino_gic_selftest(void)

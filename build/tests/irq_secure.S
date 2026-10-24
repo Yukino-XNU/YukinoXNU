@@ -1,5 +1,5 @@
 /* QEMU-only EL3 firmware for the NS EL1 GIC diagnostic. Never linked into
- * lk or a phone image. Keep DS=0, hand only PPIs27/28 to Non-secure, and
+ * lk or a phone image. Keep DS=0, hand SGI1 and PPIs27/28 to Non-secure, and
  * leave PPI29 Secure to exercise ownership refusal. Addresses are virt's
  * fixed GICv3/UART/RAM map, checked against its generated DTB by the test. */
 .section .text, "ax"
@@ -25,8 +25,8 @@ irq_secure_reset:
 2:  ldr w1, [x3, #0x14]
     tbnz w1, #2, 2b
     add x3, x3, #0x10000
-    mov w1, #0x18000000
-    str w1, [x3, #0x80]  /* PPIs27/28 Group1NS, others remain Secure. */
+    ldr w1, =0x18000002
+    str w1, [x3, #0x80]  /* SGI1 and PPIs27/28 Group1NS; PPI29 stays Secure. */
     str wzr, [x3, #0xd00]
     mov w1, #0x32
     str w1, [x2]

@@ -55,8 +55,8 @@ def exercise(qemu, env, image, payload, level, cpu, embedded=False, invalid_bund
             if b"entering XNU" in output or b"real XNU prepared before menu" not in output:
                 raise ValueError("kernel entry preceded preparation or confirmation")
             proc.stdin.write(b"\r"); proc.stdin.flush()
-            # This is an expected missing-dependency failure, NOT a completed
-            # kernel boot. Do not turn arbitrary panics into passing checks.
+            # Early boot reaches real native platform/CPU registration. Full
+            # RAM-root/EL0 progress has its own test; any panic here is a failure.
             until(STOP_MARKER)
             validate_boundary(output)
             expected = (f"real-kernel probe EL{level}".encode(), b"Darwin Kernel Version 22.6.0:",
@@ -65,7 +65,7 @@ def exercise(qemu, env, image, payload, level, cpu, embedded=False, invalid_bund
                         b"YukinoXNU: XNU Group1 timer IRQ selftest PASS delivered>=3",
                         b"YukinoXNU: hardware random bootstrap ready (RNDRRS; corecrypto absent)")
             if (not all(marker in output for marker in expected) or b"Kernel data abort" in output or
-                    output.count(b"panic(cpu") != 1):
+                    b"panic(cpu" in output):
                 raise ValueError("real kernel did not pass the expected initialization checkpoints")
             return {"kernel_entered": True, "vm_bootstrap_passed": True,
                     "group1_timer_irq_passed": True,
@@ -135,7 +135,7 @@ def main():
         report["passed"] = True
     finally:
         (OUT / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Real XNU passed hardware random bootstrap; Image4/AMFI remain unavailable; IOPlatformExpert driver and full corecrypto remain missing. No iOS boot claim.")
+    print("Real XNU reached native platform/CPU registration; RAM-root PID 1 has a separate test. Image4/AMFI remain unavailable.")
 
 
 if __name__ == "__main__":

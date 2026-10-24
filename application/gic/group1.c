@@ -14,9 +14,9 @@ static int wait_clear(lk_uptr base, lk_u32 offset, lk_u32 mask, lk_u64 timeout)
     return 0;
 }
 
-int lk_gic_group1_init(struct lk_memory_range d, struct lk_memory_range r, lk_u32 irq)
+int lk_gic_group1_init(struct lk_memory_range d, struct lk_memory_range r, lk_u32 irq, lk_u32 sgi)
 {
-    if (READ("CurrentEL") != 4 || !(READ("daif") & 0x80) || irq < 16 || irq > 31 ||
+    if (READ("CurrentEL") != 4 || !(READ("daif") & 0x80) || irq < 16 || irq > 31 || sgi > 15 ||
         !d.base || !r.base || (d.base & 3) || (r.base & 3) || d.size < 0x10000 ||
         r.size < 0x20000 || r.size > 0x10000000 ||
         d.size > ~(lk_u64)0 - d.base || r.size > ~(lk_u64)0 - r.base) return 1;
@@ -38,7 +38,7 @@ int lk_gic_group1_init(struct lk_memory_range d, struct lk_memory_range r, lk_u3
     if (lk_gicr_lookup((const volatile void *)(lk_uptr)r.base, r.size,
                         READ("mpidr_el1"), reader, &at)) return 3;
     lk_uptr rd = r.base + at;
-    lk_u32 waker = read32(rd, 0x14), bit = 1U << irq;
+    lk_u32 waker = read32(rd, 0x14), bit = (1U << irq) | (1U << sgi);
     if ((waker & 2) && !(waker & 4)) return 4;
     write32(rd, 0x14, waker & ~2U);
     sync();
@@ -48,19 +48,22 @@ int lk_gic_group1_init(struct lk_memory_range d, struct lk_memory_range r, lk_u3
     /* IGROUPR/IGRPMODR are protected in the NS view when DS=0. */
     if (ctl & 64) write32(rd, 0x10080, read32(rd, 0x10080) | bit);
     lk_u32 priority = 0x10400 + (irq / 4) * 4, shift = (irq % 4) * 8;
+    lk_u32 sgi_priority = 0x10400 + (sgi / 4) * 4, sgi_shift = (sgi % 4) * 8;
     lk_u32 config = 0x10c00 + (irq / 16) * 4, edge = 2U << ((irq % 16) * 2);
     write32(rd, priority, read32(rd, priority) & ~(255U << shift));
+    write32(rd, sgi_priority, read32(rd, sgi_priority) & ~(255U << sgi_shift));
     write32(rd, config, read32(rd, config) & ~edge);
     sync();
-    if (((ctl & 64) && !(read32(rd, 0x10080) & bit)) ||
-        ((read32(rd, priority) >> shift) & 255) || (read32(rd, config) & edge)) return 5;
+    if (((ctl & 64) && (read32(rd, 0x10080) & bit) != bit) ||
+        ((read32(rd, priority) >> shift) & 255) ||
+        ((read32(rd, sgi_priority) >> sgi_shift) & 255) || (read32(rd, config) & edge)) return 5;
     WRITE("S3_0_C12_C12_5", READ("S3_0_C12_C12_5") | 1); /* ICC_SRE_EL1 */
     sync();
     if (!(READ("S3_0_C12_C12_5") & 1)) return 6;
     WRITE("S3_0_C12_C12_7", 0); /* ICC_IGRPEN1_EL1 */
     WRITE("S3_0_C12_C12_4", READ("S3_0_C12_C12_4") & ~2ULL); /* EOImode=0 */
     WRITE("S3_0_C12_C12_3", 0); /* ICC_BPR1_EL1 */
-    WRITE("S3_0_C4_C6_0", 0x10); /* Same timer-only threshold verified on MT6985. */
+    WRITE("S3_0_C4_C6_0", 0x10); /* Timer and SGI have priority zero. */
     sync();
     if ((READ("S3_0_C12_C12_4") & 2) || !READ("S3_0_C4_C6_0")) return 6;
     write32(rd, 0x10100, bit);
@@ -68,7 +71,7 @@ int lk_gic_group1_init(struct lk_memory_range d, struct lk_memory_range r, lk_u3
     if (wait_clear(d.base, 0, 0x80000000, timeout)) return 7;
     WRITE("S3_0_C12_C12_7", 1);
     sync();
-    if (!(read32(rd, 0x10100) & bit) || !(read32(d.base, 0) & 2) ||
+    if ((read32(rd, 0x10100) & bit) != bit || !(read32(d.base, 0) & 2) ||
         !(READ("S3_0_C12_C12_7") & 1)) return 7;
     return 0;
 }

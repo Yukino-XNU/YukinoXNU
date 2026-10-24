@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--high-ram', action='store_true')
     parser.add_argument('--font-height', type=int, choices=(16, 24, 32), default=24)
+    parser.add_argument('--pid1', action='store_true', help='verify test PID 1 in native framebuffer pixels')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     qemu = root / 'build/tools/llvm/usr/bin/qemu-system-aarch64'
@@ -105,11 +106,12 @@ def main():
                         qmp('stop')
                         qmp('pmemsave', {'val': 0x5d002000, 'size': WIDTH*HEIGHT*4, 'filename': str(dump)})
                         raw = dump.read_bytes(); text = decode(raw, font, args.font_height)
-                        if 'MACH Reboot' in text:
+                        checkpoint = 'Yukino init: timer sleep returned' if args.pid1 else STOP_MARKER.decode()
+                        if re.sub(r'\s+', '', checkpoint) in re.sub(r'\s+', '', text):
                             break
                         if time.monotonic() >= deadline:
                             (args.output / 'framebuffer.txt').write_text(text)
-                            raise ValueError('native framebuffer did not reach panic; see framebuffer.txt')
+                            raise ValueError('native framebuffer checkpoint missing; see framebuffer.txt')
                         qmp('cont')
                         if select.select([proc.stdout], [], [], .1)[0]:
                             output.extend(os.read(proc.stdout.fileno(), 4096))
@@ -117,8 +119,11 @@ def main():
                 # Late boot messages replace the initial banner in this small
                 # canvas; exact native glyphs verify the scrolling result.
                 compact = re.sub(r'\s+', '', text)
-                for marker in (STOP_MARKER.decode(), TRUST_CACHE_UNAVAILABLE.decode(), MAC_INITIALIZED.decode(),
-                               'XNU Group1 timer IRQ selftest PASS delivered>=3'):
+                checkpoints = (('Yukino init: EL0 PID 1 console ready', 'Yukino init: timer sleep returned',
+                                'BSD root: md0', 'load_init_program: attempting to load /sbin/launchd') if args.pid1 else
+                               (STOP_MARKER.decode(), TRUST_CACHE_UNAVAILABLE.decode(), MAC_INITIALIZED.decode(),
+                                'XNU Group1 timer IRQ selftest PASS delivered>=3'))
+                for marker in checkpoints:
                     if re.sub(r'\s+', '', marker) not in compact:
                         raise ValueError(f'native framebuffer missing {marker!r}')
                 if 'Darwin Kernel Version' in text:
@@ -129,7 +134,9 @@ def main():
                 (args.output / 'framebuffer.ppm').write_bytes(f'P6\n{WIDTH} {HEIGHT}\n255\n'.encode() + rgb)
                 report.update(passed=True, native_font_verified=True, native_scrolling_verified=True,
                               framebuffer_sha256=hashlib.sha256(raw).hexdigest(),
-                              stop_reason=STOP_REASON, trust_cache_unavailable_handled=True, kernel_boot_completed=False)
+                              stop_reason='EL0 test PID 1' if args.pid1 else STOP_REASON,
+                              trust_cache_unavailable_handled=True, kernel_boot_completed=False,
+                              el0_test_pid1_visible=args.pid1, apple_launchd_started=False)
             finally:
                 proc.terminate()
                 try:
@@ -141,7 +148,7 @@ def main():
         qmp_path.unlink(missing_ok=True)
         (args.output / 'kernel.log').write_bytes(output)
         (args.output / 'validation.json').write_text(json.dumps(report, indent=2)+'\n')
-    print('Native XNU framebuffer glyphs and scrolling passed; missing platform driver remains the stop reason')
+    print('Native XNU framebuffer glyphs and scrolling passed')
 
 
 if __name__ == '__main__':

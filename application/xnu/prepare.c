@@ -20,6 +20,20 @@ static void put64(unsigned char *p, lk_u64 v)
     for (lk_u32 i = 0; i < 8; ++i) p[i] = (unsigned char)(v >> (i * 8));
 }
 
+static int platform_compatible(struct lk_adt_writer *w, const char *primary)
+{
+    char names[128]; lk_u32 n = 0;
+    const char generic[] = "yukino,arm64";
+    if (!primary) return -1;
+    while (primary[n] && n < sizeof(names) - sizeof(generic) - 1) {
+        names[n] = primary[n]; ++n;
+    }
+    if (primary[n]) return -1;
+    names[n++] = 0;
+    memcpy(names + n, generic, sizeof(generic));
+    return lk_adt_property(w, "compatible", names, n + sizeof(generic));
+}
+
 static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
                   const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env,
                   lk_u64 dram_base, const char *command)
@@ -27,7 +41,7 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
     struct lk_adt_writer w;
     if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
         lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", profile->model) ||
-        lk_adt_string(&w, "compatible", profile->compatible) ||
+        platform_compatible(&w, profile->compatible) ||
         lk_adt_begin(&w, "chosen") || lk_adt_string(&w, "boot-args", command) ||
         lk_adt_string(&w, "firmware-version", "YukinoXNU") ||
         lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||

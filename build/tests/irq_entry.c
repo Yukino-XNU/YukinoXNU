@@ -20,7 +20,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     struct lk_gic_test result;
     if (el != 1) {
         if (lk_gic_timer_test(reg[0], reg[1], 27, &result) != -2 ||
-            lk_gic_group1_init(reg[0], reg[1], 27) != 1) goto failed;
+            lk_gic_group1_init(reg[0], reg[1], 27, 1) != 1) goto failed;
         lk_puts("YukinoXNU: IRQ fixture EL2 safely refused\n");
         goto done;
     }
@@ -77,9 +77,9 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (lk_gic_timer_test(reg[0], reg[1], 27, &result) || result.stage != 7) goto failed;
     /* Exercise the permanent setup used by XNU without the diagnostic
      * reconfiguring or restoring GIC state on its behalf. */
-    if (lk_gic_group1_init(reg[0], reg[1], 32) != 1 ||
-        lk_gic_group1_init((struct lk_memory_range){0}, reg[1], 27) != 1) goto failed;
-    if (lk_gic_group1_init(reg[0], reg[1], 27)) goto failed;
+    if (lk_gic_group1_init(reg[0], reg[1], 32, 1) != 1 ||
+        lk_gic_group1_init((struct lk_memory_range){0}, reg[1], 27, 1) != 1) goto failed;
+    if (lk_gic_group1_init(reg[0], reg[1], 27, 1)) goto failed;
     lk_u64 old_vectors;
     __asm__ volatile("mrs %0, vbar_el1" : "=r"(old_vectors));
     __asm__ volatile("msr vbar_el1, %0\n\tisb" :: "r"((lk_uptr)lk_gic_test_vectors) : "memory");

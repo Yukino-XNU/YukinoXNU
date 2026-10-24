@@ -7,11 +7,45 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class LinuxXnuTests(unittest.TestCase):
+    def test_patch_scope_order_and_config_validation(self):
+        spec = importlib.util.spec_from_file_location("xnu_linux", ROOT / "build/xnu-linux.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        directory = ROOT / "out/tests/xnu-patch-scopes"
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            root = Path(temporary)
+            device = root / "devices/test/phone/device.mk"
+            device.parent.mkdir(parents=True)
+            device.write_text("SOC_VENDOR := test\nSOC := chip\n")
+            shared = root / "platform/common/xnu/8796/0020-shared.patch"
+            soc = root / "platform/test/chip/xnu/8796/0001-soc.patch"
+            phone = device.parent / "xnu/8796/0001-device.patch"
+            for path in (phone, shared, soc):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.stem)
+            with patch.object(builder, "ROOT", root):
+                self.assertEqual(builder.patch_series(device), [shared, soc, phone])
+                # Another board using this SoC inherits its patch, not this phone's.
+                other = root / "devices/test/other/device.mk"
+                other.parent.mkdir(parents=True)
+                other.write_text(device.read_text())
+                self.assertEqual(builder.patch_series(other), [shared, soc])
+                for bad in ("SOC_VENDOR := ../test\nSOC := chip\n",
+                            "SOC_VENDOR := $(shell false)\nSOC := chip\n",
+                            "SOC_VENDOR := test\nSOC := chip\nSOC := other\n"):
+                    device.write_text(bad)
+                    with self.assertRaises(ValueError):
+                        builder.patch_series(device)
+                with self.assertRaises(ValueError):
+                    builder.patch_series(root / "outside/device.mk")
+
     def test_final_console_page_tables(self):
         patch = (ROOT / "platform/common/xnu/8796/0009-final-console-transition.patch").read_text()
         added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))

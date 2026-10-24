@@ -131,7 +131,7 @@ def main():
                     report["map_collision_refused"]=True
                 if args.high_ram and b"QEMU high-RAM fixture" not in output:
                     raise ValueError("high RAM model was not selected")
-                if b"Kernel data abort" in output or output.count(b"panic(cpu") != 1:
+                if b"Kernel data abort" in output or b"panic(cpu" in output:
                     raise ValueError("unexpected kernel failure")
                 report.update(passed=True, kernel_entered=True,
                               stop_reason=STOP_REASON, trust_cache_unavailable_handled=True, kernel_boot_completed=False)

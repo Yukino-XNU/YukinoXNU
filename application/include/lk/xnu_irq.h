@@ -4,3 +4,4 @@
  * in the bootstrap thread with the scheduler and timer interrupts enabled. */
 void yukino_gic_init(void);
 void yukino_gic_selftest(void);
+void yukino_send_self_ipi(void);

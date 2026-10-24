@@ -1,12 +1,12 @@
 """The current, explicitly tested standalone-XNU dependency boundary."""
-STOP_MARKER = b'Unable to find driver for this platform: "qemu,virt".'
-STOP_REASON = 'missing IOPlatformExpert driver for qemu,virt'
+STOP_MARKER = b'boot CPU registered; native SGI self-test passed'
+STOP_REASON = 'native platform and boot CPU registered; RAM-root PID 1 tested separately'
 TRUST_CACHE_UNAVAILABLE = b'trust-cache service unavailable: Image4=missing AMFI=missing'
 MAC_INITIALIZED = b'MAC Framework successfully initialized'
 
 
 def validate_boundary(output):
-    for marker in (STOP_MARKER, TRUST_CACHE_UNAVAILABLE, MAC_INITIALIZED):
+    for marker in (STOP_MARKER, b'native ADT platform registered', TRUST_CACHE_UNAVAILABLE, MAC_INITIALIZED):
         if marker not in output:
             raise ValueError(f'expected XNU checkpoint missing: {marker!r}')
     if b'image4 interface not available' in output or b'amfi interface not available' in output:

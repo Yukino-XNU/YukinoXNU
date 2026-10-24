@@ -82,6 +82,55 @@ for offset, length in ((16, 4), (32, 8), (48, 8)):
     expected[offset:offset+length] = bytes(length)
 assert read(buffer, 512) == expected
 call('load_static_trust_cache')
+crypto_checks = []
+if crypto:
+    assert read(symbols['_g_crypto_funcs'], 8) == bytes(8)
+    scratch = pointer_call('kern_os_malloc', 4096)
+    assert scratch != 0
+    write(scratch, bytes(4096))
+    key, plain, cipher, restored, iv = [scratch+i for i in (1024, 1088, 1152, 1216, 1280)]
+    vectors = (
+        ('000102030405060708090a0b0c0d0e0f', '69c4e0d86a7b0430d8cdb78070b4c55a'),
+        ('000102030405060708090a0b0c0d0e0f1011121314151617', 'dda97ca4864cdfe06eaf70a0ec0d7191'),
+        ('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', '8ea2b7ca516745bfeafc49904b496089'))
+    original = bytes.fromhex('00112233445566778899aabbccddeeff')
+    for key_hex, ciphertext in vectors:
+        raw_key = bytes.fromhex(key_hex)
+        write(key, raw_key); write(plain, original)
+        assert call('aes_encrypt_key', key, len(raw_key), scratch) == 0
+        assert call('aes_decrypt_key', key, len(raw_key), scratch+512) == 0
+        assert call('aes_encrypt', plain, cipher, scratch) == 0
+        assert read(cipher, 16) == bytes.fromhex(ciphertext)
+        assert call('aes_decrypt', cipher, restored, scratch+512) == 0
+        assert read(restored, 16) == original
+        assert read(plain, 16) == original
+        crypto_checks.append('NIST AES-%d ECB encrypt/decrypt' % (len(raw_key)*8))
+    raw_key = bytes.fromhex('2b7e151628aed2a6abf7158809cf4f3c')
+    original = bytes.fromhex('6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51')
+    expected_cipher = bytes.fromhex('7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2')
+    raw_iv = bytes(range(16))
+    write(key, raw_key); write(plain, original); write(iv, raw_iv)
+    assert call('aes_encrypt_key', key, 16, scratch) == 0
+    assert call('aes_decrypt_key', key, 16, scratch+512) == 0
+    assert call('aes_encrypt_cbc', plain, iv, 2, cipher, scratch) == 0
+    assert read(cipher, 32) == expected_cipher and read(iv, 16) == raw_iv
+    assert call('aes_decrypt_cbc', cipher, iv, 2, cipher, scratch+512) == 0
+    assert read(cipher, 32) == original
+    crypto_checks.append('NIST AES-128 CBC two blocks and in-place decrypt')
+    for invalid_length in (0, 15, 17, 33):
+        assert call('aes_encrypt_key', key, invalid_length, scratch) != 0
+    assert call('aes_encrypt_key', 0, 16, scratch) != 0
+    crypto_checks.append('invalid AES keys refused')
+    for message, expected_hash in (
+            (b'', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
+            (b'abc', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')):
+        write(plain, message)
+        call('SHA256_Init', scratch)
+        call('SHA256_Update', scratch, plain, len(message))
+        call('SHA256_Final', cipher, scratch)
+        assert read(cipher, 32) == bytes.fromhex(expected_hash)
+        crypto_checks.append('SHA-256 known answer length=%d' % len(message))
+    call('kern_os_free', scratch)
 call('kern_os_free', buffer)
 for reg, val in saved.items():
     command('set $%s = %#x' % (reg, val))
@@ -89,7 +138,7 @@ with open(report_path, 'w') as stream:
     json.dump({'passed': True, 'real_kernel_calls': checks,
                'providers_registered': False, 'runtime_pointers_null': True,
                'input_and_output_canaries_intact': True, 'trust_granted': False,
-               'hardware_tested': False}, stream, indent=2)
+               'hardware_tested': False, 'crypto_known_answers': crypto_checks}, stream, indent=2)
 command('detach')
 '''
 
@@ -100,6 +149,7 @@ def main():
     parser.add_argument('--firmware', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--gdb', type=Path)
+    parser.add_argument('--crypto', action='store_true', help='also exercise native SHA-256 and AES known answers')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     gdb = args.gdb or shutil.which('gdb-multiarch') or root/'build/tools/gdb/usr/bin/gdb-multiarch'
@@ -115,6 +165,10 @@ def main():
               '_kern_os_malloc', '_kern_os_free', '_query_trust_cache', '_check_trust_cache_runtime_for_uuid',
               '_load_trust_cache_with_type', '_load_trust_cache', '_load_legacy_trust_cache',
               '_static_trust_cache_capabilities', '_load_static_trust_cache'}
+    if args.crypto:
+        wanted.update('_' + name for name in ('g_crypto_funcs', 'aes_encrypt_key', 'aes_decrypt_key',
+                      'aes_encrypt', 'aes_decrypt', 'aes_encrypt_cbc', 'aes_decrypt_cbc',
+                      'SHA256_Init', 'SHA256_Update', 'SHA256_Final'))
     symbols = {name: symbols[name] for name in wanted}
     kernel = (root/'out/xnu/linux/kernel').read_bytes()
     if args.image.read_bytes().count(kernel) != 1:
@@ -132,7 +186,7 @@ def main():
     script = args.output.resolve()/'api.gdb'
     script.write_text('set pagination off\nset confirm off\nset auto-load off\nset architecture aarch64\n'
                       f'target remote 127.0.0.1:{port}\npython\nsymbols={symbols!r}\n'
-                      f'report_path={str(report)!r}\n' + GUEST_TEST + '\nend\nquit\n')
+                      f'report_path={str(report)!r}\ncrypto={args.crypto!r}\n' + GUEST_TEST + '\nend\nquit\n')
     output = bytearray()
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, env=env) as proc:
