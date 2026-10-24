@@ -1,10 +1,6 @@
+#include <lk/endian.h>
 #include <lk/simplefb.h>
 #include <lk/memory.h>
-
-static lk_u32 be32(const unsigned char *p)
-{
-    return ((lk_u32)p[0] << 24) | ((lk_u32)p[1] << 16) | ((lk_u32)p[2] << 8) | p[3];
-}
 
 static int equal(const char *a, const char *b)
 {
@@ -47,7 +43,7 @@ struct query {
 
 static lk_u64 cells(const unsigned char *p, lk_u32 count)
 {
-    return count == 2 ? ((lk_u64)be32(p) << 32) | be32(p + 4) : be32(p);
+    return count == 2 ? ((lk_u64)lk_read_be32(p) << 32) | lk_read_be32(p + 4) : lk_read_be32(p);
 }
 
 static int finish(struct query *query)
@@ -69,8 +65,8 @@ static int finish(struct query *query)
     struct lk_framebuffer result = {
         .base = cells(p[REG].value, query->address_cells),
         .size = cells(p[REG].value + query->address_cells * 4, query->size_cells),
-        .width = be32(p[WIDTH].value), .height = be32(p[HEIGHT].value),
-        .stride = be32(p[STRIDE].value),
+        .width = lk_read_be32(p[WIDTH].value), .height = lk_read_be32(p[HEIGHT].value),
+        .stride = lk_read_be32(p[STRIDE].value),
     };
     static const char formats[][9] = {
         "x8r8g8b8", "a8r8g8b8", "x8b8g8r8", "a8b8g8r8", "r5g6b5",
@@ -97,8 +93,8 @@ static int visit(const struct lk_fdt_event *event, void *context)
             lk_u32 bit = address ? 1 : 2;
             if ((query->cells_seen & bit) || event->size != 4) return -1;
             query->cells_seen |= bit;
-            if (address) query->address_cells = be32(event->value);
-            else query->size_cells = be32(event->value);
+            if (address) query->address_cells = lk_read_be32(event->value);
+            else query->size_cells = lk_read_be32(event->value);
         } else if (equal(event->name, "ranges") && event->size) {
             query->translated = 1;
         }

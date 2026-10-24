@@ -171,6 +171,41 @@ static void renderer(void)
     assert(!memcmp(scaled+11*fb.stride+15*4,"\xff\xff\xff\xff",4));
 }
 
+static void glyph_cache_equivalence(void)
+{
+    static struct lk_fb_glyph_cache cache;
+    static unsigned char reference[26000], cached[26000];
+    char ascii[97];
+    for (unsigned int i = 0; i < 95; ++i) ascii[i] = (char)(32 + i);
+    ascii[95] = '\n'; ascii[96] = 0;
+    for (unsigned int format = LK_PIXEL_XRGB8888; format <= LK_PIXEL_BGRA8888; ++format)
+    for (unsigned int offset = 0; offset < 8; ++offset)
+    for (unsigned int padding = 0; padding < 4; ++padding) {
+        lk_u32 bytes = format == LK_PIXEL_RGB565 ? 2 : 4;
+        struct lk_framebuffer fb = {.base = 0x1000, .width = 61, .height = 90,
+            .stride = 61 * bytes + padding, .size = (61 * bytes + padding) * 90, .format = format};
+        struct lk_fb_console a, b;
+        memset(reference, 0xa5, sizeof(reference)); memset(cached, 0xa5, sizeof(cached));
+        memset(&cache, 0xa5, sizeof(cache)); /* No dependence on zeroed scratch pixels. */
+        assert(!lk_simplefb_bind(&a, &fb, reference + 16 + offset, fb.size, 1));
+        assert(!lk_simplefb_bind(&b, &fb, cached + 16 + offset, fb.size, 1));
+        assert(!b.glyph_cache && !lk_simplefb_set_glyph_cache(&b, &cache));
+        for (unsigned int i = 0; i < 95; ++i) assert(!cache.ready[i]);
+        lk_simplefb_begin(&a); lk_simplefb_begin(&b);
+        const char *chunks[] = {"YukinoXNU", " Booted\n", ascii, "repeat ABC abc 0123\n", "\rZ\t!\xff\n"};
+        for (unsigned int i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
+            lk_simplefb_puts(chunks[i], &a); lk_simplefb_puts(chunks[i], &b);
+            assert(!memcmp(reference, cached, sizeof(reference)));
+            assert(a.row == b.row && a.column == b.column && a.dirty == b.dirty);
+        }
+        for (unsigned int i = 0; i < 95; ++i) assert(cache.ready[i]);
+        assert(lk_simplefb_set_glyph_cache(&b, (struct lk_fb_glyph_cache *)(void *)cached) < 0);
+        assert(!b.glyph_cache); /* A workspace must not overlap scanout bytes. */
+        assert(!lk_simplefb_set_glyph_cache(&b, &cache));
+        assert(!lk_simplefb_bind(&b, &fb, cached + 16 + offset, fb.size, 1) && !b.glyph_cache);
+    }
+}
+
 static unsigned int presents;
 static unsigned char snapshots[8][32*2*LK_FONT_HEIGHT*4];
 static void record_present(void *context)
@@ -366,7 +401,7 @@ int main(int argc, char **argv)
         assert(fwrite(blob,1,size,file)==size); assert(!fclose(file)); return 0;
     }
     if (argc==3 && !strcmp(argv[1],"--preview")) { preview(argv[2]); return 0; }
-    metadata(); renderer(); streaming(); first_paint(); fragmented_log_line(); profiling(); horizontal_canvas();
+    metadata(); renderer(); glyph_cache_equivalence(); streaming(); first_paint(); fragmented_log_line(); profiling(); horizontal_canvas();
     puts("simplefb: cells, bounds, formats, stride guards, scaling, scroll and corot window passed");
     return 0;
 }

@@ -1,9 +1,5 @@
+#include <lk/endian.h>
 #include <platform/bootinfo.h>
-
-static lk_u32 le32(const unsigned char *p)
-{
-    return p[0] | ((lk_u32)p[1] << 8) | ((lk_u32)p[2] << 16) | ((lk_u32)p[3] << 24);
-}
 
 int mt6985_boot_framebuffer(const struct lk_fdt *tree, struct mt6985_boot_framebuffer *info)
 {
@@ -18,9 +14,9 @@ int mt6985_boot_framebuffer(const struct lk_fdt *tree, struct mt6985_boot_frameb
      */
     if (length < 21) return -1;
     struct mt6985_boot_framebuffer value = {
-        .base = le32(tag) | ((lk_u64)le32(tag + 4) << 32),
-        .panel_flags = le32(tag + 8), .fps_x100 = le32(tag + 12),
-        .size = le32(tag + 16), .panel_name = (const char *)tag + 20,
+        .base = lk_read_le32(tag) | ((lk_u64)lk_read_le32(tag + 4) << 32),
+        .panel_flags = lk_read_le32(tag + 8), .fps_x100 = lk_read_le32(tag + 12),
+        .size = lk_read_le32(tag + 16), .panel_name = (const char *)tag + 20,
     };
     lk_u32 name_length = 0;
     while (name_length < length - 20 && name_length < 128 && tag[20 + name_length]) {

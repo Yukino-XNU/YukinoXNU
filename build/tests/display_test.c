@@ -210,6 +210,20 @@ int main(int argc,char **argv)
         assert(!count && !memcmp(regs,original,sizeof(regs)));
         assert(lk_fdt_root_resources(&tree,"mediatek,mt6985-disp-mutex",0x14001004,regs,4,&count)==-2);
         assert(!count && !memcmp(regs,original,sizeof(regs)));
+        struct lk_memory_range batch[3][4], unchanged[3][4];
+        memset(batch,0xa5,sizeof(batch)); memcpy(unchanged,batch,sizeof(batch));
+        struct lk_fdt_resource_request requests[] = {
+            {.compatible="mediatek,mt6985-disp-ovl",.first_address=0x14402000,.ranges=batch[0],.capacity=4},
+            {.compatible="mediatek,mt6985-disp-mutex",.first_address=0x14001000,.ranges=batch[1],.capacity=3},
+            {.compatible="mediatek,mt6985-dsi",.first_address=0x1400d004,.ranges=batch[2],.capacity=4},
+        };
+        assert(lk_fdt_root_resources_many(&tree,requests,3)<0);
+        assert(!memcmp(batch,unchanged,sizeof(batch)) && !requests[0].count && !requests[1].count && !requests[2].count);
+        requests[1].capacity=4;
+        assert(!lk_fdt_root_resources_many(&tree,requests,3));
+        assert(!requests[0].status && requests[0].count==1 && batch[0][0].base==0x14402000);
+        assert(!requests[1].status && requests[1].count==4 && batch[1][2].base==0x14401000);
+        assert(requests[2].status==-2 && !requests[2].count && !memcmp(batch[2],unchanged[2],sizeof(batch[2])));
     }
     const unsigned int invalid[]={NESTED_NODE,ZERO_SIZE,DUP_NODE};
     for (unsigned int i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {

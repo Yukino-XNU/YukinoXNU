@@ -1,11 +1,7 @@
+#include <lk/endian.h>
 #include <lk/memory.h>
 #include <lk/memory_map.h>
 #include <lk/device.h>
-
-static lk_u32 be32(const unsigned char *p)
-{
-    return ((lk_u32)p[0] << 24) | ((lk_u32)p[1] << 16) | ((lk_u32)p[2] << 8) | p[3];
-}
 
 static int equal(const char *a, const char *b)
 {
@@ -45,8 +41,8 @@ static int once(struct node *node, lk_u32 field)
 
 static lk_u64 cells(const unsigned char *p, lk_u32 count)
 {
-    lk_u64 value = be32(p);
-    return count == 2 ? (value << 32) | be32(p + 4) : value;
+    lk_u64 value = lk_read_be32(p);
+    return count == 2 ? (value << 32) | lk_read_be32(p + 4) : value;
 }
 
 static int tuples(struct discovery *state, const unsigned char *data, lk_u32 size,
@@ -93,7 +89,7 @@ static int collect(const struct lk_fdt_event *event, void *context)
         if (equal(event->name, "#address-cells") || equal(event->name, "#size-cells")) {
             int address = equal(event->name, "#address-cells");
             if (once(node, address ? SEEN_ADDRESS : SEEN_SIZE) || event->size != 4) return -1;
-            lk_u32 count = be32(event->value);
+            lk_u32 count = lk_read_be32(event->value);
             /* Other root children may legally use zero size cells; they are not decoded. */
             if ((!event->depth || node->container) && (count < 1 || count > 2)) return -3;
             if (address) node->address_cells = count;
@@ -217,7 +213,7 @@ static int persistent_node(const struct lk_fdt_event *event, void *context)
     } else if (event->type == LK_FDT_PROPERTY) {
         if (!event->depth || (event->depth == 1 && state->reserved)) {
             if (equal(event->name, "#address-cells") || equal(event->name, "#size-cells")) {
-                if (event->size != 4 || be32(event->value) != 2) return -1;
+                if (event->size != 4 || lk_read_be32(event->value) != 2) return -1;
                 lk_u32 *field;
                 if (!event->depth) field = equal(event->name, "#address-cells") ?
                     &state->root_address : &state->root_size;
@@ -230,9 +226,9 @@ static int persistent_node(const struct lk_fdt_event *event, void *context)
         }
         if (event->depth == 2 && state->target) {
             if (equal(event->name, "reg")) {
-                if (state->reg++ || event->size != 16 || be32(event->value) ||
-                    be32(event->value + 4) != 0x48090000 || be32(event->value + 8) ||
-                    be32(event->value + 12) != 0xe0000) return -1;
+                if (state->reg++ || event->size != 16 || lk_read_be32(event->value) ||
+                    lk_read_be32(event->value + 4) != 0x48090000 || lk_read_be32(event->value + 8) ||
+                    lk_read_be32(event->value + 12) != 0xe0000) return -1;
             } else if (equal(event->name, "compatible")) {
                 if (state->compatible++ || !property_string(event, "mediatek,pstore")) return -1;
             } else if (equal(event->name, "no-map")) {

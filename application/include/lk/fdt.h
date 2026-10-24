@@ -13,6 +13,7 @@ struct lk_fdt {
     lk_u32 strings_size;
     lk_u32 reserve_offset;
     lk_u32 reserve_count;
+    lk_u32 chosen_offset, chosen_size; /* Validated direct-property span. */
 };
 
 struct lk_memory_range;
@@ -29,7 +30,10 @@ struct lk_fdt_event {
 
 typedef int (*lk_fdt_visitor)(const struct lk_fdt_event *event, void *context);
 
-/* Caller must supply a readable buffer of at least capacity bytes. */
+/* Caller supplies a readable buffer of at least capacity bytes. A successful
+ * open creates a view of an immutable blob: keep it unchanged while in use.
+ * Whole-tree validation happens at open; chosen queries use its bounded span.
+ */
 int lk_fdt_open(const void *data, lk_u64 capacity, struct lk_fdt *tree);
 /* Returns 0 on success, -1 for malformed input and -2 when absent. */
 int lk_fdt_chosen_u64(const struct lk_fdt *tree, const char *name, lk_u64 *value);
@@ -48,3 +52,16 @@ int lk_fdt_reservation(const struct lk_fdt *tree, lk_u32 index,
 int lk_fdt_root_resources(const struct lk_fdt *tree, const char *compatible,
                           lk_u64 first_address, struct lk_memory_range *ranges,
                           lk_u32 capacity, lk_u32 *count);
+struct lk_fdt_resource_request {
+    const char *compatible;
+    lk_u64 first_address;
+    struct lk_memory_range *ranges;
+    lk_u32 capacity, count;
+    int status;
+};
+/* One full traversal for up to eight independent root-resource queries.
+ * Missing nodes have per-request status -2; malformed input fails the whole
+ * batch. Counts stay zero and ranges unchanged on global failure.
+ */
+int lk_fdt_root_resources_many(const struct lk_fdt *tree,
+                               struct lk_fdt_resource_request *requests, lk_u32 count);

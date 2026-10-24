@@ -15,6 +15,7 @@ extern char __image_end[] __attribute__((visibility("hidden")));
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
 static struct lk_fb_console framebuffer_console;
+static struct lk_fb_glyph_cache glyph_cache __attribute__((section(".scratch"), aligned(8)));
 static lk_u32 counter_frequency;
 static lk_u64 boot_ticks, first_frame_us;
 #ifdef LK_DIAGNOSTIC_DISPLAY
@@ -181,6 +182,7 @@ static void inspect_fdt(lk_u64 address)
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
         } else {
+            (void)lk_simplefb_set_glyph_cache(&framebuffer_console, &glyph_cache);
 #ifdef LK_DIAGNOSTIC_DISPLAY
             if (native_present_needed)
                 lk_simplefb_set_present(&framebuffer_console, present_console, 0);

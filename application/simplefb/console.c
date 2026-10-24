@@ -60,6 +60,7 @@ int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer 
     console->dirty = 0;
     console->clear_from = 0;
     console->ticks = 0;
+    console->glyph_cache = 0;
     console->stats = (struct lk_fb_stats){0};
     if (lk_simplefb_validate(fb) || !mapping || !scale || scale > 4 ||
         fb->width < LK_FONT_WIDTH * scale || fb->height < LK_FONT_HEIGHT * scale ||
@@ -80,6 +81,64 @@ static void store_pixel(volatile unsigned char *p, lk_u32 bytes, lk_u32 value)
     if (bytes == 4 && !((lk_uptr)p & 3)) *(volatile lk_u32 *)p = value;
     else if (bytes == 2 && !((lk_uptr)p & 1)) *(volatile unsigned short *)p = (unsigned short)value;
     else for (lk_u32 i = 0; i < bytes; ++i) p[i] = value >> (8 * i);
+}
+
+int lk_simplefb_set_glyph_cache(struct lk_fb_console *console, struct lk_fb_glyph_cache *cache)
+{
+    if (!console) return -1;
+    console->glyph_cache = 0;
+    if (!cache) return 0;
+    if (!console->pixels || console->scale != 1 || ((lk_uptr)cache & 7) ||
+        sizeof(*cache) > ~(lk_uptr)0 - (lk_uptr)cache) return -1;
+    lk_uptr begin = (lk_uptr)cache, end = begin + sizeof(*cache);
+    lk_uptr pixels = (lk_uptr)console->pixels;
+    lk_u64 size = (lk_u64)console->framebuffer.stride * console->framebuffer.height;
+    if (begin < pixels + size && pixels < end) return -1;
+    for (lk_u32 i = 0; i < 95; ++i) cache->ready[i] = 0;
+    console->glyph_cache = cache;
+    return 0;
+}
+
+static void cached_glyph(struct lk_fb_console *console, unsigned char ch,
+                          volatile unsigned char *origin, lk_u32 bytes)
+{
+    struct lk_fb_glyph_cache *cache = console->glyph_cache;
+    lk_u32 glyph = ch - 32;
+    if (!cache->ready[glyph]) {
+        for (lk_u32 y = 0; y < LK_FONT_HEIGHT; ++y) {
+            for (lk_u32 x = 0; x < LK_FONT_WIDTH; x += 2) {
+                lk_u64 low = console->palette[lk_font_alpha[glyph][y][x]];
+                lk_u64 high = x + 1 < LK_FONT_WIDTH ? console->palette[lk_font_alpha[glyph][y][x + 1]] : 0;
+                cache->words[glyph][y][x / 2] = low | high << 32;
+            }
+        }
+        cache->ready[glyph] = 1;
+    }
+    for (lk_u32 y = 0; y < LK_FONT_HEIGHT; ++y) {
+        volatile unsigned char *p = origin + (lk_u64)y * console->framebuffer.stride;
+        const lk_u64 *row = cache->words[glyph][y];
+        if (bytes == 4 && !((lk_uptr)p & 3)) {
+            lk_u32 x = 0;
+            if ((lk_uptr)p & 7) {
+                lk_u64 previous = row[0];
+                *(volatile lk_u32 *)p = (lk_u32)previous;
+                x = 1;
+                for (; x + 1 < LK_FONT_WIDTH; x += 2) {
+                    lk_u64 next = row[(x + 1) / 2];
+                    *(volatile lk_u64 *)(p + x * 4) = previous >> 32 | next << 32;
+                    previous = next;
+                }
+            } else {
+                for (; x + 1 < LK_FONT_WIDTH; x += 2)
+                    *(volatile lk_u64 *)(p + x * 4) = row[x / 2];
+            }
+            if (x < LK_FONT_WIDTH) *(volatile lk_u32 *)(p + x * 4) = (lk_u32)(row[x / 2] >> ((x & 1) * 32));
+        } else {
+            /* RGB565, odd stride and unaligned mappings retain narrow stores. */
+            for (lk_u32 x = 0; x < LK_FONT_WIDTH; ++x)
+                store_pixel(p + x * bytes, bytes, (lk_u32)(row[x / 2] >> ((x & 1) * 32)));
+        }
+    }
 }
 
 static void clear_rows(struct lk_fb_console *console, lk_u32 first, lk_u32 end)
@@ -183,7 +242,8 @@ static void render_text(const char *text, struct lk_fb_console *console)
         lk_u32 width = LK_FONT_WIDTH * console->scale, height = LK_FONT_HEIGHT * console->scale;
         volatile unsigned char *origin = console->pixels +
             (lk_u64)console->row * height * console->framebuffer.stride + console->column * width * bytes;
-        if (console->scale == 1) {
+        if (console->glyph_cache) cached_glyph(console, ch, origin, bytes);
+        else if (console->scale == 1) {
             /* Native glyphs: no per-pixel division, blending, format switch or
              * repeated address multiplication in the common boot-console path.
              */

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <lk/fdt.h>
+#include <lk/font.h>
 
 enum lk_pixel_format {
     LK_PIXEL_XRGB8888 = 1, LK_PIXEL_ARGB8888,
@@ -18,6 +19,14 @@ struct lk_fb_stats {
     lk_u64 render_ticks, clear_ticks, scroll_ticks, present_ticks, present_calls;
 };
 
+/* Optional exclusive workspace. Lazy native glyphs, already packed in this
+ * console's pixel format. Each row is aligned for paired pixel transfers.
+ */
+struct lk_fb_glyph_cache {
+    lk_u64 words[95][LK_FONT_HEIGHT][(LK_FONT_WIDTH + 1) / 2];
+    unsigned char ready[95];
+};
+
 struct lk_fb_console {
     struct lk_framebuffer framebuffer;
     volatile unsigned char *pixels;
@@ -29,6 +38,7 @@ struct lk_fb_console {
     lk_u32 palette[256];
     lk_u64 (*ticks)(void);
     struct lk_fb_stats stats;
+    struct lk_fb_glyph_cache *glyph_cache;
 };
 
 /* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
@@ -50,6 +60,10 @@ int lk_simplefb_join_horizontal(const struct lk_framebuffer *left,
  */
 int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer *framebuffer,
                      void *mapping, lk_u64 mapping_size, lk_u32 scale);
+/* Cache is caller-owned, exclusive and outside the scanout mapping. Bind
+ * detaches it; attaching invalidates readiness without clearing pixel scratch.
+ */
+int lk_simplefb_set_glyph_cache(struct lk_fb_console *console, struct lk_fb_glyph_cache *cache);
 void lk_simplefb_clear(struct lk_fb_console *console);
 /* First-paint startup: clear the top text row, publish its first output, then
  * clear the remaining background without erasing the visible banner. Normal

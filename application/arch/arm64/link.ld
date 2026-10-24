@@ -27,6 +27,10 @@ SECTIONS
         . += 16384;
         __stack_top = .;
     }
+    /* Caller-initialized scratch is owned by the Image but needs no BSS
+     * clearing. Glyph readiness is reset explicitly before any cache read.
+     */
+    .scratch (NOLOAD) : { *(.scratch .scratch.*) } :data
     /* Materialize all reserved RAM in the raw image, including BSS and stack. */
     .tail : { BYTE(0); . = ALIGN(16); }
     __image_end = .;

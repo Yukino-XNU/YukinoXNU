@@ -7,7 +7,8 @@ DEBUG_SUFFIX :=
 ifeq ($(LK_DEBUG),1)
 BUILD_MODE := debug
 DEBUG_SUFFIX := -debug
-DEBUG_FLAGS := -DLK_DEBUG -Og -g3 -fno-omit-frame-pointer
+# Keep diagnostics/symbols without slowing all boot-time parsing and rendering.
+DEBUG_FLAGS := -DLK_DEBUG -O2 -g3 -fno-omit-frame-pointer
 else ifeq ($(LK_DEBUG),0)
 BUILD_MODE := release
 DEBUG_FLAGS := -O2 -g

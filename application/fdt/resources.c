@@ -1,3 +1,4 @@
+#include <lk/endian.h>
 #include <lk/fdt.h>
 #include <lk/memory_map.h>
 
@@ -10,7 +11,7 @@ static int equal(const char *a, const char *b)
 static lk_u64 cells(const unsigned char *p, lk_u32 count)
 {
     lk_u64 value = 0;
-    for (lk_u32 i = 0; i < count * 4; ++i) value = (value << 8) | p[i];
+    for (lk_u32 i = 0; i < count; ++i) value = (value << 32) | lk_read_be32(p + i * 4);
     return value;
 }
 
@@ -69,30 +70,73 @@ static int collect(const struct lk_fdt_event *event, void *context)
     return 0;
 }
 
+struct batch_query {
+    struct resource_query queries[8];
+    lk_u32 count;
+};
+
+static int collect_batch(const struct lk_fdt_event *event, void *context)
+{
+    struct batch_query *batch = context;
+    if (event->depth > 1) return 0;
+    for (lk_u32 i = 0; i < batch->count; ++i)
+        if (collect(event, &batch->queries[i])) return -1;
+    return 0;
+}
+
+int lk_fdt_root_resources_many(const struct lk_fdt *tree,
+                               struct lk_fdt_resource_request *requests, lk_u32 count)
+{
+    if (!requests || !count || count > 8) return -1;
+    struct batch_query batch = {.count = count};
+    for (lk_u32 i = 0; i < count; ++i) {
+        requests[i].count = 0; requests[i].status = -1;
+    }
+    if (!tree) return -1;
+    for (lk_u32 i = 0; i < count; ++i) {
+        struct lk_fdt_resource_request *r = &requests[i];
+        if (!r->compatible || !*r->compatible || !r->ranges || !r->capacity) return -1;
+        batch.queries[i].compatible = r->compatible;
+        batch.queries[i].first_address = r->first_address;
+    }
+    if (lk_fdt_visit(tree, collect_batch, &batch)) return -1;
+    /* Validate all results before writing any caller-owned range array. */
+    for (lk_u32 i = 0; i < count; ++i) {
+        const struct resource_query *q = &batch.queries[i];
+        if (!q->address_cells || !q->size_cells) return -1;
+        if (!q->selected) continue;
+        lk_u32 stride = (q->address_cells + q->size_cells) * 4;
+        if (q->selected_length / stride > requests[i].capacity) return -1;
+        for (lk_u32 at = 0; at < q->selected_length; at += stride) {
+            lk_u64 base = cells(q->selected + at, q->address_cells);
+            lk_u64 size = cells(q->selected + at + q->address_cells * 4, q->size_cells);
+            if (!size || size > ~(lk_u64)0 - base) return -1;
+        }
+    }
+    for (lk_u32 i = 0; i < count; ++i) {
+        const struct resource_query *q = &batch.queries[i];
+        requests[i].status = q->selected ? 0 : -2;
+        if (!q->selected) continue;
+        lk_u32 stride = (q->address_cells + q->size_cells) * 4;
+        requests[i].count = q->selected_length / stride;
+        for (lk_u32 at = 0; at < requests[i].count; ++at) {
+            const unsigned char *p = q->selected + at * stride;
+            requests[i].ranges[at] = (struct lk_memory_range){cells(p, q->address_cells),
+                                                        cells(p + q->address_cells * 4, q->size_cells)};
+        }
+    }
+    return 0;
+}
+
 int lk_fdt_root_resources(const struct lk_fdt *tree, const char *compatible,
                           lk_u64 first_address, struct lk_memory_range *ranges,
                           lk_u32 capacity, lk_u32 *count)
 {
     if (count) *count = 0;
-    if (!tree || !compatible || !*compatible || !ranges || !capacity || !count) return -1;
-    struct resource_query q = {.compatible = compatible, .first_address = first_address};
-    if (lk_fdt_visit(tree, collect, &q) || !q.address_cells || !q.size_cells) return -1;
-    if (!q.selected) return -2;
-    lk_u32 stride = (q.address_cells + q.size_cells) * 4;
-    lk_u32 found = q.selected_length / stride;
-    if (found > capacity) return -1;
-    /* Validate the entire result before changing caller-owned ranges. */
-    for (lk_u32 i = 0; i < found; ++i) {
-        const unsigned char *p = q.selected + i * stride;
-        lk_u64 base = cells(p, q.address_cells);
-        lk_u64 size = cells(p + q.address_cells * 4, q.size_cells);
-        if (!size || size > ~(lk_u64)0 - base) return -1;
-    }
-    for (lk_u32 i = 0; i < found; ++i) {
-        const unsigned char *p = q.selected + i * stride;
-        ranges[i] = (struct lk_memory_range){cells(p, q.address_cells),
-                                              cells(p + q.address_cells * 4, q.size_cells)};
-    }
-    *count = found;
-    return 0;
+    if (!count) return -1;
+    struct lk_fdt_resource_request request = {.compatible = compatible, .first_address = first_address,
+                                             .ranges = ranges, .capacity = capacity};
+    if (lk_fdt_root_resources_many(tree, &request, 1)) return -1;
+    *count = request.count;
+    return request.status;
 }

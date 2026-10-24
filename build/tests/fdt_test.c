@@ -1,3 +1,4 @@
+#include <lk/endian.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,12 +54,39 @@ int main(int argc, char **argv)
         free(data);
         return 0;
     }
+    unsigned char endian[16];
+    for (unsigned int offset = 0; offset < 8; ++offset) {
+        endian[offset] = 0x12; endian[offset + 1] = 0x34;
+        endian[offset + 2] = 0x56; endian[offset + 3] = 0x78;
+        assert(lk_read_be32(endian + offset) == 0x12345678);
+        assert(lk_read_le32(endian + offset) == 0x78563412);
+    }
     fixture();
+    unsigned char unaligned[260];
+    for (unsigned int offset = 0; offset < 4; ++offset) {
+        memcpy(unaligned + offset, blob, sizeof(blob));
+        assert(!lk_fdt_open(unaligned + offset, sizeof(blob), &tree));
+        assert(!lk_fdt_chosen_u64(&tree, "linux,initrd-start", &value) && value == 0x100001000ULL);
+    }
     assert(lk_fdt_open(blob, sizeof(blob), &tree) == 0);
     assert(lk_fdt_chosen_u64(&tree, "linux,initrd-start", &value) == 0);
     assert(value == 0x100001000ULL);
     assert(lk_fdt_chosen_u64(&tree, "linux,initrd-end", &value) == 0 && value == 0x2000);
     assert(lk_fdt_chosen_u64(&tree, "absent", &value) == -2);
+    assert(tree.chosen_offset == 20 && tree.chosen_size == 36);
+    fixture(); put32(104, 0); /* Duplicate chosen key must not return the first. */
+    assert(!lk_fdt_open(blob, sizeof(blob), &tree));
+    value = 0xdeadbeef;
+    assert(lk_fdt_chosen_u64(&tree, "linux,initrd-start", &value) == -1 && value == 0xdeadbeef);
+    fixture(); memcpy(blob + 68, "absent", 7);
+    assert(!lk_fdt_open(blob, sizeof(blob), &tree) && !tree.chosen_offset);
+    assert(lk_fdt_chosen_u64(&tree, "linux,initrd-start", &value) == -2 && value == 0xdeadbeef);
+    fixture(); blob[179] = 0xa5; /* Unused trailing bytes may be nonzero. */
+    assert(!lk_fdt_open(blob, sizeof(blob), &tree));
+    assert(!lk_fdt_chosen_u64(&tree, "linux,initrd-end", &value) && value == 0x2000);
+    fixture(); memset(blob + 147, 'x', 33); /* A referenced name must still terminate. */
+    assert(lk_fdt_open(blob, sizeof(blob), &tree) == -1);
+    fixture(); assert(!lk_fdt_open(blob, sizeof(blob), &tree));
     for (unsigned int size = 0; size < 180; ++size) {
         assert(lk_fdt_open(blob, size, &tree) == -1);
     }
