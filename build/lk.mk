@@ -74,11 +74,22 @@ CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain xnu-source check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 xnu-source:
 	python3 build/fetch-xnu.py
+
+# Linux native host tools and an experimental source-only ARM64 XNU kernel.
+# The original Apple checkout remains untouched; hardware testing is separate.
+xnu-linux:
+	python3 build/xnu-linux.py kernel
+
+xnu-linux-tools:
+	python3 build/xnu-linux.py tools
+
+xnu-linux-headers:
+	python3 build/xnu-linux.py headers
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -253,6 +264,7 @@ test: out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test ou
 	python3 build/tests/test_image.py
 	python3 build/tests/test_pstore_log.py
 	python3 build/tests/test_xnu_payload.py
+	python3 build/tests/test_xnu_linux.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }

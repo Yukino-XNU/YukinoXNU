@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Checks for native Linux XNU tooling and its explicit compiler limitation."""
+import importlib.util
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class LinuxXnuTests(unittest.TestCase):
+    def test_allocator_pointer_assertions(self):
+        compiler = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin/clang"
+        if not compiler.is_file():
+            self.skipTest("Linux XNU toolchain is not installed")
+        source = ROOT / "build/tests/xnu_compiler_compat.c"
+        env = os.environ.copy()
+        directory = ROOT / "out/tests/xnu-linux"
+        directory.mkdir(parents=True, exist_ok=True)
+        env["TMPDIR"] = str(directory)
+        for language in ("c", "c++"):
+            with self.subTest(language=language):
+                args = [str(compiler), "-x", language, "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
+                        "-DYUKINO_EXPERIMENTAL_CLANG=1", str(source)]
+                result = subprocess.run(args, capture_output=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                rejected = subprocess.run([*args, "-DYUKINO_EXPECT_TYPE_MISMATCH=1"], capture_output=True, env=env)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(b"must reject mismatched types", rejected.stderr)
+        rejected = subprocess.run([str(compiler), "-fsyntax-only", str(source)], capture_output=True, env=env)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"explicit build selection", rejected.stderr)
+
+    def test_plist_roundtrip_and_rejection(self):
+        directory = ROOT / "out/tests/xnu-linux"
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            path = Path(temporary) / "symbolsets.plist"
+            data = {"Unicode": "YukinoXNU 引导", "Values": [1, True, b"\x00\xff"]}
+            path.write_bytes(plistlib.dumps(data))
+            tool = ["python3", str(ROOT / "build/linux/plutil.py")]
+            subprocess.run([*tool, "-lint", "-s", str(path)], check=True)
+            subprocess.run([*tool, "-convert", "binary1", "-s", str(path)], check=True)
+            self.assertTrue(path.read_bytes().startswith(b"bplist00"))
+            self.assertEqual(plistlib.loads(path.read_bytes()), data)
+            subprocess.run([*tool, "-convert", "xml1", "-s", str(path)], check=True)
+            self.assertEqual(plistlib.loads(path.read_bytes()), data)
+            invalid = b"<plist><dict><key>bad</key></dict></plist>"
+            path.write_bytes(invalid)
+            rejected = subprocess.run([*tool, "-convert", "binary1", str(path)], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(path.read_bytes(), invalid)
+
+    def test_host_and_target_separation(self):
+        def module(filename):
+            spec = importlib.util.spec_from_file_location("wrapper", ROOT / "build/linux" / filename)
+            result = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(result)
+            return result
+        host = module("host-cc.py").arguments(["-c", "host.c", "-isysroot", "/sdk", "-mmacosx-version-min=13.5"])
+        self.assertNotIn("-isysroot", host)
+        self.assertFalse(any(argument.startswith("--target=") for argument in host))
+        target = module("target-cc.py").arguments(["-c", "kernel.cpp", "-nostdinc"])
+        self.assertIn("--target=arm64-apple-macos13.5", target)
+        self.assertIn("-DYUKINO_EXPERIMENTAL_CLANG=1", target)
+        self.assertIn("-disable-atexit-based-global-dtor-lowering", target)
+        self.assertFalse(any(argument.startswith("--ld-path=") for argument in target))
+
+
+if __name__ == "__main__":
+    unittest.main()
