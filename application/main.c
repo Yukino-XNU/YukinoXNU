@@ -129,6 +129,19 @@ static void inspect_fdt(lk_u64 address)
             persistent_stage = "bind";
             persistent_status = lk_log_persist_attach(
                 (volatile void *)(lk_uptr)persistent.base, (lk_u32)persistent.size);
+            if (persistent_status) {
+                volatile void *mapping = (volatile void *)(lk_uptr)persistent.base;
+                struct lk_pstore_header header;
+                if (!lk_pstore_console_read_header(mapping, (lk_u32)persistent.size, &header)) {
+                    lk_puts("YukinoXNU: ramoops header sig="); lk_puthex(header.signature);
+                    lk_puts(" start="); lk_puthex(header.start);
+                    lk_puts(" size="); lk_puthex(header.size); lk_puts("\n");
+                    if (!lk_pstore_console_prepare_empty(mapping, (lk_u32)persistent.size)) {
+                        persistent_status = lk_log_persist_attach(mapping, (lk_u32)persistent.size);
+                        if (!persistent_status) lk_puts("YukinoXNU: initialized empty corot ramoops header\n");
+                    }
+                }
+            }
         }
     }
     if (persistent_status) {

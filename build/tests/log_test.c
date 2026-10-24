@@ -57,12 +57,33 @@ static void persistent_tests(void)
         zone.words[2] = invalid == 3 ? 65 : 8;
         memcpy(saved, &zone, sizeof(zone));
         assert(lk_log_persist_attach(zone.words, sizeof(zone.words)) < 0);
+        assert(lk_pstore_console_prepare_empty(zone.words, sizeof(zone.words)) < 0);
         lk_log_write("must not modify invalid zone");
         assert(!memcmp(saved, &zone, sizeof(zone)));
     }
     assert(lk_log_persist_attach(zone.words, 12) < 0);
     assert(lk_log_persist_attach((unsigned char *)zone.words + 1, 64) < 0);
     assert(lk_log_persist_attach(zone.words, 1024U * 1024U + 1) < 0);
+    /* A verified fresh zone can have a zero header after reset. Only the
+     * explicit initializer may accept it; unused bytes/canaries stay intact.
+     */
+    zone.words[0] = zone.words[1] = zone.words[2] = 0;
+    memcpy(saved, &zone, sizeof(zone));
+    struct lk_pstore_header header;
+    assert(!lk_pstore_console_read_header(zone.words, sizeof(zone.words), &header));
+    assert(!header.signature && !header.start && !header.size && !memcmp(saved, &zone, sizeof(zone)));
+    assert(lk_log_persist_attach(zone.words, sizeof(zone.words)) < 0);
+    assert(!lk_pstore_console_prepare_empty(zone.words, sizeof(zone.words)));
+    assert(zone.words[0] == 0x43474244 && !zone.words[1] && !zone.words[2]);
+    assert(!memcmp(saved + 16, (unsigned char *)&zone + 16, sizeof(zone) - 16));
+    assert(zone.before == 0xa5a5a5a5 && zone.after == 0xa5a5a5a5);
+    lk_log_init(); lk_log_write("fresh\n");
+    assert(!lk_log_persist_attach(zone.words, sizeof(zone.words)));
+    assert(!memcmp((unsigned char *)zone.words + 12, "fresh\n", 6));
+    assert(lk_pstore_console_prepare_empty(zone.words, sizeof(zone.words)) < 0);
+    assert(lk_pstore_console_prepare_empty(NULL, 0) < 0);
+    assert(lk_pstore_console_prepare_empty((unsigned char *)zone.words + 1, 64) < 0);
+    assert(lk_pstore_console_read_header(zone.words, 12, &header) < 0);
     lk_log_init();
 }
 

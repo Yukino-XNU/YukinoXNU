@@ -8,6 +8,9 @@
 #define SELFTEST_STEPS 4096U
 
 volatile struct lk_smp_cpu lk_smp_cpus[LK_SMP_MAX_CPUS];
+volatile lk_u64 lk_smp_entry_affinities[LK_SMP_MAX_CPUS];
+volatile lk_u32 lk_smp_entry_count, lk_smp_entry_primary;
+volatile struct lk_smp_entry_trace lk_smp_entry_traces[LK_SMP_MAX_CPUS];
 static volatile lk_u32 phase;
 static lk_u32 expected_el;
 static int started;
@@ -47,6 +50,14 @@ static int stack_valid(lk_u32 index, lk_u64 pointer)
            !(pointer & 15) && *stack_guard(index) == (STACK_GUARD ^ index);
 }
 
+static int identity_valid(lk_u32 index, lk_u32 primary)
+{
+    volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[index];
+    return (cpu->mpidr & LK_MPIDR_AFFINITY_MASK) == cpu->target &&
+           cpu->exception_level == expected_el && (cpu->sctlr & 0x1005) == 0x1000 &&
+           (index == primary || stack_valid(index, cpu->stack_pointer));
+}
+
 _Noreturn void lk_smp_secondary_exception(lk_u64 slot, lk_u64 esr, lk_u64 elr, lk_u64 far)
 {
     /* Secondary faults never touch the shared console/pstore or primary status. */
@@ -60,6 +71,7 @@ _Noreturn void lk_smp_secondary_exception(lk_u64 slot, lk_u64 esr, lk_u64 elr, l
 
 _Noreturn void lk_smp_secondary_main(lk_u64 slot, lk_u64 level, lk_u64 sctlr)
 {
+    lk_smp_entry_traces[slot].stage = 3;
     volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[slot];
     lk_u64 mpidr, midr, stack;
     __asm__ volatile("mrs %0, mpidr_el1; mrs %1, midr_el1; mov %2, sp" :
@@ -73,10 +85,12 @@ _Noreturn void lk_smp_secondary_main(lk_u64 slot, lk_u64 level, lk_u64 sctlr)
         for (;;) __asm__ volatile("wfe");
     }
     cpu->sctlr = lk_cpu_enable_icache(level);
+    lk_smp_entry_traces[slot].stage = 4;
     publish(cpu, LK_SMP_READY);
     while (!phase) __asm__ volatile("wfe" ::: "memory");
     barrier();
     cpu->checksum = checksum(cpu->target);
+    lk_smp_entry_traces[slot].stage = 5;
     publish(cpu, LK_SMP_DONE);
     /* Remain in our per-CPU context. No scheduler/work queue exists yet. */
     for (;;) __asm__ volatile("wfe" ::: "memory");
@@ -115,9 +129,13 @@ int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *resul
     result->primary = primary;
     for (lk_u32 i = 0; i < config->count; ++i) {
         lk_smp_cpus[i].target = config->affinity[i];
+        lk_smp_entry_affinities[i] = config->affinity[i];
         *stack_guard(i) = STACK_GUARD ^ i;
         lk_smp_cpus[i].cpu_on = 0;
     }
+    lk_smp_entry_primary = primary;
+    barrier();
+    lk_smp_entry_count = config->count;
     volatile struct lk_smp_cpu *boot = &lk_smp_cpus[primary];
     boot->mpidr = boot_mpidr; boot->midr = boot_midr; boot->exception_level = level;
     boot->sctlr = control;
@@ -155,10 +173,10 @@ int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *resul
     for (lk_u32 i = 0; i < config->count; ++i) {
         volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[i];
         lk_u32 state = state_of(cpu);
-        if (cpu->cpu_on || (state != LK_SMP_READY && state != LK_SMP_DONE)) continue;
+        if (cpu->cpu_on || (state != LK_SMP_READY && state != LK_SMP_DONE) ||
+            !identity_valid(i, primary)) continue;
         ++result->online;
-        if (state == LK_SMP_DONE && cpu->checksum == checksum(cpu->target) &&
-            (i == primary || stack_valid(i, cpu->stack_pointer))) ++result->passed;
+        if (state == LK_SMP_DONE && cpu->checksum == checksum(cpu->target)) ++result->passed;
     }
     return result->passed == config->count ? 0 : -1;
 }
@@ -169,17 +187,27 @@ void lk_smp_report(const struct lk_smp_result *result)
         volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[i];
         lk_u32 state = state_of(cpu);
         lk_puts("YukinoXNU: cpu"); lk_putdec(i); lk_puts(" ");
-        if (!cpu->cpu_on && state == LK_SMP_DONE) {
+        if (!cpu->cpu_on && state == LK_SMP_DONE && identity_valid(i, result->primary)) {
             lk_puts(((cpu->midr >> 24) & 255) == 0x41 ? lk_cpu_arm_part((cpu->midr >> 4) & 4095) : "unknown CPU");
             lk_puts(" MPIDR="); lk_puthex(cpu->mpidr & LK_MPIDR_AFFINITY_MASK);
             lk_puts(" EL"); lk_putdec(cpu->exception_level);
-            lk_puts(cpu->checksum == checksum(cpu->target) && (i == result->primary || stack_valid(i, cpu->stack_pointer)) ?
+            lk_puts(cpu->checksum == checksum(cpu->target) ?
                     " test=pass\n" : " test=FAIL\n");
         } else {
             lk_puts("CPU_ON="); lk_puthex((lk_u64)cpu->cpu_on);
             lk_puts(" state="); lk_putdec(state);
+            lk_puts(" entry="); lk_putdec(lk_smp_entry_traces[i].stage);
+            lk_puts(" target="); lk_puthex(cpu->target);
             if (state == LK_SMP_FAULT) { lk_puts(" ESR="); lk_puthex(cpu->esr); }
             lk_puts("\n");
+        }
+        if (i != result->primary) {
+            lk_debug_event("smp.entry.context", lk_smp_entry_traces[i].context);
+            if (state != LK_SMP_DONE || !identity_valid(i, result->primary)) {
+                lk_debug_event("smp.entry.mpidr", lk_smp_entry_traces[i].mpidr);
+                lk_debug_event("smp.entry.el", lk_smp_entry_traces[i].exception_level);
+                lk_debug_event("smp.entry.sctlr", lk_smp_entry_traces[i].sctlr);
+            }
         }
     }
     lk_puts("YukinoXNU: SMP online="); lk_putdec(result->online); lk_puts("/"); lk_putdec(result->requested);
@@ -195,7 +223,7 @@ void lk_smp_boot(lk_u32 hardware_pes)
         return;
     }
     lk_puts("YukinoXNU: starting SMP via PSCI\n");
-    struct lk_smp_result result;
+    struct lk_smp_result result = {0};
     int status = lk_smp_start(&config, &result);
     if (!result.requested) {
         lk_puts("YukinoXNU: SMP refused status="); lk_puthex((lk_u64)status);

@@ -15,6 +15,32 @@ static void publish(void)
 #endif
 }
 
+int lk_pstore_console_read_header(const volatile void *mapping, lk_u32 zone_size,
+                                 struct lk_pstore_header *header)
+{
+    if (!mapping || !header || ((lk_uptr)mapping & 3) ||
+        zone_size <= 12 || zone_size > 1024U * 1024U) return -1;
+    const volatile lk_u32 *words = mapping;
+    *header = (struct lk_pstore_header){words[0], words[1], words[2]};
+    return 0;
+}
+
+int lk_pstore_console_prepare_empty(volatile void *mapping, lk_u32 zone_size)
+{
+    persistent_header = 0;
+    persistent_capacity = persistent_length = 0;
+    struct lk_pstore_header header;
+    if (lk_pstore_console_read_header(mapping, zone_size, &header) ||
+        header.signature || header.start || header.size) return -1;
+    volatile lk_u32 *words = mapping;
+    publish();
+    words[0] = RAMOOPS_SIGNATURE;
+    publish();
+    if (lk_pstore_console_read_header(mapping, zone_size, &header) ||
+        header.signature != RAMOOPS_SIGNATURE || header.start || header.size) return -1;
+    return 0;
+}
+
 void lk_pstore_console_write(const char *text)
 {
     volatile lk_u32 *header = persistent_header;

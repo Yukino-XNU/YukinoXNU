@@ -107,7 +107,7 @@ $(OUT)/exception.bin: $(OUT)/exception.elf build/check-image.py | toolchain
 	python3 build/check-image.py $@ --elf $<
 
 $(OUT)/smp.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/smp_entry.c.o application/arch/arm64/link.ld | toolchain
-	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs \
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs --wrap=lk_secondary_entry \
 		$(filter %.o,$^) -o $@
 
 $(OUT)/smp.bin: $(OUT)/smp.elf build/check-image.py | toolchain

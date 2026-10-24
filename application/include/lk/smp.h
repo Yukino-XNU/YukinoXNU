@@ -1,6 +1,7 @@
 #pragma once
 #define LK_SMP_MAX_CPUS 16
 #define LK_SMP_STACK_SHIFT 12
+#define LK_SMP_TRACE_SHIFT 6
 #ifndef __ASSEMBLER__
 #include <lk/types.h>
 
@@ -21,6 +22,16 @@ struct lk_smp_cpu {
 struct lk_smp_result {
     lk_u32 requested, online, passed, primary, psci_version;
 };
+struct lk_smp_entry_trace {
+    lk_u64 stage, mpidr, context, exception_level, sctlr, stack_pointer, reserved[2];
+};
+_Static_assert(sizeof(struct lk_smp_entry_trace) == (1U << LK_SMP_TRACE_SHIFT), "ASM trace stride");
+_Static_assert(__builtin_offsetof(struct lk_smp_entry_trace, stack_pointer) == 40, "ASM trace layout");
+extern volatile lk_u64 lk_smp_entry_affinities[LK_SMP_MAX_CPUS] __attribute__((visibility("hidden")));
+extern volatile lk_u32 lk_smp_entry_count __attribute__((visibility("hidden")));
+extern volatile lk_u32 lk_smp_entry_primary __attribute__((visibility("hidden")));
+extern volatile struct lk_smp_entry_trace lk_smp_entry_traces[LK_SMP_MAX_CPUS]
+    __attribute__((visibility("hidden")));
 /* SoC topology addresses/conduit only. Count comes from hardware inventory. */
 int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config);
 int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *result);

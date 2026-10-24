@@ -5,10 +5,12 @@
 .hidden lk_secondary_entry
 .type lk_secondary_entry, %function
 lk_secondary_entry:
-    /* PSCI presents context_id in x0. Never run primary BSS/log/display init. */
+    /* Never trust firmware context_id as a logical CPU/stack index. Derive
+     * the slot from the executing CPU's real affinity before any RAM write.
+     * Never run primary BSS/log/display init.
+     */
     msr daifset, #0xf
-    cmp x0, #LK_SMP_MAX_CPUS
-    b.hs lk_secondary_rejected
+    mov x15, x0
     mrs x1, CurrentEL
     lsr x1, x1, #2
     cmp x1, #1
@@ -22,11 +24,46 @@ lk_secondary_entry:
 2:
     tbnz x2, #0, lk_secondary_rejected
     tbnz x2, #2, lk_secondary_rejected
+    mrs x3, mpidr_el1
+    and x4, x3, #0xffffff
+    and x5, x3, #0xff00000000
+    orr x4, x4, x5
+    adr x6, lk_smp_entry_count
+    ldr w6, [x6]
+    cbz w6, lk_secondary_rejected
+    cmp w6, #LK_SMP_MAX_CPUS
+    b.hi lk_secondary_rejected
+    adr x7, lk_smp_entry_affinities
+    mov x0, #0
+6:
+    ldr x8, [x7, x0, lsl #3]
+    cmp x8, x4
+    b.eq 7f
+    add x0, x0, #1
+    cmp x0, x6
+    b.lo 6b
+    b lk_secondary_rejected
+7:
+    adr x8, lk_smp_entry_primary
+    ldr w8, [x8]
+    cmp w0, w8
+    b.eq lk_secondary_rejected /* Never overwrite the boot CPU's mailbox. */
+    adr x11, lk_smp_entry_traces
+    add x11, x11, x0, lsl #LK_SMP_TRACE_SHIFT
+    str x3, [x11, #8]
+    str x15, [x11, #16]
+    str x1, [x11, #24]
+    str x2, [x11, #32]
+    mov x12, #1
+    dsb sy
+    str x12, [x11]
+    dsb sy
     msr spsel, #1
     adr x9, lk_secondary_stacks
     add x10, x0, #1
     add x9, x9, x10, lsl #LK_SMP_STACK_SHIFT
     mov sp, x9
+    str x9, [x11, #40]
     msr tpidr_el1, x0
     adr x9, lk_secondary_vectors
     cmp x1, #2
@@ -37,6 +74,10 @@ lk_secondary_entry:
     msr vbar_el2, x9
 4:
     isb
+    mov x12, #2
+    dsb sy
+    str x12, [x11]
+    dsb sy
     bl lk_smp_secondary_main
 lk_secondary_rejected:
     wfe

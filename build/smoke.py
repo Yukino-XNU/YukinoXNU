@@ -125,7 +125,7 @@ def main():
                             f"YukinoXNU: SMP online={args.cpus}/8 selftest={args.cpus}/8",
                             "YukinoXNU: SMP workers idle (no scheduler)",
                             "YukinoXNU: SMP fixture checks passed")
-                expected += tuple(f"YukinoXNU: cpu{i} Cortex-A57 MPIDR=" for i in range(args.cpus))
+                expected += tuple(f"YukinoXNU: cpu{i} Cortex-A57 MPIDR=" for i in range(8) if 7 - i < args.cpus)
                 if text.count(" test=pass\n") != args.cpus or "FAILED" in text or " test=FAIL" in text:
                     raise ValueError("incorrect per-core acknowledgments/selftest")
                 if args.cpus < 8 and text.count("CPU_ON=0xfffffffffffffffe state=1") != 8 - args.cpus:
