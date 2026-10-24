@@ -84,11 +84,43 @@ static int collect_batch(const struct lk_fdt_event *event, void *context)
     return 0;
 }
 
-int lk_fdt_root_resources_many(const struct lk_fdt *tree,
-                               struct lk_fdt_resource_request *requests, lk_u32 count)
+/* Identity simple-bus windows need no address translation. Never treat an
+ * absent/nonempty ranges property as an identity map. */
+struct bus_query {
+    struct batch_query batch;
+    const char *name;
+    unsigned seen, properties;
+    int inside;
+};
+static int collect_bus(const struct lk_fdt_event *e, void *context)
+{
+    struct bus_query *q=context;
+    if (e->depth==1 && e->type==LK_FDT_NODE_BEGIN) {
+        q->inside=equal(e->name,q->name);
+        if (q->inside && q->seen++) return -1;
+    }
+    if (!q->inside || e->depth<1 || e->depth>2) return 0;
+    if (e->depth==1 && e->type==LK_FDT_PROPERTY) {
+        unsigned bit=equal(e->name,"ranges") ? 1:equal(e->name,"compatible") ? 2:
+                     equal(e->name,"status") ? 4:0;
+        if (bit && (q->properties&bit)) return -1;
+        q->properties|=bit;
+        if (bit==1 && e->size) return -1;
+        if (bit==2 && (e->size!=11 || !equal((const char *)e->value,"simple-bus"))) return -1;
+        if (bit==4 && !((e->size==5 && equal((const char *)e->value,"okay")) ||
+                       (e->size==3 && equal((const char *)e->value,"ok")))) return -1;
+    }
+    struct lk_fdt_event child=*e; --child.depth;
+    int error=collect_batch(&child,&q->batch);
+    if (e->depth==1 && e->type==LK_FDT_NODE_END) q->inside=0;
+    return error;
+}
+static int resources_many(const struct lk_fdt *tree, const char *bus,
+                          struct lk_fdt_resource_request *requests, lk_u32 count)
 {
     if (!requests || !count || count > 8) return -1;
-    struct batch_query batch = {.count = count};
+    struct bus_query q={.batch.count=count,.name=bus};
+    struct batch_query *batch=&q.batch;
     for (lk_u32 i = 0; i < count; ++i) {
         requests[i].count = 0; requests[i].status = -1;
     }
@@ -96,13 +128,14 @@ int lk_fdt_root_resources_many(const struct lk_fdt *tree,
     for (lk_u32 i = 0; i < count; ++i) {
         struct lk_fdt_resource_request *r = &requests[i];
         if (!r->compatible || !*r->compatible || !r->ranges || !r->capacity) return -1;
-        batch.queries[i].compatible = r->compatible;
-        batch.queries[i].first_address = r->first_address;
+        batch->queries[i].compatible = r->compatible;
+        batch->queries[i].first_address = r->first_address;
     }
-    if (lk_fdt_visit(tree, collect_batch, &batch)) return -1;
+    if (lk_fdt_visit(tree, bus ? collect_bus:collect_batch, bus ? (void *)&q:(void *)batch)) return -1;
+    if (bus && (q.seen!=1 || (q.properties&3)!=3)) return -1;
     /* Validate all results before writing any caller-owned range array. */
     for (lk_u32 i = 0; i < count; ++i) {
-        const struct resource_query *q = &batch.queries[i];
+        const struct resource_query *q = &batch->queries[i];
         if (!q->address_cells || !q->size_cells) return -1;
         if (!q->selected) continue;
         lk_u32 stride = (q->address_cells + q->size_cells) * 4;
@@ -114,7 +147,7 @@ int lk_fdt_root_resources_many(const struct lk_fdt *tree,
         }
     }
     for (lk_u32 i = 0; i < count; ++i) {
-        const struct resource_query *q = &batch.queries[i];
+        const struct resource_query *q = &batch->queries[i];
         requests[i].status = q->selected ? 0 : -2;
         if (!q->selected) continue;
         lk_u32 stride = (q->address_cells + q->size_cells) * 4;
@@ -126,6 +159,18 @@ int lk_fdt_root_resources_many(const struct lk_fdt *tree,
         }
     }
     return 0;
+}
+
+int lk_fdt_root_resources_many(const struct lk_fdt *tree,
+                               struct lk_fdt_resource_request *requests, lk_u32 count)
+{
+    return resources_many(tree,0,requests,count);
+}
+int lk_fdt_identity_bus_resources(const struct lk_fdt *tree, const char *bus,
+                               struct lk_fdt_resource_request *request)
+{
+    if (!bus || !*bus || !request) return -1;
+    return resources_many(tree,bus,request,1) ? -1:request->status;
 }
 
 int lk_fdt_root_resources(const struct lk_fdt *tree, const char *compatible,

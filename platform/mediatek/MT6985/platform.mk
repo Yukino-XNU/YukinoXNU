@@ -11,3 +11,4 @@ PLATFORM_SOURCES += platform/mediatek/MT6985/keys.c
 PLATFORM_VIRTUAL_TIMER_IRQ := 27
 PLATFORM_SOURCES += platform/mediatek/MT6985/entropy.c
 PLATFORM_FLAGS += -DLK_PLATFORM_SECURE_RNG
+PLATFORM_SOURCES += platform/mediatek/MT6985/ufs.c platform/mediatek/MT6985/ufs_resources.c

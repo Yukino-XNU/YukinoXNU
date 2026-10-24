@@ -65,3 +65,6 @@ struct lk_fdt_resource_request {
  */
 int lk_fdt_root_resources_many(const struct lk_fdt *tree,
                                struct lk_fdt_resource_request *requests, lk_u32 count);
+
+/* Direct children of a named root simple-bus with explicit empty ranges. */
+int lk_fdt_identity_bus_resources(const struct lk_fdt *, const char *, struct lk_fdt_resource_request *);

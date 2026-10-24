@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Boot native XNU from a local virtio HFS disk; never modify the input image."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('image', type=Path)
+    p.add_argument('--firmware', type=Path, required=True)
+    p.add_argument('--disk', type=Path, required=True)
+    p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--read-only', action='store_true')
+    p.add_argument('--high-ram', action='store_true')
+    p.add_argument('--expect-write', action='store_true', help='require test PID 1 write/read/fullsync marker')
+    p.add_argument('--observe', action='store_true', help='capture an unfinished Apple userland boot; does not declare success')
+    p.add_argument('--seconds', type=int, default=45)
+    args = p.parse_args()
+    if ',' in str(args.disk.resolve()) or ',' in str(args.output.resolve()):
+        p.error('QEMU disk/output paths cannot contain commas')
+    if args.disk.is_symlink() or not stat.S_ISREG(args.disk.stat().st_mode):
+        p.error('--disk must be a regular image file')
+    args.output.mkdir(parents=True, exist_ok=True)
+    disk = args.disk.resolve()
+    if not args.read_only:
+        disk = args.output.resolve()/'working-root.hfs'
+        if disk.exists() or disk.is_symlink():
+            p.error('working root already exists; choose a new output directory')
+        subprocess.run(['cp', '--reflink=auto', '--sparse=always', '--', str(args.disk.resolve()), str(disk)], check=True)
+    qemu = ROOT/'build/tools/llvm/usr/bin/qemu-system-aarch64'
+    env = os.environ.copy()
+    env['LD_LIBRARY_PATH'] = str(qemu.parent.parent/'lib/x86_64-linux-gnu')+':'+env.get('LD_LIBRARY_PATH', '')
+    env['TMPDIR'] = str(args.output.resolve())
+    report = {'passed': False, 'hardware_tested': False, 'apple_launchd_started': False,
+              'input_disk_modified': False, 'working_disk': str(disk), 'read_only': args.read_only,
+              'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest()}
+    command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization=on,secure=on', '-cpu', 'max',
+               '-m', '16G' if args.high_ram else '512M', '-smp', '1', '-display', 'none', '-monitor', 'none',
+               '-serial', 'stdio', '-nic', 'none', '-no-reboot', '-bios', str(args.firmware.resolve()),
+               '-global', 'virtio-mmio.force-legacy=false',
+               '-drive', f'file={disk},if=none,id=iosroot,format=raw,readonly={"on" if args.read_only else "off"}',
+               '-device', 'virtio-blk-device,drive=iosroot', '-device',
+               f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
+    output = bytearray()
+    beats = []
+    with (args.output/'kernel.log').open('wb') as log, subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
+        try:
+            deadline = time.monotonic()+args.seconds
+            confirmed = False
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if select.select([proc.stdout], [], [], .1)[0]:
+                    chunk = os.read(proc.stdout.fileno(), 8192)
+                    if not chunk:
+                        break
+                    log.write(chunk); log.flush(); output.extend(chunk)
+                if len(output)>2*1024*1024:
+                    raise ValueError('guest console exceeded diagnostic limit')
+                if not confirmed and b'Volume +/-: select | Power: boot\r\n' in output:
+                    proc.stdin.write(b'\r'); proc.stdin.flush(); confirmed = True
+                count = len(re.findall(rb'Yukino init: timer sleep returned\r+\n', output))
+                if count>len(beats):
+                    beats.append(time.monotonic())
+                if b'MACH Reboot' in output:
+                    break
+                if len(beats)>=2 and not args.observe:
+                    break
+            report['native_block_root_mounted'] = b'BSD root: yukino0' in output and b'hfs: mounted YukinoRoot' in output
+            report['apple_dyld_started'] = b'hello from launchd.1' in output
+            report['apple_launchd_started'] = (b'com.apple.xpc.launchd|' in output and
+                                                b'Darwin Bootstrapper Version' in output and
+                                                b'(system) <Notice>: created' in output)
+            report['shared_cache_parts_attempted'] = len(set(re.findall(
+                rb"map\([^\r\n]*:'(dyld_shared_cache_arm64[^']*)'\)", output)))
+            report['kernel_panicked'] = b'panic(cpu' in output
+            if args.observe:
+                report['observation_only'] = True
+                print('Captured native block-root/userland diagnostics; see kernel.log')
+            else:
+                if (not report['native_block_root_mounted'] or report['kernel_panicked'] or len(beats)<2 or
+                        b'Yukino init: EL0 PID 1 console ready' not in output):
+                    raise ValueError('native disk PID 1 did not complete; see kernel.log')
+                if args.expect_write and b'Yukino init: native block write/read/fullsync passed' not in output:
+                    raise ValueError('native write/fullsync test marker missing')
+                report['native_write_fullsync_verified'] = args.expect_write
+                interval = beats[1]-beats[0]
+                if not 4<=interval<=8:
+                    raise ValueError('native timer did not block for five seconds')
+                report.update(passed=True, el0_pid1_console_verified=True, select_interval_seconds=interval)
+                print('Native HFS block root booted EL0 PID 1 and two real timer sleeps')
+        finally:
+            proc.terminate()
+            try:
+                tail, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill(); tail, _ = proc.communicate()
+            log.write(tail)
+            (args.output/'validation.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

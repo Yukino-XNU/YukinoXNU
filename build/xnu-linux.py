@@ -49,7 +49,14 @@ def patch_series(device_config=None):
 
 
 def bootstrap_sources():
-    return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
+    storage = [ROOT / path for path in ("application/block/io.c", "application/block/gpt.c",
+        "application/virtio/block.c", "application/xnu/kernel_storage.c",
+        "application/include/lk/block.h", "application/include/lk/virtio_block.h",
+        "application/ufs/host.c", "application/ufs/scsi.c", "application/include/lk/ufs.h",
+        "application/include/lk/xnu_storage.h", "application/include/lk/endian.h",
+        "platform/mediatek/MT6985/ufs.c", "platform/mediatek/MT6985/xnu_storage.c",
+        "platform/mediatek/MT6985/include/platform/ufs.h")]
+    return storage + [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
         ROOT / "application/arch/arm64/smccc.S",
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
@@ -240,6 +247,9 @@ def prepare_source():
                       else source / "osfmk/arm64/yukino_trace_vectors.s" if path.name == "kernel_trace_vectors.S"
                       else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
                       else source / "osfmk/arm64/yukino_display.c" if path.name == "xnu_console.c"
+                      else source / "bsd/dev/yukino_storage.c" if path.name == "kernel_storage.c"
+                      else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c")
+                      else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
                       else destination / "smccc.s" if path.suffix == ".S"
                       else destination / path.name)
             if not target.exists() or target.read_bytes() != path.read_bytes():

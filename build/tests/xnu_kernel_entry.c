@@ -36,7 +36,10 @@ static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environmen
     return lk_adt_begin(w, "yukino-entropy") ||
         lk_adt_string(w, "compatible", "mediatek,mt6985-sec-rng") ||
         lk_adt_property(w, "method-fid", &fid, 4) ||
-        lk_adt_property(w, "argument", &argument, 4) || lk_adt_end(w);
+        lk_adt_property(w, "argument", &argument, 4) || lk_adt_end(w) ||
+        lk_adt_begin(w,"yukino-storage") ||
+        lk_adt_string(w,"compatible","qemu,virtio-blk-mmio") ||
+        lk_adt_u64_pair(w,"reg",0x0a000000,0x4000) || lk_adt_end(w);
 }
 #endif
 

@@ -4,6 +4,7 @@
 #include <lk/adt.h>
 #include <lk/secure_rng.h>
 #include <platform/display.h>
+#include <platform/ufs.h>
 #endif
 
 int mt6985_xnu_resources(const struct lk_fdt *tree, struct lk_xnu_io *io)
@@ -34,10 +35,11 @@ int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
 {
     struct lk_secure_rng_config rng;
     struct mt6985_display_resources display;
+    struct lk_memory_range ufs;
     if (!env || !env->random_seed || !env->framebuffer ||
         lk_simplefb_validate(env->framebuffer) ||
         lk_platform_secure_rng_config(env->tree, &rng) ||
-        mt6985_display_resources(env->tree, &display)) return -1;
+        mt6985_display_resources(env->tree, &display) || mt6985_ufs_resources(env->tree,&ufs)) return -1;
     const struct lk_framebuffer *fb = env->framebuffer;
     if (lk_adt_begin(w, "yukino-entropy") ||
         lk_adt_string(w, "compatible", "mediatek,mt6985-sec-rng") ||
@@ -58,6 +60,10 @@ int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
             registers[i * 16 + j] = banks[i].base >> (j * 8);
             registers[i * 16 + 8 + j] = banks[i].size >> (j * 8);
         }
-    return lk_adt_property(w, "display-reg", registers, sizeof(registers)) || lk_adt_end(w);
+    lk_u32 read_only=1;
+    return lk_adt_property(w, "display-reg", registers, sizeof(registers)) || lk_adt_end(w) ||
+        lk_adt_begin(w,"yukino-storage") || lk_adt_string(w,"compatible","mediatek,mt6985-ufshci") ||
+        lk_adt_u64_pair(w,"reg",ufs.base,ufs.size) ||
+        lk_adt_property(w,"read-only",&read_only,sizeof(read_only)) || lk_adt_end(w);
 }
 #endif

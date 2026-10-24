@@ -26,17 +26,22 @@ static void platform_handoff(const struct lk_fdt *tree)
     assert(!lk_adt_lookup(data, size, "/yukino-framebuffer", "display-reg", &value, &length));
     assert(length == 112 && lk_read_le64(value) == 0x14402000 &&
            lk_read_le64((const unsigned char *)value + 96) == 0x14602000);
+    assert(!lk_adt_lookup(data, size, "/yukino-storage", "reg", &value, &length));
+    assert(length == 16 && lk_read_le64(value) == 0x112b0000 &&
+           lk_read_le64((const unsigned char *)value + 8) == 0x2300);
+    assert(!lk_adt_lookup(data, size, "/yukino-storage", "read-only", &value, &length));
+    assert(length == 4 && lk_read_le32(value) == 1);
     env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
     env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
-    puts("Captured FDT -> XNU firmware entropy/display ADT and missing-input refusal passed; no MMIO");
+    puts("Captured FDT -> XNU firmware entropy/display/storage ADT and missing-input refusal passed; no MMIO");
 }
 #endif
 
 static unsigned char blob[1024];
 static unsigned at;
-static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0status\0";
+static const char names[] = "#address-cells\0#size-cells\0compatible\0reg\0status\0ranges\0";
 enum { SIZE = sizeof("#address-cells"), COMPAT = SIZE + sizeof("#size-cells"),
-       REG = COMPAT + sizeof("compatible"), STATUS = REG + sizeof("reg") };
+       REG = COMPAT + sizeof("compatible"), STATUS = REG + sizeof("reg"), RANGES = STATUS + sizeof("status") };
 static void be(unsigned offset, lk_u32 value)
 {
     for (unsigned i = 0; i < 4; ++i) blob[offset + i] = value >> (24 - i * 8);
@@ -74,6 +79,35 @@ static unsigned fixture(unsigned mode)
     be(20, 17); be(24, 16); be(32, sizeof(names)); be(36, strings - 56);
     return at;
 }
+static void identity_bus_test(void)
+{
+    for (unsigned mode=0;mode<8;++mode) {
+        memset(blob,0,sizeof(blob));at=56;begin("");
+        const unsigned char two[4]={0,0,0,2},three[4]={0,0,0,3};
+        property(0,two,4);property(SIZE,two,4);
+        for (unsigned n=0;n<(mode==6 ? 2U:1U);++n) {
+            begin(mode==7 ? "other":"soc");
+            property(0,mode==4 ? three:two,4);property(SIZE,two,4);
+            property(COMPAT,mode==5 ? "not-a-bus!":"simple-bus",11);
+            if (mode!=1) property(RANGES,two,mode==2 ? 4:0);
+            if (mode==3) property(STATUS,"disabled",9);
+            begin("storage@112b0000");property(COMPAT,"test,storage",13);
+            unsigned char reg[16]={0,0,0,0,0x11,0x2b,0,0,0,0,0,0,0,0,0x23,0};
+            property(REG,reg,sizeof(reg));token(2);token(2);
+        }
+        token(2);token(9);unsigned strings=at;memcpy(blob+at,names,sizeof(names));at+=sizeof(names);
+        be(0,0xd00dfeed);be(4,at);be(8,56);be(12,strings);be(16,40);
+        be(20,17);be(24,16);be(32,sizeof(names));be(36,strings-56);
+        struct lk_fdt tree;assert(!lk_fdt_open(blob,at,&tree));
+        struct lk_memory_range reg={0xaaaa,0xbbbb};
+        struct lk_fdt_resource_request q={.compatible="test,storage",.first_address=0x112b0000,
+            .ranges=&reg,.capacity=1};
+        int error=lk_fdt_identity_bus_resources(&tree,"soc",&q);
+        if (!mode) assert(!error && q.count==1 && reg.base==0x112b0000 && reg.size==0x2300);
+        else assert(error && !q.count && reg.base==0xaaaa && reg.size==0xbbbb);
+    }
+}
+
 static void apple_tree(struct lk_xnu_io io)
 {
     unsigned char data[2048]; struct lk_adt_writer w; lk_u32 size, length; const void *value;
@@ -113,6 +147,7 @@ int main(int argc, char **argv)
         puts("Captured MT6985 FDT resources and Apple bus translation verified (no MMIO)"); return 0;
     }
     assert(argc == 1);
+    identity_bus_test();
     for (unsigned mode = 0; mode < 6; ++mode) {
         unsigned size = fixture(mode); assert(!lk_fdt_open(blob, size, &tree));
         memset(&io, 0xa5, sizeof(io)); int status = mt6985_xnu_resources(&tree, &io);

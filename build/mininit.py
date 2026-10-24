@@ -112,9 +112,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "out/xnu/user/init")
     parser.add_argument("--clang", type=Path, default=ROOT / "build/tools/llvm/usr/lib/llvm-18/bin/clang")
+    parser.add_argument("--source", type=Path, default=ROOT / "xnu/user/init.S")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    source = ROOT / "xnu/user/init.S"
+    source = args.source.resolve()
     obj = args.output.with_suffix(".o")
     subprocess.run([str(args.clang), "--target=arm64-apple-macos13.5", "-c", str(source), "-o", str(obj)], check=True)
     image = executable(obj.read_bytes())
