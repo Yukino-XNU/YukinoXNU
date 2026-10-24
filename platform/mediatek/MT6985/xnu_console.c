@@ -1,4 +1,5 @@
 #include <lk/xnu_console.h>
+#include <lk/xnu_trace.h>
 #include <platform/display.h>
 #include <libsa/string.h>
 #include <pexpert/device_tree.h>
@@ -31,13 +32,41 @@ int yukino_display_prepare(yukino_console_mapper map)
 
 int yukino_display_activate(const struct lk_framebuffer *fb)
 {
+    yukino_trace_stage(0x31);
+    if (yukino_trace_active()) {
+        volatile lk_u32 *banks[] = {view.ovl,view.dsi,view.mutex,view.ovl_mutex,
+            view.side_mutex,view.side_ovl_mutex,view.side_ovl};
+        const lk_u32 offsets[] = {0x0c,0x0c,0x30,0x30,0x30,0x30,0x0c};
+        for (unsigned i = 0; i < 7; ++i) {
+            yukino_trace_stage(0x40 + i);
+            lk_u32 value = banks[i][offsets[i] / 4];
+            yukino_trace_values(0xfb, i, (lk_uptr)banks[i] + offsets[i], value);
+        }
+    }
     const struct lk_memory_range reservation = {fb->base, fb->size};
     struct lk_framebuffer actual;
-    if (mt6985_display_capture(&view, &reservation, &scanout)) return -1;
+    int status = mt6985_display_capture(&view, &reservation, &scanout);
+    if (status) {
+        yukino_trace_values(0xfb, 0x31, (lk_u64)status, scanout.refusal);
+        return -1;
+    }
+    yukino_trace_stage(0x32);
     actual = scanout.framebuffer;
-    if (actual.width != fb->width && mt6985_display_canvas(&scanout, fb->width, fb->height, &actual)) return -1;
+    if (actual.width != fb->width) {
+        status = mt6985_display_canvas(&scanout, fb->width, fb->height, &actual);
+        if (status) {
+            yukino_trace_values(0xfb, 0x32, (lk_u64)status, scanout.refusal);
+            return -1;
+        }
+    }
+    yukino_trace_stage(0x33);
     if (actual.base != fb->base || actual.width != fb->width || actual.height != fb->height ||
-        actual.stride != fb->stride || actual.format != fb->format) return -1;
+        actual.stride != fb->stride || actual.format != fb->format) {
+        yukino_trace_values(0xfb, 0x33, (lk_u64)actual.width << 32 | actual.height,
+            (lk_u64)actual.stride << 32 | actual.format);
+        return -1;
+    }
+    yukino_trace_stage(0x34);
     return 0;
 }
 

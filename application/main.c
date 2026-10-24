@@ -54,6 +54,11 @@ static void xnu_early_trace(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
     line[sizeof("YukinoXNU: XNU early stage=")-1] = "0123456789abcdef"[(stage >> 4) & 15];
     line[sizeof("YukinoXNU: XNU early stage=")] = "0123456789abcdef"[stage & 15];
     lk_simplefb_puts(line, &framebuffer_console);
+    if (stage >= 0xfb && stage <= 0xfd) {
+        char values[] = "A=0000000000000000 B=0000000000000000 C=0000000000000000\n";
+        trace_hex(values+2, esr); trace_hex(values+21, elr); trace_hex(values+40, far);
+        lk_simplefb_puts(values, &framebuffer_console);
+    }
     if (stage == 0xff) {
         char fault[] = "ESR=0000000000000000 ELR=0000000000000000 FAR=0000000000000000\n";
         trace_hex(fault+4, esr); trace_hex(fault+25, elr); trace_hex(fault+46, far);

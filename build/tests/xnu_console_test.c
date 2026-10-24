@@ -14,6 +14,10 @@ static struct lk_framebuffer fb;
 static struct lk_memory_range regs[7];
 static unsigned char *pixel_mapping;
 static int present_node = 1, scenario, maps;
+void yukino_trace_stage(unsigned stage) { assert(!yukino_console_stage(stage)); }
+void yukino_trace_values(unsigned stage, lk_u64 a, lk_u64 b, lk_u64 c)
+{ assert(!yukino_console_stage(stage)); (void)a; (void)b; (void)c; }
+int yukino_trace_active(void) { return 1; }
 
 int SecureDTLookupEntry(DTEntry parent, const char *name, DTEntry *node)
 {

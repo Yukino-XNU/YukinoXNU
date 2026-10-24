@@ -21,6 +21,11 @@ int lk_xnu_trace_build(void *, const struct lk_xnu_trace_config *,
                        const struct lk_memory_map *, struct lk_memory_range, lk_u64);
 void yukino_trace_begin(const void *);
 void yukino_trace_stage(unsigned);
+void yukino_trace_values(unsigned, lk_u64, lk_u64, lk_u64);
+int yukino_trace_active(void);
+int yukino_trace_translation(lk_u64, lk_u64, unsigned, int);
+void yukino_trace_fault_enter(void);
+void yukino_trace_fault_leave(void);
 void yukino_trace_disable(void);
 void yukino_trace_putc(char);
 #endif

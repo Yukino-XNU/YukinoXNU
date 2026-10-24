@@ -36,6 +36,48 @@ class LinuxXnuTests(unittest.TestCase):
             for scenario in ("normal", "collision"):
                 subprocess.run([str(binary), scenario], check=True, capture_output=True, env=env)
 
+    def test_bootstrap_helpers_use_integer_registers(self):
+        spec = importlib.util.spec_from_file_location("target_cc", ROOT / "build/linux/target-cc.py")
+        wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wrapper)
+        directory = ROOT / "out/tests/xnu-linux/libkern/yukino"
+        directory.mkdir(parents=True, exist_ok=True)
+        source = directory / "display.c"
+        source.write_bytes((ROOT / "platform/mediatek/MT6985/display.c").read_bytes())
+        args = wrapper.arguments(["-O2", "-ffreestanding", "-c", str(source),
+                                  "-I" + str(ROOT / "application/include"),
+                                  "-I" + str(ROOT / "platform/mediatek/MT6985/include"),
+                                  "-o", str(directory / "display.o")])
+        self.assertIn("-mgeneral-regs-only", args)
+        self.assertIn("-mstrict-align", args)
+        self.assertNotIn("-mgeneral-regs-only", wrapper.arguments(["-c", "kernel_math.c"]))
+        llvm = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
+        if not (llvm / "clang").is_file(): self.skipTest("toolchain unavailable")
+        subprocess.run([str(llvm / "clang"), *args], check=True, capture_output=True)
+        assembly = subprocess.check_output([str(llvm / "llvm-objdump"), "-d", str(directory / "display.o")], text=True)
+        self.assertNotRegex(assembly, r"\b[qv][0-9]+\b")
+
+    def test_console_trace_system_instructions_survive_macho(self):
+        spec = importlib.util.spec_from_file_location("target_cc", ROOT / "build/linux/target-cc.py")
+        wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wrapper)
+        directory = ROOT / "out/tests/xnu-linux/osfmk/arm64"
+        directory.mkdir(parents=True, exist_ok=True)
+        source = directory / "yukino_trace.c"
+        source.write_bytes((ROOT / "application/xnu/kernel_trace.c").read_bytes())
+        llvm = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
+        if not (llvm / "clang").is_file(): self.skipTest("toolchain unavailable")
+        obj = directory / "trace.o"
+        args = wrapper.arguments(["-O2", "-ffreestanding", "-c", str(source),
+                                  "-I" + str(ROOT / "application/include"), "-o", str(obj)])
+        subprocess.run([str(llvm / "clang"), *args], check=True, capture_output=True)
+        assembly = subprocess.check_output([str(llvm / "llvm-objdump"), "-d", str(obj)], text=True)
+        self.assertRegex(assembly, r"at\s+s1e1r")
+        self.assertRegex(assembly, r"at\s+s1e1w")
+        self.assertGreaterEqual(assembly.count("PAR_EL1"), 2)
+        self.assertGreaterEqual(len(__import__("re").findall(r"\bisb\b", assembly)), 4)
+        self.assertNotRegex(assembly, r"\b[qv][0-9]+\b")
+
     def test_smc32_both_object_formats(self):
         directory = ROOT / "out/tests/xnu-linux"
         directory.mkdir(parents=True, exist_ok=True)

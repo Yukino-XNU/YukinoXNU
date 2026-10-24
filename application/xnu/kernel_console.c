@@ -1,4 +1,5 @@
 #include <lk/xnu_console.h>
+#include <lk/xnu_trace.h>
 #include <libsa/string.h>
 #include <pexpert/device_tree.h>
 #include <machine/machine_routines.h>
@@ -16,7 +17,10 @@ static void present(void *context)
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
-    if (yukino_display_present()) {
+    if (!ready) yukino_trace_stage(0x38);
+    int result = yukino_display_present();
+    if (!ready) yukino_trace_values(0xfb, 0x38, (lk_u64)result, 0);
+    if (result) {
         present_failed = 1;
         lk_simplefb_set_present(&console, NULL, NULL);
     }
@@ -49,13 +53,18 @@ int yukino_console_activate(void)
 {
     if (ready) return 1;
     if (!prepared) return 0;
-    if (yukino_display_activate(&framebuffer) ||
-        lk_simplefb_bind(&console, &framebuffer, pixels, framebuffer.size, 1)) return -1;
+    yukino_trace_stage(0x30);
+    if (yukino_display_activate(&framebuffer)) return -1;
+    yukino_trace_stage(0x35);
+    if (lk_simplefb_bind(&console, &framebuffer, pixels, framebuffer.size, 1)) return -1;
+    yukino_trace_stage(0x36);
     lk_simplefb_set_present(&console, present, NULL);
-    ready = 1;
+    present_failed = 0;
     lk_simplefb_begin(&console);
+    yukino_trace_stage(0x37);
     lk_simplefb_puts("YukinoXNU: XNU framebuffer console attached\n", &console);
-    if (present_failed) { ready = 0; return -1; }
+    if (present_failed) return -1;
+    ready = 1; /* Only expose this backend after a confirmed first submission. */
     return 1;
 }
 
