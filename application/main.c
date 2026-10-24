@@ -8,6 +8,8 @@
 #include <lk/font.h>
 #include <lk/hardware.h>
 #include <lk/smp.h>
+#include <lk/memu.h>
+#include <lk/xnu.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
@@ -20,6 +22,9 @@ static lk_u32 counter_frequency;
 static lk_u64 boot_ticks, first_frame_us;
 static struct lk_hardware_info hardware;
 static struct lk_smp_result smp_result;
+static struct lk_xnu_boot xnu_boot;
+static struct lk_memu boot_menu;
+static struct lk_memu_entry boot_entry;
 static _Noreturn void main_continue(void);
 
 static lk_u64 trace_phase(const char *name, lk_u64 start)
@@ -186,7 +191,17 @@ static void inspect_fdt(lk_u64 address)
         if (!framebuffer_status) {
             if (overlaps_boot_data((struct lk_memory_range){framebuffer.base, framebuffer.size},
                                     extra, extra_count)) framebuffer_status = -1;
-            if (!framebuffer_status) native_present_needed = 1;
+            if (!framebuffer_status) {
+                /* Native scanout is discovered after the initial memory plan.
+                 * Exclude its entire canvas before any XNU allocation. */
+                if (lk_memory_add_range(memory_map.reserved, &memory_map.reserved_count,
+                        LK_MEMORY_MAX_RESERVED, framebuffer.base, framebuffer.size) ||
+                    lk_memory_finalize(&memory_map)) {
+                    lk_boot_status.memory_status = 1;
+                    lk_puts("YukinoXNU: framebuffer reservation failed; XNU loading disabled\n");
+                }
+                native_present_needed = 1;
+            }
         }
     }
 #endif
@@ -278,7 +293,7 @@ static _Noreturn void main_continue(void)
     lk_u64 exception_level = lk_boot_status.exception_level;
     lk_u64 runtime_sctlr = lk_cpu_enable_icache(exception_level);
     lk_cpu_log_info("main");
-    /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
+    /* Discover exclusions before allocating any XNU RAM. */
     inspect_fdt(lk_boot_status.args[0]);
     /* Console ownership and first paint precede optional CPU reporting. */
     lk_puts(exception_level == 2 ? "YukinoXNU: entered at EL2\n" : "YukinoXNU: entered at EL1\n");
@@ -288,8 +303,20 @@ static _Noreturn void main_continue(void)
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
     report_hardware();
     if (smp_result.requested) lk_smp_report(&smp_result);
-    lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
-    lk_puts("YukinoXNU: awaiting XNU loader\n");
+    lk_boot_status.stage = LK_STAGE_PREPARING_XNU;
+    if (lk_boot_status.memory_status) {
+        xnu_boot = (struct lk_xnu_boot){.status = LK_XNU_NO_MEMORY,
+            .unavailable = "Boot memory ownership unavailable"};
+    } else {
+        struct lk_memory_range source = {lk_boot_status.initrd_start,
+            lk_boot_status.initrd_end - lk_boot_status.initrd_start};
+        lk_xnu_prepare(&memory_map, source, &xnu_boot);
+    }
+    lk_boot_status.candidate_base = xnu_boot.physical_base;
+    lk_boot_status.candidate_size = xnu_boot.size;
+    lk_boot_status.usable_bytes = memory_map.total_usable;
+    lk_boot_status.reserved_ranges = memory_map.reserved_count;
+    lk_debug_event("xnu.prepare.status", (lk_u64)xnu_boot.status);
 #ifdef LK_DIAGNOSTIC_DISPLAY
     if (native_present_needed) {
         lk_simplefb_flush(&framebuffer_console);
@@ -310,12 +337,18 @@ static _Noreturn void main_continue(void)
         lk_puts(" startup_us="); lk_putdec(elapsed); lk_puts("\n");
         lk_debug_event("console.counter_hz", counter_frequency);
     }
-    lk_debug_event("halt.stage", lk_boot_status.stage);
 #ifdef LK_DEBUG
     int pstore_status = lk_pstore_console_check(lk_log_record.text, lk_log_record.length);
     lk_debug_event("pstore.readback.status", (lk_u64)pstore_status);
     /* Redundant recovery frames are for corruption/faults, not every boot. */
     if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
-    lk_halt();
+    /* A successful loader will install its final handoff here. No kernel
+     * work is deferred to the confirm key. Current missing ABI/CPU ownership
+     * keeps the item unavailable even when Mach-O segments were loaded. */
+    boot_entry = (struct lk_memu_entry){.name = "XNU", .unavailable = xnu_boot.unavailable};
+    if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
+    lk_boot_status.stage = LK_STAGE_MENU;
+    lk_debug_event("menu.stage", lk_boot_status.stage);
+    lk_memu_run(&boot_menu);
 }

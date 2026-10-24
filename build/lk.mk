@@ -66,6 +66,7 @@ SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c app
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
+DEPFILES += $(OUT)/build/tests/menu_entry.c.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
@@ -120,6 +121,13 @@ $(OUT)/main-handoff.elf: $(OBJECTS) $(OUT)/build/tests/main_handoff.c.o applicat
 		--wrap=lk_hardware_probe --wrap=lk_platform_smp_config --wrap=lk_smp_handoff $(filter %.o,$^) -o $@
 
 $(OUT)/main-handoff.bin: $(OUT)/main-handoff.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
+$(OUT)/menu.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/menu_entry.c.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs $(filter %.o,$^) -o $@
+
+$(OUT)/menu.bin: $(OUT)/menu.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
 
@@ -197,7 +205,13 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wil
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-test: out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+XNU_TEST_SOURCES := build/tests/xnu_test.c application/xnu/macho.c application/xnu/prepare.c application/memu/state.c application/memory/ranges.c
+out/tests/xnu_test: $(XNU_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_TEST_SOURCES) -o $@
+
+test: out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+	./out/tests/xnu_test
 	./out/tests/runtime_memory_test
 	./out/tests/hardware_test
 	./out/tests/cpu_test
@@ -226,11 +240,12 @@ boot-v2: all
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
+		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
-smoke: out/tests/simplefb_test
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin
+smoke: out/tests/simplefb_test out/tests/xnu_test
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
@@ -240,6 +255,9 @@ smoke: out/tests/simplefb_test
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --smp --cpus 8 $(QEMU_OUT)/smp.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --smp --cpus 4 $(QEMU_OUT)/smp.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --handoff --cpus 8 --framebuffer --dtb out/tests/simplefb.dtb $(QEMU_OUT)/main-handoff.bin
+	python3 build/menu-smoke.py $(QEMU_OUT)/menu.bin
+	./out/tests/xnu_test --payload out/tests/xnu-fixture.macho
+	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --xnu-payload out/tests/xnu-fixture.macho $(QEMU_OUT)/lk.bin
 
 clean:
 	rm -rf -- $(OUT)

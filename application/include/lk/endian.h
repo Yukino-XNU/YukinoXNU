@@ -33,3 +33,8 @@ static inline lk_u32 lk_read_le32(const unsigned char *p)
     }
     return p[0] | ((lk_u32)p[1] << 8) | ((lk_u32)p[2] << 16) | ((lk_u32)p[3] << 24);
 }
+
+static inline lk_u64 lk_read_le64(const unsigned char *p)
+{
+    return lk_read_le32(p) | ((lk_u64)lk_read_le32(p + 4) << 32);
+}

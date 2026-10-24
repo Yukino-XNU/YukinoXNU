@@ -53,7 +53,10 @@ def main():
     parser.add_argument("--framebuffer", action="store_true", help="test the synthetic RAM framebuffer")
     parser.add_argument("--reject-framebuffer", action="store_true", help="test refusal of the overlapping fixture")
     parser.add_argument("--dtb", type=Path, help="QEMU-only DTB fixture")
+    parser.add_argument("--xnu-payload", type=Path, help="synthetic raw Mach-O initrd for the production preparation path")
     args = parser.parse_args()
+    if args.xnu_payload and (args.smp or args.exception or args.handoff or args.framebuffer or args.reject_framebuffer or args.dtb):
+        parser.error("--xnu-payload is an independent production-main fixture")
     if args.smp and (args.exception or args.framebuffer or args.reject_framebuffer or args.dtb or args.handoff):
         parser.error("--smp is an independent fixture")
     if args.handoff and (args.cpus != 8 or not args.framebuffer):
@@ -78,7 +81,7 @@ def main():
     spec = importlib.util.spec_from_file_location("read_log", root / "build/read-log.py")
     decoder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(decoder)
-    prefix = ("handoff" if args.handoff else f"smp{args.cpus}" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
+    prefix = ("xnu-payload" if args.xnu_payload else "handoff" if args.handoff else f"smp{args.cpus}" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
               "overlap" if args.reject_framebuffer else "smoke")
     for level, virt in ((1, "off"), (2, "on")):
         dump = args.image.parent / f"{prefix}-el{level}.ram"
@@ -94,6 +97,8 @@ def main():
                        "-nic", "none", "-kernel", str(args.image.resolve())]
             if args.dtb:
                 command.extend(["-dtb", str(args.dtb.resolve())])
+            if args.xnu_payload:
+                command.extend(["-initrd", str(args.xnu_payload.resolve())])
             proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     env=environment)
             error = None
@@ -147,9 +152,30 @@ def main():
                             "YukinoXNU: platform=qemu name=virt",
                             "YukinoXNU: entry CPU Cortex-A57 affinity=",
                             "YukinoXNU: main CPU Cortex-A57 affinity=",
-                            "YukinoXNU: awaiting XNU loader",
+                            "YukinoXNU boot menu", "XNU [unavailable]",
                             "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
+                if args.xnu_payload:
+                    expected += ("XNU loaded; Apple ADT / boot_args / CPU handoff not ready",)
+                    # Match the diagnostic record, not a copy of the magic in
+                    # code. ABI offsets are independent of host pointer width.
+                    records = []
+                    data = dump.read_bytes()
+                    for offset in range(0, len(data) - 199, 8):
+                        if struct.unpack_from("<Q", data, offset)[0] != 0x4c4b424f4f543031:
+                            continue
+                        fields = struct.unpack_from("<25Q", data, offset)
+                        if fields[8] == 0x40080000 and fields[1] == 4:
+                            records.append(fields)
+                    if len(records) != 1:
+                        raise ValueError("missing production menu boot status")
+                    fields = records[0]
+                    if fields[17] or not fields[22] or fields[23] != 16384 or fields[22] & (0x2000000 - 1):
+                        raise ValueError("production preparation did not claim the image")
+                    if fields[15] <= fields[22] < fields[16]:
+                        raise ValueError("XNU load overwrote its initrd source")
+                else:
+                    expected += ("XNU kernel payload missing",)
                 if args.handoff:
                     expected += ("YukinoXNU: bulk fill bounds passed",
                                  "YukinoXNU: entry CPU Cortex-A57 affinity=0x0000000000000000",
@@ -157,7 +183,7 @@ def main():
                                  "YukinoXNU: CPU cores (DSU)=8 PEs=8", "YukinoXNU: SMP online=8/8 selftest=8/8")
                 else:
                     expected += ("YukinoXNU: CPU cores (hardware)=unknown",)
-                if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
+                if args.debug: expected += ("YukinoXNU: debug menu.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
                                       if not line.startswith("YukinoXNU: debug "))
                 if args.framebuffer:

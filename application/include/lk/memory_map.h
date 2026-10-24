@@ -39,3 +39,9 @@ int lk_memory_finalize(struct lk_memory_map *map);
 /* Select an aligned candidate inside [minimum, maximum), without allocating it. */
 int lk_memory_find(const struct lk_memory_map *map, lk_u64 size, lk_u64 alignment,
                    lk_u64 minimum, lk_u64 maximum, lk_u64 *base);
+
+/* Claim a non-empty interval contained in one usable range. Updates exclusions
+ * and usable accounting atomically; failure leaves the entire map unchanged.
+ * This does not map or write physical RAM. No release/reuse during boot.
+ */
+int lk_memory_claim(struct lk_memory_map *map, struct lk_memory_range range);

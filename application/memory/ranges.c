@@ -92,3 +92,42 @@ int lk_memory_find(const struct lk_memory_map *map, lk_u64 size, lk_u64 alignmen
     }
     return -2;
 }
+
+int lk_memory_claim(struct lk_memory_map *map, struct lk_memory_range range)
+{
+    if (!map || !range.size || range.size > ~(lk_u64)0 - range.base ||
+        map->usable_count > LK_MEMORY_MAX_USABLE || map->bank_count > LK_MEMORY_MAX_BANKS ||
+        map->reserved_count >= LK_MEMORY_MAX_RESERVED || map->total_usable < range.size) return -1;
+    int bank = 0;
+    for (lk_u32 i = 0; i < map->bank_count; ++i)
+        if (lk_memory_range_contains(&map->banks[i], &range)) bank = 1;
+    if (!bank) return -1;
+    lk_u64 end = range.base + range.size;
+    for (lk_u32 i = 0; i < map->reserved_count; ++i) {
+        struct lk_memory_range r = map->reserved[i];
+        if (!r.size || r.size > ~(lk_u64)0 - r.base ||
+            (r.base < end && range.base < r.base + r.size)) return -1;
+    }
+    for (lk_u32 i = 0; i < map->usable_count; ++i) {
+        struct lk_memory_range old = map->usable[i];
+        if (!lk_memory_range_contains(&old, &range)) continue;
+        lk_u64 left = range.base - old.base, right = old.base + old.size - end;
+        if (left && right) {
+            if (map->usable_count == LK_MEMORY_MAX_USABLE) return -1;
+            for (lk_u32 j = map->usable_count; j > i + 1; --j) map->usable[j] = map->usable[j - 1];
+            map->usable[i] = (struct lk_memory_range){old.base, left};
+            map->usable[i + 1] = (struct lk_memory_range){end, right};
+            ++map->usable_count;
+        } else if (left || right) {
+            map->usable[i] = left ? (struct lk_memory_range){old.base, left} :
+                                   (struct lk_memory_range){end, right};
+        } else {
+            for (lk_u32 j = i + 1; j < map->usable_count; ++j) map->usable[j - 1] = map->usable[j];
+            --map->usable_count;
+        }
+        map->reserved[map->reserved_count++] = range;
+        map->total_usable -= range.size;
+        return 0;
+    }
+    return -1;
+}
