@@ -127,6 +127,16 @@ static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
         if (error) {
             printf("YukinoXNU: UFS LUN%u status=%d OCS=%u SCSI=%u sense=%u/%u/%u\n",lun,error,
                 storage.ufs.ocs,storage.ufs.scsi_status,storage.ufs.sense_key,storage.ufs.asc,storage.ufs.ascq);
+            printf("YukinoXNU: UFS CDB=0x%x response=0x%x header1=0x%x header2=0x%x retries=%u sense_format=0x%x valid=%u bytes=%u source=%s\n",
+                storage.ufs.opcode,storage.ufs.response_code,storage.ufs.response_word1,
+                storage.ufs.response_word2,storage.ufs.retries,storage.ufs.sense_format,
+                storage.ufs.sense_valid,storage.ufs.sense_length,
+                storage.ufs.sense_from_request ? "request-sense":"response");
+            if(storage.ufs.sense_length){
+                printf("YukinoXNU: UFS sense raw:");
+                for(unsigned i=0;i<storage.ufs.sense_length;++i)printf(" %02x",storage.ufs.sense[i]);
+                printf("\n");
+            }
             if (!storage.ufs.ready) {
                 struct lk_ufs_snapshot failed;
                 lk_ufs_snapshot(io,&failed);
@@ -191,7 +201,7 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
                 storage.ufs_info.lun_count,storage.ufs_info.enabled_luns);
             unsigned available;
             error=scan_ufs(io,&available);
-            if(!error || (storage.ufs.ready && (available || error!=LK_BLOCK_NOT_FOUND)))
+            if(!error || storage.ufs.ready)
                 return native_error(error);
         }
         printf("YukinoXNU: UFS handshake status=%d host_stage=%u OCS=%u response=0x%x\n",

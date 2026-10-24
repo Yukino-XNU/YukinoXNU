@@ -10,6 +10,9 @@ struct lk_ufs_host {
     struct lk_ufs_snapshot snapshot;
     lk_u32 timeout_us, stage, ocs, scsi_status, response, query_status;
     unsigned char tag, sense_key, asc, ascq;
+    unsigned char response_code, opcode, lun, sense_format, sense_valid, sense_length, sense_from_request;
+    unsigned char sense[18];
+    lk_u32 response_word1, response_word2, retries, transferred;
     int ready;
 };
 struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size; unsigned char lun; };
@@ -47,3 +50,9 @@ enum lk_ufs_probe_mode { LK_UFS_INHERITED=0, LK_UFS_RECOVER=1, LK_UFS_COLD=2 };
 struct lk_ufs_device_info { lk_u32 spec_version, manufacturer, lun_count, enabled_luns; };
 int lk_ufs_read_descriptor(struct lk_ufs_host *,unsigned,unsigned,unsigned char *,lk_u32 *);
 int lk_ufs_read_device_info(struct lk_ufs_host *,struct lk_ufs_device_info *);
+
+/* Normalize fixed (70/71) and descriptor (72/73) sense formats. */
+void lk_ufs_decode_sense(struct lk_ufs_host *,const unsigned char *,unsigned);
+
+/* START STOP UNIT, ACTIVE power condition, UFS device WLUN only; no data-out. */
+int lk_ufs_device_activate(struct lk_ufs_host *);

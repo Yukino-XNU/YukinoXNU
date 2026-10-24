@@ -81,19 +81,47 @@ static int allowed(const unsigned char *c,unsigned n,lk_u32 size)
     default: return 0;
     }
 }
+/* Native adaptation of Linux scsi_normalize_sense(), MiCode corot-t-oss
+ * cb2ab59a621b, drivers/scsi/scsi_common.c (GPL-2.0).
+ * Do not infer NO SENSE from an absent or truncated CHECK CONDITION payload. */
+void lk_ufs_decode_sense(struct lk_ufs_host *h,const unsigned char *data,unsigned length)
+{
+    if(!h)return;
+    h->sense_key=h->asc=h->ascq=h->sense_valid=h->sense_format=h->sense_length=h->sense_from_request=0;
+    memset(h->sense,0,sizeof(h->sense));
+    if(!data || !length)return;
+    if(length>sizeof(h->sense))length=sizeof(h->sense);
+    memcpy(h->sense,data,length);h->sense_length=(unsigned char)length;
+    h->sense_format=data[0]&0x7f;
+    if(h->sense_format==0x72 || h->sense_format==0x73){
+        if(length<4)return;
+        h->sense_key=data[1]&15;h->asc=data[2];h->ascq=data[3];
+    }else if(h->sense_format==0x70 || h->sense_format==0x71){
+        if(length<3)return;
+        h->sense_key=data[2]&15;
+        if(length>7 && length>8U+data[7])length=8U+data[7];
+        if(length>12)h->asc=data[12];
+        if(length>13)h->ascq=data[13];
+    }else return;
+    h->sense_valid=1;
+}
 static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
                      void *out,lk_u32 count,int management,const unsigned char *query)
 {
-    if(!h || !h->ready || lun>7 || count>MAX_IO || (count && !out))return LK_BLOCK_INVALID;
+    int query_command=management>=2 && management<=4;
+    if(!h || !h->ready || (lun>7 && !(management==5 && lun==0xd0)) || count>MAX_IO || (count && !out))return LK_BLOCK_INVALID;
     if(!management && !allowed(cdb,cdb_len,count))return LK_BLOCK_READ_ONLY;
-    h->ocs=15;h->scsi_status=0;h->sense_key=0;h->asc=0;h->ascq=0;h->response=0;h->query_status=0;
+    h->ocs=15;h->scsi_status=0;h->response=h->query_status=0;
+    h->response_code=0;h->response_word1=h->response_word2=h->transferred=0;
+    h->opcode=cdb_len ? cdb[0]:0;h->lun=lun;
+    lk_ufs_decode_sense(h,0,0);
     unsigned char *mem=h->io.memory,*req=mem+UCD,*rsp=mem+RESPONSE;
     if(rd(h,0x58) || rd(h,0x78)){h->ready=0;return LK_BLOCK_BUSY;}
     memset(mem,0,32);memset(req,0,1024+4*16);
-    req[0]=management==1 ? 0:management ? 0x16:1;req[1]=count ? 0x40:0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
+    req[0]=management==1 ? 0:query_command ? 0x16:1;req[1]=count ? 0x40:0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
     for(unsigned i=0;i<4;++i)req[12+i]=(unsigned char)(count>>(24-i*8));
     if(cdb_len)memcpy(req+16,cdb,cdb_len);
-    if(management>=2){
+    if(query_command){
         /* Management is limited to fDeviceInit and descriptor reads. */
         req[5]=management==2 ? 0x81:1;
         req[12]=management==2 ? 6:5;req[13]=1;
@@ -123,13 +151,14 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
     if(count)sync(h,DATA,count,1);
     h->stage=6;
     h->ocs=lk_read_le32(mem+8)&0xff;h->scsi_status=rsp[7];h->response=lk_read_le32(rsp);
-    h->sense_key=0;h->asc=0;h->ascq=0;
+    h->response_code=rsp[6];h->response_word1=lk_read_be32(rsp+4);
+    h->response_word2=lk_read_be32(rsp+8);
     lk_u32 interrupts=rd(h,0x20);
     if(interrupts&1)wr(h,0x20,1);
-    if(h->ocs || (interrupts&FATAL_IS) || rsp[0]!=(management==1 ? 0x20:management ? 0x36:0x21) || rsp[2]!=lun || rsp[3]!=req[3] || (management<2 && rsp[6])){
+    if(h->ocs || (interrupts&FATAL_IS) || rsp[0]!=(management==1 ? 0x20:query_command ? 0x36:0x21) || rsp[2]!=lun || rsp[3]!=req[3]){
         h->ready=0;return LK_BLOCK_IO;
     }
-    if(management>=2){
+    if(query_command){
         h->query_status=rsp[6];
         if(h->query_status)return LK_BLOCK_UNSUPPORTED;
         if(rsp[12]!=req[12] || rsp[13]!=req[13] || rsp[14]!=req[14] || rsp[15]!=req[15]){
@@ -139,13 +168,25 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         h->stage=7;return 0;
     }
     if(h->scsi_status){
-        unsigned length=(unsigned)rsp[32]<<8 | rsp[33];
-        if(length>=14 && length<=18){h->sense_key=rsp[36]&15;h->asc=rsp[46];h->ascq=rsp[47];}
+        unsigned segment=(unsigned)rsp[10]<<8|rsp[11];
+        unsigned length=(unsigned)rsp[32]<<8|rsp[33];
+        /* CHECK CONDITION is a completed SCSI command, not a failed HCI.
+         * Linux ufshcd uses the low SCSI-status byte even if response!=0. */
+        if(segment>=2 && segment<=512-32 && length<=segment-2)
+            lk_ufs_decode_sense(h,rsp+34,length);
         return LK_BLOCK_IO;
     }
-    /* A successful short read is not a full block read. */
-    if((rsp[1]&0x60) || lk_read_be32(rsp+12))return LK_BLOCK_IO;
-    if(count)memcpy(out,mem+DATA,count);
+    if(h->response_code)return LK_BLOCK_IO; /* never accept failed response as data */
+    lk_u32 residual=lk_read_be32(rsp+12),received=count;
+    if((rsp[1]&0x40) || residual>count || (!(rsp[1]&0x20) && residual))return LK_BLOCK_IO;
+    if(rsp[1]&0x20){
+        /* INQUIRY / REQUEST SENSE use allocation lengths. Short metadata
+         * is valid; READ and capacity commands must still return all data. */
+        if(!cdb_len || (cdb[0]!=3 && cdb[0]!=0x12))return LK_BLOCK_IO;
+        received-=residual;
+    }
+    if(received)memcpy(out,mem+DATA,received);
+    h->transferred=received;
     h->stage=7;return 0;
 }
 
@@ -204,4 +245,15 @@ int lk_ufs_read_device_info(struct lk_ufs_host *h,struct lk_ufs_device_info *inf
         if(data[3])info->enabled_luns|=1U<<lun;
     }
     return info->enabled_luns ? 0:LK_BLOCK_NOT_FOUND;
+}
+
+int lk_ufs_device_activate(struct lk_ufs_host *h)
+{
+    if(!h || !h->ready)return LK_BLOCK_INVALID;
+    const unsigned char active[6]={0x1b,0,0,0,0x10,0};
+    for(unsigned attempt=0;attempt<8;++attempt){
+        int error=transfer(h,0xd0,active,6,0,0,5,0);
+        if(!error || !h->ready || !h->sense_valid || h->sense_key!=6)return error;
+    }
+    return LK_BLOCK_TIMEOUT;
 }

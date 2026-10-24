@@ -17,7 +17,10 @@ struct model {
     unsigned uics,queries,nops,flag_reads,startups,resets,reset_low;
     unsigned startup_failures;int duplicate_startup,bad_descriptor,unsupported_descriptor,startup_error_up;
     int uic_hang,uic_result,uic_fatal,uic_no_async,uic_line_reset,refclk_hang,firmware_fail,reset_hang,device_stuck;
-    unsigned writes,commands,unit_attention;
+    unsigned writes,commands,unit_attention,waiting,busy;
+    int target_response,descriptor_sense,no_autosense,malformed_sense,cap16_illegal,read16_illegal,permanent_busy,needs_start;
+    unsigned power_commands;
+    unsigned char pending_sense[18];
     int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished,task_stop_hang;
 };
 static struct model *firmware_model;
@@ -44,6 +47,22 @@ static unsigned char *pointer(struct model *m,lk_u64 address,unsigned bytes)
 static lk_u32 rd(void *context,lk_u32 reg)
 {
     struct model *m=context; assert(!(reg&3) && reg<sizeof(m->regs));return m->regs[reg/4];
+}
+static void scsi_condition(struct model *m,unsigned char *rsp,unsigned key,unsigned asc,unsigned ascq)
+{
+    rsp[7]=2;rsp[6]=m->target_response ? 1:0;
+    memset(m->pending_sense,0,18);
+    if(m->descriptor_sense){
+        m->pending_sense[0]=0x72;m->pending_sense[1]=key;
+        m->pending_sense[2]=asc;m->pending_sense[3]=ascq;
+    }else{
+        m->pending_sense[0]=0x70;m->pending_sense[2]=key;
+        m->pending_sense[7]=10;m->pending_sense[12]=asc;m->pending_sense[13]=ascq;
+    }
+    if(!m->no_autosense){
+        rsp[11]=20;rsp[33]=m->malformed_sense ? 255:18;
+        memcpy(rsp+34,m->pending_sense,18);
+    }
 }
 static void wr(void *context,lk_u32 reg,lk_u32 n)
 {
@@ -116,10 +135,21 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
         else {assert(cmd[12]==5 && cmd[5]==1);
             be32(rsp+20,m->device_stuck || m->flag_reads ? 1:0);
             if(m->flag_reads)--m->flag_reads;}
-    }else if(cmd[2]!=2 || m->unit_attention){
-        rsp[7]=2;rsp[11]=20;rsp[33]=18;rsp[34]=0x70;
-        rsp[36]=m->unit_attention ? 6:5;
-        if(m->unit_attention)--m->unit_attention;
+    }else if(cmd[2]==0xd0){
+        assert(cmd[16]==0x1b && cmd[20]==0x10 && !expected);
+        ++m->power_commands;m->needs_start=0;
+    }else if(cmd[2]!=2){scsi_condition(m,rsp,5,0x25,0);
+    }else if(cmd[16]!=3 && m->unit_attention){
+        --m->unit_attention;scsi_condition(m,rsp,6,0x29,0);
+    }else if(cmd[16]!=3 && (m->busy || m->permanent_busy)){
+        if(m->busy)--m->busy;
+        rsp[7]=8;
+    }else if(cmd[16]!=3 && m->needs_start){
+        scsi_condition(m,rsp,2,4,2);
+    }else if(cmd[16]!=3 && m->waiting){
+        --m->waiting;scsi_condition(m,rsp,2,4,1);
+    }else if((cmd[16]==0x9e && m->cap16_illegal) || (cmd[16]==0x88 && m->read16_illegal)){
+        scsi_condition(m,rsp,5,0x20,0);
     }else if(expected){
         unsigned entries=lk_read_le32(tr+28)&0xffff;
         unsigned char *prdt=cmd+(lk_read_le32(tr+28)>>16)*4;
@@ -129,14 +159,17 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
             unsigned char *e=prdt+i*16;unsigned count=lk_read_le32(e+12)+1;
             assert(count && count<=0x40000);
             unsigned char *data=pointer(m,lk_read_le64(e),count);
-            assert(cmd[16]==0x9e || cmd[16]==0x88);
-            if(cmd[16]==0x9e){
+            assert(cmd[16]==0x9e || cmd[16]==0x88 || cmd[16]==0x25 || cmd[16]==0x28 || cmd[16]==3);
+            if(cmd[16]==3){assert(expected==18);memcpy(data,m->pending_sense,18);
+                if(m->descriptor_sense){rsp[1]|=0x20;be32(rsp+12,10);}
+            }else if(cmd[16]==0x25){assert(expected==8);be32(data,0x1fffff);be32(data+4,4096);
+            }else if(cmd[16]==0x9e){
                 assert(cmd[17]==0x10 && expected==32 && cmd[29]==32);
                 /* >4 GiB LUN, physical sector 4096. */
                 memset(data,0,count);be32(data+4,0x1fffff);be32(data+8,4096);
             }else{
-                lk_u64 lba=(lk_u64)lk_read_be32(cmd+18)<<32|lk_read_be32(cmd+22);
-                assert(expected==lk_read_be32(cmd+26)*4096);
+                lk_u64 lba=cmd[16]==0x28 ? lk_read_be32(cmd+18):(lk_u64)lk_read_be32(cmd+18)<<32|lk_read_be32(cmd+22);
+                assert(expected==(cmd[16]==0x28 ? ((unsigned)cmd[23]<<8|cmd[24]):lk_read_be32(cmd+26))*4096);
                 for(unsigned j=0;j<count;++j)data[j]=(unsigned char)(lba+total+j);
             }
             total+=count;
@@ -245,6 +278,47 @@ static void link_tests(struct model *m)
     io=fixture(m);m->regs[0x28/4]=1;
     assert(mt6985_ufs_prepare(&io,&ao,&pdn,&s,1)==LK_BLOCK_UNSUPPORTED && !m->writes);
 }
+static void scsi_tests(struct model *m)
+{
+    struct lk_dma_io io=fixture(m);struct lk_ufs_host h;struct lk_ufs_device dev;struct lk_block disk;
+    assert(lk_ufs_device_activate(0)==LK_BLOCK_INVALID);
+    const unsigned char fixed[]={0xf0,0,6,0,0,0,0,10,0,0,0,0,0x29,0};
+    const unsigned char descriptor[]={0x72,2,4,1,0,0,0,0};
+    lk_ufs_decode_sense(&h,fixed,sizeof(fixed));
+    assert(h.sense_valid && h.sense_format==0x70 && h.sense_key==6 && h.asc==0x29);
+    lk_ufs_decode_sense(&h,descriptor,sizeof(descriptor));
+    assert(h.sense_valid && h.sense_key==2 && h.asc==4 && h.ascq==1);
+    lk_ufs_decode_sense(&h,descriptor,2);assert(!h.sense_valid);
+    lk_ufs_decode_sense(&h,0,0);assert(!h.sense_valid && !h.sense_length);
+    assert(!lk_ufs_open_inherited(&h,&io));
+    m->target_response=1;m->unit_attention=1;
+    const unsigned char tur[6]={0};
+    assert(lk_ufs_scsi_read(&h,2,tur,6,0,0)==LK_BLOCK_IO && h.ready && h.response_code==1 &&
+        h.scsi_status==2 && h.sense_valid && h.sense_key==6 && h.asc==0x29);
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && !m->resets);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));
+    m->descriptor_sense=1;m->unit_attention=3;m->target_response=1;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && h.ready && !m->resets && m->commands==5);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));
+    m->no_autosense=1;m->unit_attention=1;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && m->commands==4 && h.ready);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));
+    m->descriptor_sense=1;m->no_autosense=1;m->unit_attention=1;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && m->commands==4 && h.ready);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));
+    m->malformed_sense=1;m->unit_attention=1;
+    assert(lk_ufs_scsi_read(&h,2,tur,6,0,0)==LK_BLOCK_IO && h.ready && !h.sense_valid);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->waiting=3;m->busy=2;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && m->ticks>=500000 && !m->resets);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->needs_start=1;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && m->power_commands==1 && !m->resets);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->permanent_busy=1;
+    assert(lk_ufs_device_open(&h,2,&dev,&disk)==LK_BLOCK_TIMEOUT && h.ready && !m->resets);
+    io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->cap16_illegal=1;m->read16_illegal=1;
+    assert(!lk_ufs_device_open(&h,2,&dev,&disk) && disk.count==0x200000 && disk.size==4096);
+    unsigned char data[4096];assert(!disk.read(disk.context,123,1,data) && data[0]==123);
+    assert(lk_ufs_device_open(&h,1,&dev,&disk)==LK_BLOCK_IO && h.ready && h.sense_key==5 && h.asc==0x25);
+}
 int main(void)
 {
     struct model m={.dma=aligned_alloc(4096,LK_UFS_DMA_BYTES),
@@ -262,6 +336,8 @@ int main(void)
     assert(disk.read(disk.context,disk.count,1,data)==LK_BLOCK_INVALID);
     unsigned before=m.commands;unsigned char forbidden[16]={0x8a};
     assert(lk_ufs_scsi_read(&host,2,forbidden,16,data,4096)==LK_BLOCK_READ_ONLY && before==m.commands);
+    unsigned char power[6]={0x1b,0,0,0,0x10,0};
+    assert(lk_ufs_scsi_read(&host,0,power,6,0,0)==LK_BLOCK_READ_ONLY && before==m.commands);
     /* A nonexistent LUN is a SCSI failure, not a fatal host error. */
     assert(lk_ufs_device_open(&host,1,&device,&disk)==LK_BLOCK_IO && host.ready && host.sense_key==5);
     m.bad_tag=1;unsigned char tur[6]={0};assert(lk_ufs_scsi_read(&host,2,tur,6,NULL,0)==LK_BLOCK_IO && !host.ready);
@@ -290,7 +366,7 @@ int main(void)
     m.regs[0x28/4]=1;
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
-    link_tests(&m);
+    link_tests(&m);scsi_tests(&m);
     free(data);free(m.dma);free(m.device_dma);
-    puts("UFS DMA visibility, NOP/device-init, MT6985 clocks/resume/cold recovery, UIC errors/timeouts, queue ownership and read-only tests passed");
+    puts("UFS DMA/ownership, MT6985 cold probe, SCSI response/sense formats, unit attention/readiness retries, request-sense, power activation and read-only tests passed");
 }
