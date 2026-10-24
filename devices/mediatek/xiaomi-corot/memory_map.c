@@ -165,16 +165,6 @@ int lk_device_memory_discover(const struct lk_fdt *tree,
     return lk_memory_finalize(map);
 }
 
-int lk_device_memory_candidate(const struct lk_memory_map *map, struct lk_memory_range *range)
-{
-    if (!range) return -1;
-    lk_u64 base;
-    lk_u64 size = 64ULL * 1024 * 1024;
-    int status = lk_memory_find(map, size, 2ULL * 1024 * 1024, 0, ~(lk_u64)0, &base);
-    if (!status) *range = (struct lk_memory_range){base, size};
-    return status;
-}
-
 #ifdef LK_DIAGNOSTIC_RAMOOPS
 /* Installed corot Android 13 / 5.15 firmware profile, read back 2026-10-23.
  * ECC=0, record=0x1000, console=0x40000, ftrace=0x1000, pmsg=0x10000.

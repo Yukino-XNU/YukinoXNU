@@ -176,7 +176,11 @@ int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *resul
         if (cpu->cpu_on || (state != LK_SMP_READY && state != LK_SMP_DONE) ||
             !identity_valid(i, primary)) continue;
         ++result->online;
-        if (state == LK_SMP_DONE && cpu->checksum == checksum(cpu->target)) ++result->passed;
+        result->online_mask |= 1U << i;
+        if (state == LK_SMP_DONE && cpu->checksum == checksum(cpu->target)) {
+            ++result->passed;
+            result->passed_mask |= 1U << i;
+        }
     }
     return result->passed == config->count ? 0 : -1;
 }
@@ -187,11 +191,11 @@ void lk_smp_report(const struct lk_smp_result *result)
         volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[i];
         lk_u32 state = state_of(cpu);
         lk_puts("YukinoXNU: cpu"); lk_putdec(i); lk_puts(" ");
-        if (!cpu->cpu_on && state == LK_SMP_DONE && identity_valid(i, result->primary)) {
+        if (result->online_mask & (1U << i)) {
             lk_puts(((cpu->midr >> 24) & 255) == 0x41 ? lk_cpu_arm_part((cpu->midr >> 4) & 4095) : "unknown CPU");
             lk_puts(" MPIDR="); lk_puthex(cpu->mpidr & LK_MPIDR_AFFINITY_MASK);
             lk_puts(" EL"); lk_putdec(cpu->exception_level);
-            lk_puts(cpu->checksum == checksum(cpu->target) ?
+            lk_puts(result->passed_mask & (1U << i) ?
                     " test=pass\n" : " test=FAIL\n");
         } else {
             lk_puts("CPU_ON="); lk_puthex((lk_u64)cpu->cpu_on);
@@ -203,7 +207,7 @@ void lk_smp_report(const struct lk_smp_result *result)
         }
         if (i != result->primary) {
             lk_debug_event("smp.entry.context", lk_smp_entry_traces[i].context);
-            if (state != LK_SMP_DONE || !identity_valid(i, result->primary)) {
+            if (!(result->passed_mask & (1U << i))) {
                 lk_debug_event("smp.entry.mpidr", lk_smp_entry_traces[i].mpidr);
                 lk_debug_event("smp.entry.el", lk_smp_entry_traces[i].exception_level);
                 lk_debug_event("smp.entry.sctlr", lk_smp_entry_traces[i].sctlr);

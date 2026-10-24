@@ -33,7 +33,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
         (status == 0) != (result.passed == 8)) goto failed;
     for (lk_u32 i = 0; i < 8; ++i) {
         volatile struct lk_smp_cpu *cpu = &lk_smp_cpus[i];
-        if (cpu->cpu_on) continue;
+        if (cpu->cpu_on) {
+            if ((result.online_mask | result.passed_mask) & (1U << i)) goto failed;
+            continue;
+        }
+        if (!(result.online_mask & (1U << i)) || !(result.passed_mask & (1U << i))) goto failed;
         if (cpu->state != LK_SMP_DONE || (cpu->mpidr & LK_MPIDR_AFFINITY_MASK) != config.affinity[i] ||
             cpu->exception_level != level || (cpu->sctlr & 0x1005) != 0x1000 ||
             ((cpu->midr >> 4) & 4095) != 0xd07) goto failed;

@@ -87,13 +87,13 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     lk_debug_event("display.source.width",scanout.framebuffer.width);
     if (!canvas_status) *framebuffer = canvas;
     if (scanout.canvas_valid) lk_puts("YukinoXNU: shared framebuffer canvas enabled\n");
-    lk_log_write("YukinoXNU: inherited framebuffer base="); lk_log_hex(framebuffer->base);
-    lk_log_write(" width="); lk_log_hex(framebuffer->width);
-    lk_log_write(" height="); lk_log_hex(framebuffer->height);
-    lk_log_write(" stride="); lk_log_hex(framebuffer->stride);
-    lk_log_write(" format="); lk_log_hex(framebuffer->format);
-    lk_log_write(" layer="); lk_log_hex(scanout.layer);
-    lk_log_write(" mutex="); lk_log_hex(scanout.mutex_id); lk_log_write("\n");
+    lk_debug_event("display.framebuffer.base", framebuffer->base);
+    lk_debug_event("display.framebuffer.width", framebuffer->width);
+    lk_debug_event("display.framebuffer.height", framebuffer->height);
+    lk_debug_event("display.framebuffer.stride", framebuffer->stride);
+    lk_debug_event("display.framebuffer.format", framebuffer->format);
+    lk_debug_event("display.layer", scanout.layer);
+    lk_debug_event("display.mutex_id", scanout.mutex_id);
     lk_debug_event("display.companion_pipe", scanout.side_active);
     return 0;
 }
@@ -104,18 +104,11 @@ int lk_device_framebuffer_present(void)
     if (status) {
         lk_log_write("YukinoXNU: display submission refused: ");
         lk_log_write(mt6985_display_refusal_name(scanout.refusal)); lk_log_write("\n");
-    }
-    return status;
-}
-
-void lk_device_framebuffer_diagnostics(void)
-{
 #ifdef LK_DEBUG
-    if (scanout.valid) {
-        lk_debug_event("display.post_console_dump", 1);
         mt6985_display_debug_dump(&scanout.view);
         mt6985_display_debug_submission(&scanout);
-    }
 #endif
+    }
+    return status;
 }
 #endif

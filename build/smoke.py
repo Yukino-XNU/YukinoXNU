@@ -142,7 +142,7 @@ def main():
                     raise ValueError("boot banner is not the first log line")
                 expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
                             "YukinoXNU: platform=qemu name=virt",
-                            "YukinoXNU: CPU MIDR=", "YukinoXNU: CPU implementer=",
+                            "YukinoXNU: boot CPU Cortex-A57 affinity=",
                             "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader",
                             "YukinoXNU: CPU cores (hardware)=unknown; boot_online=1",
                             "YukinoXNU: physical RAM (hardware)=unknown",
@@ -153,7 +153,7 @@ def main():
                 if args.framebuffer:
                     expected += ("YukinoXNU: simplefb console attached", "YukinoXNU: console us: draw=",
                                  "YukinoXNU: console submits=0 first_frame_us=unobserved")
-                    if text.find("YukinoXNU: simplefb console attached") >= text.find("YukinoXNU: CPU MIDR="):
+                    if text.find("YukinoXNU: simplefb console attached") >= text.find("YukinoXNU: boot CPU "):
                         raise ValueError("CPU reporting ran before the early console attached")
                 if args.reject_framebuffer:
                     expected += ("YukinoXNU: framebuffer description refused",)

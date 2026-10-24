@@ -10,7 +10,6 @@
 int lk_device_memory_discover(const struct lk_fdt *tree,
                               const struct lk_memory_range *extra, lk_u32 extra_count,
                               struct lk_memory_map *map);
-int lk_device_memory_candidate(const struct lk_memory_map *map, struct lk_memory_range *range);
 /* A verified description of existing scanout; does not initialize display HW. */
 int lk_device_framebuffer(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
 #ifdef LK_DIAGNOSTIC_RAMOOPS
@@ -23,6 +22,4 @@ int lk_device_persistent_console(const struct lk_fdt *tree, struct lk_memory_ran
  */
 int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuffer *framebuffer);
 int lk_device_framebuffer_present(void);
-/* One final diagnostic snapshot, outside the per-line refresh path. */
-void lk_device_framebuffer_diagnostics(void);
 #endif

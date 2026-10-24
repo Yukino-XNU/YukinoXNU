@@ -26,16 +26,17 @@ void lk_log_write(const char *text)
 {
     if (!text || lk_log_record.magic != LK_LOG_MAGIC) return;
     const char *original = text;
-    while (*text) {
-        lk_u32 length = lk_log_record.length;
-        if (length < LK_LOG_CAPACITY) {
-            lk_log_record.text[length] = (unsigned char)*text;
-            lk_log_record.length = length + 1;
-        } else if (lk_log_record.dropped != ~(lk_u64)0) {
-            ++lk_log_record.dropped;
-        }
-        ++text;
-    }
+    lk_u32 length = lk_log_record.length;
+    lk_u64 dropped = lk_log_record.dropped;
+    while (*text && length < LK_LOG_CAPACITY)
+        lk_log_record.text[length++] = (unsigned char)*text++;
+    while (*text++) if (dropped != ~(lk_u64)0) ++dropped;
+    /* Single writer, interrupts masked. Commit a complete fragment before
+     * touching pstore/MMIO; exception breadcrumbs remain in the RAM prefix.
+     */
+    __asm__ volatile("" ::: "memory");
+    lk_log_record.length = length;
+    lk_log_record.dropped = dropped;
     lk_pstore_console_write(original);
 }
 

@@ -12,7 +12,8 @@ SECTIONS
     . = 0;
     __image_start = .;
     .text : { KEEP(*(.text.boot)) *(.text .text.*) } :text
-    .rodata : { *(.rodata .rodata.*) } :text
+    /* The embedded font's redistribution notice must survive section GC. */
+    .rodata : { KEEP(*(.rodata.lk_font_license)) *(.rodata .rodata.*) } :text
     .data : { *(.data .data.*) } :data
     .got : { *(.got .got.*) } :data
     . = ALIGN(16);

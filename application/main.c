@@ -18,6 +18,36 @@ static struct lk_fb_console framebuffer_console;
 static struct lk_fb_glyph_cache glyph_cache __attribute__((section(".scratch"), aligned(8)));
 static lk_u32 counter_frequency;
 static lk_u64 boot_ticks, first_frame_us;
+
+static lk_u64 trace_phase(const char *name, lk_u64 start)
+{
+#ifdef LK_DEBUG
+    lk_u64 now = lk_cpu_ticks();
+    if (name) lk_debug_event(name, lk_cpu_ticks_to_us(now - start, counter_frequency));
+    return now;
+#else
+    (void)name; (void)start;
+    return 0;
+#endif
+}
+
+static int in_ram(struct lk_memory_range range)
+{
+    for (lk_u32 i = 0; i < memory_map.bank_count; ++i)
+        if (lk_memory_range_contains(&memory_map.banks[i], &range)) return 1;
+    return 0;
+}
+
+static int overlaps_boot_data(struct lk_memory_range range,
+                              const struct lk_memory_range *extra, lk_u32 count)
+{
+    if (!range.size || range.size > ~(lk_u64)0 - range.base) return 1;
+    for (lk_u32 i = 0; i < count; ++i)
+        if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
+            (range.base < extra[i].base + extra[i].size &&
+             extra[i].base < range.base + range.size)) return 1;
+    return 0;
+}
 #ifdef LK_DIAGNOSTIC_DISPLAY
 static int native_present_needed;
 static lk_u32 console_frames;
@@ -55,6 +85,7 @@ static _Noreturn void lk_halt(void)
 
 static void inspect_fdt(lk_u64 address)
 {
+    lk_u64 phase_ticks = trace_phase(0, 0);
     lk_debug_event("fdt.address", address);
     struct lk_fdt tree;
     lk_boot_status.fdt_status = 1;
@@ -91,11 +122,8 @@ static void inspect_fdt(lk_u64 address)
     lk_debug_event("framebuffer.metadata.status", (lk_u64)framebuffer_status);
     if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
     if (!framebuffer_status) {
-        for (lk_u32 i = 0; i < extra_count; ++i) {
-            if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
-                (framebuffer.base < extra[i].base + extra[i].size &&
-                 extra[i].base < framebuffer.base + framebuffer.size)) framebuffer_status = -1;
-        }
+        if (overlaps_boot_data((struct lk_memory_range){framebuffer.base, framebuffer.size},
+                                extra, extra_count)) framebuffer_status = -1;
         if (!framebuffer_status) {
             extra[extra_count++] = (struct lk_memory_range){framebuffer.base, framebuffer.size};
         }
@@ -108,23 +136,15 @@ static void inspect_fdt(lk_u64 address)
     }
     lk_boot_status.memory_status = 0;
     lk_debug_event("memory.planned", memory_map.total_ram);
+    phase_ticks = trace_phase("boot.metadata_us", phase_ticks);
 #ifdef LK_DIAGNOSTIC_RAMOOPS
     struct lk_memory_range persistent;
     int persistent_status = lk_device_persistent_console(&tree, &persistent);
     const char *persistent_stage = "profile";
     if (!persistent_status) {
-        int in_ram = 0;
-        for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
-            const struct lk_memory_range *bank = &memory_map.banks[i];
-            if (lk_memory_range_contains(bank, &persistent)) in_ram = 1;
-        }
-        if (!in_ram) { persistent_status = -1; persistent_stage = "RAM bounds"; }
-        for (lk_u32 i = 0; i < extra_count; ++i) {
-            if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
-                (persistent.base < extra[i].base + extra[i].size &&
-                 extra[i].base < persistent.base + persistent.size)) {
-                persistent_status = -1; persistent_stage = "overlap";
-            }
+        if (!in_ram(persistent)) { persistent_status = -1; persistent_stage = "RAM bounds"; }
+        if (overlaps_boot_data(persistent, extra, extra_count)) {
+            persistent_status = -1; persistent_stage = "overlap";
         }
         if (!persistent_status) {
             persistent_stage = "bind";
@@ -161,24 +181,17 @@ static void inspect_fdt(lk_u64 address)
         lk_debug_event("display.handoff.status", (lk_u64)framebuffer_status);
         if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
         if (!framebuffer_status) {
-            for (lk_u32 i = 0; i < extra_count; ++i) {
-                if (extra[i].size > ~(lk_u64)0 - extra[i].base ||
-                    (framebuffer.base < extra[i].base + extra[i].size &&
-                     extra[i].base < framebuffer.base + framebuffer.size)) framebuffer_status = -1;
-            }
+            if (overlaps_boot_data((struct lk_memory_range){framebuffer.base, framebuffer.size},
+                                    extra, extra_count)) framebuffer_status = -1;
             if (!framebuffer_status) native_present_needed = 1;
         }
     }
 #endif
+    phase_ticks = trace_phase("boot.platform_us", phase_ticks);
     if (!framebuffer_status) {
-        int in_ram = 0;
-        for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
-            const struct lk_memory_range *bank = &memory_map.banks[i];
-            struct lk_memory_range pixels = {framebuffer.base, framebuffer.size};
-            if (lk_memory_range_contains(bank, &pixels)) in_ram = 1;
-        }
         lk_u32 scale = LK_FONT_DEFAULT_SCALE;
-        if (!in_ram || lk_simplefb_bind(&framebuffer_console, &framebuffer,
+        if (!in_ram((struct lk_memory_range){framebuffer.base, framebuffer.size}) ||
+            lk_simplefb_bind(&framebuffer_console, &framebuffer,
                 (void *)(lk_uptr)framebuffer.base, framebuffer.size, scale)) {
             framebuffer_status = -1;
         } else {
@@ -197,6 +210,7 @@ static void inspect_fdt(lk_u64 address)
     }
     if (lk_boot_status.framebuffer_status != 4)
         lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
+    (void)trace_phase("boot.replay_us", phase_ticks);
     if (!framebuffer_status) {
         lk_puts("YukinoXNU: simplefb console attached\n");
         lk_puts("YukinoXNU: font=" LK_FONT_NAME " native-AA ASCII\n");
@@ -207,11 +221,6 @@ static void inspect_fdt(lk_u64 address)
     lk_boot_status.usable_bytes = memory_map.total_usable;
     lk_boot_status.reserved_ranges = memory_map.reserved_count;
     lk_boot_status.dynamic_requests = memory_map.dynamic_count;
-    struct lk_memory_range candidate;
-    if (!lk_device_memory_candidate(&memory_map, &candidate)) {
-        lk_boot_status.candidate_base = candidate.base;
-        lk_boot_status.candidate_size = candidate.size;
-    }
     lk_puts("YukinoXNU: memory map planned (no allocation)\n");
 }
 
@@ -256,16 +265,12 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.sctlr = sctlr;
     lk_boot_status.image_base = (lk_uptr)__image_start;
     lk_boot_status.image_size = (lk_uptr)__image_end - (lk_uptr)__image_start;
-#ifdef LK_DIAGNOSTIC_RAMOOPS
-    lk_log_write("YukinoXNU: image="); lk_log_hex(lk_boot_status.image_base);
-    lk_log_write(" size="); lk_log_hex(lk_boot_status.image_size);
-    lk_log_write(" sctlr="); lk_log_hex(sctlr);
-    lk_log_write(" x0="); lk_log_hex(x0);
-    lk_log_write(" x1="); lk_log_hex(x1);
-    lk_log_write(" x2="); lk_log_hex(x2);
-    lk_log_write(" x3="); lk_log_hex(x3);
-    lk_log_write("\n");
-#endif
+    lk_debug_event("image.base", lk_boot_status.image_base);
+    lk_debug_event("image.size", lk_boot_status.image_size);
+    lk_debug_event("entry.sctlr", sctlr);
+    lk_debug_event("entry.x1", x1);
+    lk_debug_event("entry.x2", x2);
+    lk_debug_event("entry.x3", x3);
     /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
     inspect_fdt(x0);
     /* Console ownership and first paint precede optional CPU reporting. */
@@ -282,7 +287,6 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     if (native_present_needed) {
         lk_simplefb_flush(&framebuffer_console);
         lk_debug_event("display.console.frames", console_frames);
-        lk_device_framebuffer_diagnostics();
     }
 #endif
     if ((lk_boot_status.framebuffer_status == 1 || lk_boot_status.framebuffer_status == 4) && counter_frequency) {
@@ -301,9 +305,10 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     }
     lk_debug_event("halt.stage", lk_boot_status.stage);
 #ifdef LK_DEBUG
-    lk_debug_event("pstore.readback.status", (lk_u64)lk_pstore_console_check(
-        lk_log_record.text, lk_log_record.length));
-    lk_log_debug_snapshot();
+    int pstore_status = lk_pstore_console_check(lk_log_record.text, lk_log_record.length);
+    lk_debug_event("pstore.readback.status", (lk_u64)pstore_status);
+    /* Redundant recovery frames are for corruption/faults, not every boot. */
+    if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
     lk_halt();
 }

@@ -15,21 +15,21 @@ const char *lk_cpu_arm_part(lk_u32 part)
 
 void lk_cpu_log_boot_info(void)
 {
-    lk_u64 midr, mpidr, revidr;
+    lk_u64 midr, mpidr;
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-    __asm__ volatile("mrs %0, revidr_el1" : "=r"(revidr));
     lk_u32 implementer = (midr >> 24) & 255, part = (midr >> 4) & 4095;
     lk_puts("YukinoXNU: boot CPU ");
     lk_puts(implementer == 0x41 ? lk_cpu_arm_part(part) : "unidentified implementer");
-    lk_puts("\nYukinoXNU: CPU MIDR="); lk_puthex(midr);
-    lk_puts(" MPIDR="); lk_puthex(mpidr);
-    lk_puts(" REVIDR="); lk_puthex(revidr);
-    lk_puts("\nYukinoXNU: CPU implementer="); lk_puthex(implementer);
-    lk_puts(" part="); lk_puthex(part);
-    lk_puts(" variant="); lk_puthex((midr >> 20) & 15);
-    lk_puts(" revision="); lk_puthex(midr & 15);
+    lk_puts(" affinity="); lk_puthex(mpidr & 0xff00ffffffULL);
     lk_puts("\n");
+    lk_debug_event("cpu.midr", midr);
+    lk_debug_event("cpu.mpidr", mpidr);
+#ifdef LK_DEBUG
+    lk_u64 revidr;
+    __asm__ volatile("mrs %0, revidr_el1" : "=r"(revidr));
+    lk_debug_event("cpu.revidr", revidr);
+#endif
 }
 
 /* The entry has already checked M=C=0 and installed exception vectors.

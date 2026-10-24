@@ -21,6 +21,8 @@ struct lk_smp_cpu {
 } __attribute__((aligned(128)));
 struct lk_smp_result {
     lk_u32 requested, online, passed, primary, psci_version;
+    /* Verified once after the handshake, shared by summary and report. */
+    lk_u32 online_mask, passed_mask;
 };
 struct lk_smp_entry_trace {
     lk_u64 stage, mpidr, context, exception_level, sctlr, stack_pointer, reserved[2];

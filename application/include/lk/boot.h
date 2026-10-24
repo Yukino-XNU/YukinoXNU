@@ -29,7 +29,7 @@ struct lk_boot_status {
     lk_u64 usable_bytes;
     lk_u64 reserved_ranges;
     lk_u64 dynamic_requests;
-    lk_u64 candidate_base;
+    lk_u64 candidate_base; /* Reserved, zero: no speculative loader allocation. */
     lk_u64 candidate_size;
     /* 0: not attempted, 1: attached, 2: absent, 3: refused, 4: refresh failed. */
     lk_u64 framebuffer_status;

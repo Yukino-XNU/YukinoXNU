@@ -161,6 +161,14 @@ int main(void)
     lk_log_record.dropped = ~(lk_u64)0;
     lk_log_write("x");
     assert(lk_log_record.dropped == ~(lk_u64)0);
+    lk_log_record.dropped = ~(lk_u64)0 - 2;
+    lk_log_write("four");
+    assert(lk_log_record.dropped == ~(lk_u64)0);
+    lk_log_init();
+    memset(text, 'x', LK_LOG_CAPACITY - 1); text[LK_LOG_CAPACITY - 1] = 0;
+    lk_log_write(text); lk_log_write("ab");
+    assert(lk_log_record.length == LK_LOG_CAPACITY && lk_log_record.dropped == 1);
+    assert(lk_log_record.text[LK_LOG_CAPACITY - 1] == 'a');
     lk_log_init();
     assert(!lk_log_record.length && !lk_log_record.dropped);
     lk_log_write(NULL);

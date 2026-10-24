@@ -96,12 +96,3 @@ int lk_device_memory_discover(const struct lk_fdt *tree,
     }
     return lk_memory_finalize(map);
 }
-
-int lk_device_memory_candidate(const struct lk_memory_map *map, struct lk_memory_range *range)
-{
-    if (!range) return -1;
-    lk_u64 base, size = 16ULL * 1024 * 1024;
-    int status = lk_memory_find(map, size, 2ULL * 1024 * 1024, 0, ~(lk_u64)0, &base);
-    if (!status) *range = (struct lk_memory_range){base, size};
-    return status;
-}

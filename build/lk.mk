@@ -69,7 +69,7 @@ DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
-          -fno-stack-protector -fpie -fvisibility=hidden -mgeneral-regs-only -mstrict-align \
+          -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
 .PHONY: all toolchain check smoke test boot boot-v2 clean
@@ -92,7 +92,7 @@ $(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MO
 
 $(OUT)/lk.elf: $(OBJECTS) application/arch/arm64/link.ld | toolchain
 	$(LINKER) -T application/arch/arm64/link.ld --no-undefined \
-		--fatal-warnings --emit-relocs -Map=$(OUT)/lk.map $(OBJECTS) -o $@
+		--fatal-warnings --gc-sections --emit-relocs -Map=$(OUT)/lk.map $(OBJECTS) -o $@
 
 $(OUT)/lk.bin: $(OUT)/lk.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
@@ -100,7 +100,7 @@ $(OUT)/lk.bin: $(OUT)/lk.elf build/check-image.py | toolchain
 
 # An isolated QEMU fixture exercises the same vectors and exception handler.
 $(OUT)/exception.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/exception_entry.c.o application/arch/arm64/link.ld | toolchain
-	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs \
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs \
 		$(filter %.o,$^) -o $@
 
 $(OUT)/exception.bin: $(OUT)/exception.elf build/check-image.py | toolchain
@@ -108,7 +108,7 @@ $(OUT)/exception.bin: $(OUT)/exception.elf build/check-image.py | toolchain
 	python3 build/check-image.py $@ --elf $<
 
 $(OUT)/smp.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/smp_entry.c.o application/arch/arm64/link.ld | toolchain
-	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --emit-relocs --wrap=lk_secondary_entry \
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs --wrap=lk_secondary_entry \
 		$(filter %.o,$^) -o $@
 
 $(OUT)/smp.bin: $(OUT)/smp.elf build/check-image.py | toolchain
@@ -119,6 +119,14 @@ check: all
 	python3 build/check-image.py $(OUT)/lk.bin --elf $(OUT)/lk.elf
 
 HOST_CC ?= cc
+out/tests/runtime_memory.o: application/runtime/memory.c application/include/lk/memory.h build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined \
+		$(APP_INCLUDE_FLAGS) -Dmemcpy=lk_test_memcpy -Dmemset=lk_test_memset -c $< -o $@
+
+out/tests/runtime_memory_test: build/tests/runtime_memory_test.c out/tests/runtime_memory.o build/lk.mk
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(filter %.c %.o,$^) -o $@
+
 out/tests/cpu_test: build/tests/cpu_test.c application/cpu/dsu.c application/cpu/counter.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -181,7 +189,8 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) $(wildcard application/include
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-test: out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+test: out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+	./out/tests/runtime_memory_test
 	./out/tests/hardware_test
 	./out/tests/cpu_test
 	./out/tests/fdt_test
