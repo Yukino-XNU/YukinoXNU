@@ -132,6 +132,17 @@ xnu-source:
 xnu-linux:
 	python3 build/xnu-linux.py kernel
 
+# Prepare a separately selected physical disk-root payload. Does not flash,
+# format, resize or select a root device for normal/probe builds.
+XNU_KERNEL ?= out/xnu/linux/kernel
+XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
+.PHONY: xnu-ufs-payload
+xnu-ufs-payload:
+	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
+	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=1 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION)" \
+		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
+
 xnu-linux-tools:
 	python3 build/xnu-linux.py tools
 
