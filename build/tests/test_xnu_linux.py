@@ -12,6 +12,30 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LinuxXnuTests(unittest.TestCase):
+    def test_final_console_page_tables(self):
+        patch = (ROOT / "platform/common/xnu/8796/0009-final-console-transition.patch").read_text()
+        added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        start = added.index("static void *\nyukino_console_map(")
+        end = added.index("\n}\n#endif", start) + 2
+        implementation = added[start:end]
+        # The host has no ARM DSB instruction; table accesses/allocator are modeled.
+        implementation = implementation.replace('__asm__ volatile("dsb ishst" ::: "memory");',
+                                                '__atomic_thread_fence(__ATOMIC_SEQ_CST);')
+        harness = (ROOT / "build/tests/xnu_console_map_test.c").read_text().replace("/* mapping implementation */", implementation)
+        directory = ROOT / "out/tests/xnu-linux"
+        directory.mkdir(parents=True, exist_ok=True)
+        source = directory / "console-map.c"
+        binary = directory / "console-map-test"
+        source.write_text(harness)
+        env = os.environ.copy()
+        env["TMPDIR"] = str(directory)
+        for root_index_mask in (7, 2047):
+            subprocess.run([os.environ.get("HOST_CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-DROOT_INDEX_MASK=" + str(root_index_mask), "-fsanitize=address,undefined",
+                            str(source), "-o", str(binary)], check=True, capture_output=True, env=env)
+            for scenario in ("normal", "collision"):
+                subprocess.run([str(binary), scenario], check=True, capture_output=True, env=env)
+
     def test_smc32_both_object_formats(self):
         directory = ROOT / "out/tests/xnu-linux"
         directory.mkdir(parents=True, exist_ok=True)

@@ -1,14 +1,12 @@
 #include <lk/xnu_console.h>
 #include <platform/display.h>
-#include <kern/misc_protos.h>
 #include <libsa/string.h>
 #include <pexpert/device_tree.h>
-#include <pexpert/arm/protos.h>
-#include <machine/machine_routines.h>
 
 static struct mt6985_display_scanout scanout;
+static struct mt6985_display_view view;
 
-int yukino_display_init(const struct lk_framebuffer *fb)
+int yukino_display_prepare(yukino_console_mapper map)
 {
     DTEntry node; const void *value; unsigned size;
     if (SecureDTLookupEntry(NULL, "/yukino-framebuffer", &node) != kSuccess ||
@@ -23,11 +21,16 @@ int yukino_display_init(const struct lk_framebuffer *fb)
     volatile lk_u32 *mapped[7];
     for (unsigned i = 0; i < 7; ++i) {
         if (banks[i].base != expected[i] || banks[i].size != 0x1000) return -1;
-        mapped[i] = (volatile lk_u32 *)ml_io_map(banks[i].base, banks[i].size);
+        mapped[i] = (volatile lk_u32 *)map(banks[i].base, banks[i].size, 0);
         if (!mapped[i]) return -1;
     }
-    const struct mt6985_display_view view = {mapped[0], mapped[1], mapped[2],
+    view = (struct mt6985_display_view){mapped[0], mapped[1], mapped[2],
         mapped[3], mapped[4], mapped[5], mapped[6]};
+    return 0;
+}
+
+int yukino_display_activate(const struct lk_framebuffer *fb)
+{
     const struct lk_memory_range reservation = {fb->base, fb->size};
     struct lk_framebuffer actual;
     if (mt6985_display_capture(&view, &reservation, &scanout)) return -1;

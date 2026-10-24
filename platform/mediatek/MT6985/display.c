@@ -139,9 +139,15 @@ static enum mt6985_display_refusal capture_plane(volatile lk_u32 *ovl,
     else if (format == 3) fb.format = swapped ? LK_PIXEL_BGRA8888 : LK_PIXEL_RGBA8888;
     else return MT6985_DISPLAY_FORMAT;
     fb.size = (lk_u64)fb.stride * fb.height;
-    struct lk_memory_range pixels = {fb.base, fb.size};
-    if (lk_simplefb_validate(&fb) || !lk_memory_range_contains(reserved, &pixels))
-        return MT6985_DISPLAY_BOUNDS;
+    if (lk_simplefb_validate(&fb)) return MT6985_DISPLAY_BOUNDS;
+    /* A source window may begin partway across the shared canvas. The DMA
+     * reads width pixels per row, not the padding after its final row. Using
+     * stride * height here incorrectly rejects the right-hand pipe when the
+     * reservation is exactly the full canvas, as handed to XNU.
+     */
+    struct lk_memory_range pixels = {fb.base,
+        (lk_u64)(fb.height - 1) * fb.stride + (lk_u64)fb.width * 4};
+    if (!lk_memory_range_contains(reserved, &pixels)) return MT6985_DISPLAY_BOUNDS;
     *framebuffer = fb;
     return MT6985_DISPLAY_ACCEPTED;
 }

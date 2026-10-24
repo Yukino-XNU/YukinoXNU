@@ -101,6 +101,6 @@
     "external_irq_dispatch": false,
     "ipi_dispatch": false,
     "corecrypto_provider": false,
-    "bootstrap_random_source": "ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output"
+    "bootstrap_random_source": "explicit MT6985 secure-firmware TRNG, otherwise ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output"
   }
 }
