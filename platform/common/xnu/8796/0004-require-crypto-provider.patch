@@ -1,0 +1,16 @@
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -2447,6 +2447,13 @@
+ static void
+ kmem_crypto_init(void)
+ {
++#if defined(YUKINO_EXPERIMENTAL_CLANG)
++	/* Source-only bring-up has no implicit corecrypto kext. Refuse this
++	 * dependency explicitly instead of calling its null dispatch table. */
++	if (!crypto_init) {
++		panic("YukinoXNU: corecrypto provider missing");
++	}
++#endif
+ 	vm_size_t ctx_size = crypto_random_kmem_ctx_size();
+ 
+ 	for (uint32_t i = 0; i < KMEM_NUM_SIZECLASS; i++) {

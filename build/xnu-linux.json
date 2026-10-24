@@ -94,6 +94,9 @@
     "apple_iommu": false,
     "public_kdk_kpi_abi": false,
     "lldb_macros": false,
-    "hardware_boot_verified": false
+    "hardware_boot_verified": false,
+    "apple_hypercalls": false,
+    "paravirtual_ticket_locks": false,
+    "corecrypto_provider": false
   }
 }
