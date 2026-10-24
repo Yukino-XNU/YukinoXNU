@@ -12,7 +12,7 @@ import time
 
 
 GUEST_TEST = r'''
-import gdb, json, struct
+import gdb, json, struct, hashlib
 def command(text):
     return gdb.execute(text, to_string=True)
 def value(reg):
@@ -130,6 +130,17 @@ if crypto:
         call('SHA256_Final', cipher, scratch)
         assert read(cipher, 32) == bytes.fromhex(expected_hash)
         crypto_checks.append('SHA-256 known answer length=%d' % len(message))
+    # Exercise the actual legacy kernel APIs, including streaming across blocks.
+    for kind, prefix, size in (('md5', 'MD5', 16), ('sha1', 'SHA1', 20),
+                               ('sha384', 'SHA384_', 48), ('sha512', 'SHA512_', 64)):
+        for message in (b'', b'abc', b'abc123' * 83):
+            write(plain, message)
+            call(prefix+'Init', scratch)
+            for offset in range(0, len(message), 17):
+                call(prefix+'Update', scratch, plain+offset, min(17, len(message)-offset))
+            call(prefix+'Final', restored, scratch)
+            assert read(restored, size) == hashlib.new(kind, message).digest(), (kind, len(message))
+            crypto_checks.append('%s streaming known answer length=%d' % (kind, len(message)))
     call('kern_os_free', scratch)
 call('kern_os_free', buffer)
 for reg, val in saved.items():
@@ -143,7 +154,7 @@ command('detach')
 '''
 
 
-def main():
+def main(guest_test=GUEST_TEST, extra_symbols=(), success_message='Real XNU trust-cache APIs reject unavailable services; input/output canaries intact'):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('--firmware', type=Path, required=True)
@@ -165,10 +176,13 @@ def main():
               '_kern_os_malloc', '_kern_os_free', '_query_trust_cache', '_check_trust_cache_runtime_for_uuid',
               '_load_trust_cache_with_type', '_load_trust_cache', '_load_legacy_trust_cache',
               '_static_trust_cache_capabilities', '_load_static_trust_cache'}
+    wanted.update(extra_symbols)
     if args.crypto:
         wanted.update('_' + name for name in ('g_crypto_funcs', 'aes_encrypt_key', 'aes_decrypt_key',
                       'aes_encrypt', 'aes_decrypt', 'aes_encrypt_cbc', 'aes_decrypt_cbc',
-                      'SHA256_Init', 'SHA256_Update', 'SHA256_Final'))
+                      'SHA256_Init', 'SHA256_Update', 'SHA256_Final',
+                      'MD5Init', 'MD5Update', 'MD5Final', 'SHA1Init', 'SHA1Update', 'SHA1Final',
+                      'SHA384_Init', 'SHA384_Update', 'SHA384_Final', 'SHA512_Init', 'SHA512_Update', 'SHA512_Final'))
     symbols = {name: symbols[name] for name in wanted}
     kernel = (root/'out/xnu/linux/kernel').read_bytes()
     if args.image.read_bytes().count(kernel) != 1:
@@ -186,7 +200,7 @@ def main():
     script = args.output.resolve()/'api.gdb'
     script.write_text('set pagination off\nset confirm off\nset auto-load off\nset architecture aarch64\n'
                       f'target remote 127.0.0.1:{port}\npython\nsymbols={symbols!r}\n'
-                      f'report_path={str(report)!r}\ncrypto={args.crypto!r}\n' + GUEST_TEST + '\nend\nquit\n')
+                      f'report_path={str(report)!r}\ncrypto={args.crypto!r}\n' + guest_test + '\nend\nquit\n')
     output = bytearray()
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, env=env) as proc:
@@ -230,7 +244,7 @@ def main():
                 proc.kill(); tail, _ = proc.communicate()
             output.extend(tail)
             (args.output/'kernel.log').write_bytes(output)
-    print('Real XNU trust-cache APIs reject unavailable services; input/output canaries intact')
+    print(success_message)
 
 
 if __name__ == '__main__':

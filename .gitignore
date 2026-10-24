@@ -1,6 +1,9 @@
 /build/tools/
 /out/
 /xnu/upstream/
+/ipsw/*
+!/ipsw/.gitkeep
+!/ipsw/source.json
 # Local upstream reference checkouts and reverse-engineering research inputs.
 **/references/
 __pycache__/

@@ -442,6 +442,7 @@ test: out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_t
 	python3 build/tests/test_xnu_payload.py
 	python3 build/tests/test_xnu_linux.py
 	python3 build/tests/test_mininit.py
+	python3 build/tests/test_ios_root.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }

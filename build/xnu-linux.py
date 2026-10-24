@@ -85,6 +85,10 @@ def crypto_patches():
     return sorted((ROOT / "platform/common/bearssl/7bea48e5").glob("*.patch"))
 
 
+def hfs_patches():
+    return sorted((ROOT / "platform/common/hfs/627.100.6").glob("*.patch"))
+
+
 def build_fingerprint():
     files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json", DEVICE_CONFIG]
     files += sorted(path for path in (ROOT / "build/linux").rglob("*")
@@ -92,6 +96,7 @@ def build_fingerprint():
     files += patch_series()
     files += pthread_patches()
     files += crypto_patches()
+    files += hfs_patches()
     files += bootstrap_sources()
     value = hashlib.sha256()
     for path in files:
@@ -259,12 +264,26 @@ def stage_crypto(source, manifest):
     target = source / "libkern/crypto/yukino_bearssl"
     shutil.copytree(provider / "inc", target / "inc", dirs_exist_ok=True)
     (target / "src/symcipher").mkdir(parents=True, exist_ok=True)
-    for name in ("inner.h", "config.h", *["symcipher/" + name + ".c" for name in
-                 ("aes_ct", "aes_ct_enc", "aes_ct_dec", "aes_ct_cbcenc", "aes_ct_cbcdec")]):
+    files = ("inner.h", "config.h", *["symcipher/" + name + ".c" for name in
+             ("aes_ct", "aes_ct_enc", "aes_ct_dec", "aes_ct_cbcenc", "aes_ct_cbcdec")],
+             "hash/md5.c", "hash/sha1.c", "hash/sha2big.c", "codec/dec32le.c", "codec/enc32le.c",
+             "codec/dec32be.c", "codec/enc32be.c", "codec/dec64be.c", "codec/enc64be.c")
+    for name in files:
+        (target / "src" / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(provider / "src" / name, target / "src" / name)
     shutil.copy2(provider / "LICENSE.txt", target / "LICENSE.txt")
     for patch in crypto_patches():
         run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], "bearssl-" + patch.stem, target)
+
+
+def stage_hfs(source, manifest):
+    provider = ROOT / "build/tools" / manifest["sources"]["hfs"]["directory"]
+    target = source / "bsd/yukino_hfs"
+    for directory in ("core", "hfs_encodings"):
+        shutil.copytree(provider / directory, target / directory, dirs_exist_ok=True)
+    shutil.copy2(ROOT / "build/linux/sdk/TargetConditionals.h", target / "TargetConditionals.h")
+    for patch in hfs_patches():
+        run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], "hfs-" + patch.stem, target)
 
 
 def stage_sdk(manifest):
@@ -411,7 +430,7 @@ def finish(kernel, manifest):
                "device_config": str(DEVICE_CONFIG.relative_to(ROOT)),
                "patches": {str(path.relative_to(ROOT)): digest(path) for path in patches},
                "provider_patches": {str(path.relative_to(ROOT)): digest(path)
-                                    for path in pthread_patches() + crypto_patches()},
+                                    for path in pthread_patches() + crypto_patches() + hfs_patches()},
                "compiler": subprocess.check_output([str(LLVM / "clang"), "--version"], text=True).splitlines()[0],
                "undefined_symbols": [], "hardware_boot_verified": False, "ios_boot_verified": False,
                "artifacts": {str(path.relative_to(OUT)): {"size": path.stat().st_size, "sha256": digest(path)}
@@ -449,6 +468,7 @@ def main():
         source = prepare_source()
         stage_pthread(source, manifest)
         stage_crypto(source, manifest)
+        stage_hfs(source, manifest)
         stage_sdk(manifest)
         install = TOOLS / "bin/install"
         install.unlink(missing_ok=True)

@@ -17,8 +17,12 @@ def main():
     parser.add_argument('--firmware', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--high-ram', action='store_true')
+    parser.add_argument('--filesystem', choices=('mockfs', 'hfs'), default='mockfs')
     parser.add_argument('--expect-exec-refusal', action='store_true', help='negative fixture: require BAD_MACHO init rejection')
+    parser.add_argument('--expect-dyld-cache-missing', action='store_true', help='Apple dyld fixture without its shared cache')
     args = parser.parse_args()
+    if args.expect_exec_refusal and args.expect_dyld_cache_missing:
+        parser.error('select one expected result')
     root = Path(__file__).resolve().parent.parent
     qemu = root / 'build/tools/llvm/usr/bin/qemu-system-aarch64'
     env = os.environ.copy()
@@ -66,8 +70,21 @@ def main():
                             if (not all(marker in output for marker in required) or b'Yukino init:' in output or
                                     b'Kernel data abort' in output):
                                 raise ValueError('unexpected negative-fixture failure; see kernel.log')
-                            report.update(passed=True, exec_refusal_verified=True, el0_pid1_console_verified=False)
+                            if args.filesystem == 'hfs' and b'hfs: mounted YukinoRoot on device b(1, 0)' not in output:
+                                raise ValueError('exec refusal did not occur on an HFS root')
+                            report.update(passed=True, exec_refusal_verified=True, el0_pid1_console_verified=False,
+                                          ram_root='md0/'+args.filesystem)
                             print('XNU refused the negative test executable before EL0 entry')
+                            return
+                        if args.expect_dyld_cache_missing:
+                            required = (b'hfs: mounted YukinoRoot', b'platform binary policy registered (0)',
+                                        b'hello from launchd.1', b'Library not loaded: /usr/lib/libSystem.B.dylib',
+                                        b'no dyld cache', b'exit reason namespace 6 subcode 0x1', b'MACH Reboot')
+                            if not all(marker in output for marker in required) or b'Kernel data abort' in output:
+                                raise ValueError('unexpected Apple dyld failure; see kernel.log')
+                            report.update(passed=True, apple_dyld_started=True, apple_launchd_started=False,
+                                          expected_failure='shared cache deliberately omitted', ram_root='md0/hfs')
+                            print('Apple dyld executed in EL0 and diagnosed the missing shared cache')
                             return
                         raise ValueError('kernel failed before stable PID 1; see kernel.log')
                     count = len(re.findall(rb'Yukino init: timer sleep returned\r+\n', output))
@@ -81,13 +98,15 @@ def main():
                     if marker not in output:
                         raise ValueError(f'missing checkpoint {marker!r}')
                 interval = heartbeat_times[1]-heartbeat_times[0]
+                if args.filesystem == 'hfs' and b'hfs: mounted YukinoRoot on device b(1, 0)' not in output:
+                    raise ValueError('native HFS did not mount the root device')
                 if not 4 <= interval <= 8:
                     raise ValueError(f'EL0 select did not block for five seconds: {interval}')
                 if args.high_ram and b'QEMU high-RAM fixture' not in output:
                     raise ValueError('high RAM fixture not active')
                 report.update(passed=True, el0_pid1_console_verified=True, native_sgi_verified=True,
                               native_timer_verified=True, select_interval_seconds=interval,
-                              ram_root='md0/mockfs', high_ram=args.high_ram)
+                              ram_root='md0/'+args.filesystem, high_ram=args.high_ram)
             finally:
                 proc.terminate()
                 try:
