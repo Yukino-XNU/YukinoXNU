@@ -18,6 +18,9 @@ static struct lk_fb_console framebuffer_console;
 static struct lk_fb_glyph_cache glyph_cache __attribute__((section(".scratch"), aligned(8)));
 static lk_u32 counter_frequency;
 static lk_u64 boot_ticks, first_frame_us;
+static struct lk_hardware_info hardware;
+static struct lk_smp_result smp_result;
+static _Noreturn void main_continue(void);
 
 static lk_u64 trace_phase(const char *name, lk_u64 start)
 {
@@ -213,7 +216,6 @@ static void inspect_fdt(lk_u64 address)
     (void)trace_phase("boot.replay_us", phase_ticks);
     if (!framebuffer_status) {
         lk_puts("YukinoXNU: simplefb console attached\n");
-        lk_puts("YukinoXNU: font=" LK_FONT_NAME " native-AA ASCII\n");
     }
     else if (framebuffer_status == -2) lk_puts("YukinoXNU: no simple-framebuffer description; screen log unavailable\n");
     else lk_puts("YukinoXNU: framebuffer description refused\n");
@@ -221,18 +223,16 @@ static void inspect_fdt(lk_u64 address)
     lk_boot_status.usable_bytes = memory_map.total_usable;
     lk_boot_status.reserved_ranges = memory_map.reserved_count;
     lk_boot_status.dynamic_requests = memory_map.dynamic_count;
-    lk_puts("YukinoXNU: memory map planned (no allocation)\n");
 }
 
-static lk_u32 report_hardware(void)
+static void report_hardware(void)
 {
-    struct lk_hardware_info info;
-    lk_hardware_probe(&info);
+    const struct lk_hardware_info info = hardware;
     if (!info.cpu_status) {
         lk_puts("YukinoXNU: CPU cores (DSU)="); lk_putdec(info.cores);
         lk_puts(" PEs="); lk_putdec(info.pes);
-        lk_puts(" boot_online=1\n");
-    } else lk_puts("YukinoXNU: CPU cores (hardware)=unknown; boot_online=1\n");
+        lk_puts("\n");
+    } else lk_puts("YukinoXNU: CPU cores (hardware)=unknown\n");
     if (!info.dram_status) {
         lk_puts("YukinoXNU: physical RAM (EMI)="); lk_putdec(info.dram.bytes / (1024 * 1024));
         lk_puts(" MiB controllers="); lk_putdec(info.dram.controllers);
@@ -241,7 +241,6 @@ static lk_u32 report_hardware(void)
     } else lk_puts("YukinoXNU: physical RAM (hardware)=unknown\n");
     lk_debug_event("hardware.cpu.status", (lk_u64)info.cpu_status);
     lk_debug_event("hardware.dram.status", (lk_u64)info.dram_status);
-    return info.cpu_status ? 0 : info.pes;
 }
 
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
@@ -249,10 +248,9 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 {
     lk_log_init();
     lk_puts("YukinoXNU Booted\n");
-    lk_u64 runtime_sctlr = lk_cpu_enable_icache(exception_level);
+    lk_cpu_enable_icache(exception_level);
     counter_frequency = lk_cpu_counter_frequency();
     boot_ticks = lk_cpu_ticks();
-    lk_puts("YukinoXNU: build " LK_BUILD_PROFILE "\n");
     lk_puts("YukinoXNU: platform=" LK_SOC_VENDOR " name=" LK_SOC_NAME "\n");
     lk_debug_event("entry.el", exception_level);
     lk_boot_status.magic = 0x4c4b424f4f543031ULL;
@@ -265,22 +263,31 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     lk_boot_status.sctlr = sctlr;
     lk_boot_status.image_base = (lk_uptr)__image_start;
     lk_boot_status.image_size = (lk_uptr)__image_end - (lk_uptr)__image_start;
-    lk_debug_event("image.base", lk_boot_status.image_base);
-    lk_debug_event("image.size", lk_boot_status.image_size);
-    lk_debug_event("entry.sctlr", sctlr);
-    lk_debug_event("entry.x1", x1);
-    lk_debug_event("entry.x2", x2);
-    lk_debug_event("entry.x3", x3);
+    lk_cpu_log_info("entry");
+    lk_hardware_probe(&hardware);
+    lk_u64 smp_ticks = trace_phase(0, 0);
+    lk_smp_boot(hardware.cpu_status ? 0 : hardware.pes, &smp_result);
+    (void)trace_phase("boot.smp_us", smp_ticks);
+    if (smp_result.requested && lk_smp_handoff(&smp_result, main_continue))
+        lk_puts("YukinoXNU: main CPU handoff refused; keeping entry CPU\n");
+    main_continue();
+}
+
+static _Noreturn void main_continue(void)
+{
+    lk_u64 exception_level = lk_boot_status.exception_level;
+    lk_u64 runtime_sctlr = lk_cpu_enable_icache(exception_level);
+    lk_cpu_log_info("main");
     /* Only inspect the boot-protocol DTB; do not allocate or load into its RAM. */
-    inspect_fdt(x0);
+    inspect_fdt(lk_boot_status.args[0]);
     /* Console ownership and first paint precede optional CPU reporting. */
     lk_puts(exception_level == 2 ? "YukinoXNU: entered at EL2\n" : "YukinoXNU: entered at EL1\n");
-    lk_cpu_log_boot_info();
     lk_puts((runtime_sctlr & (1U << 12)) ? "YukinoXNU: cache I=on" : "YukinoXNU: cache I=off");
     lk_puts((runtime_sctlr & 4) ? " D=on" : " D=off");
     lk_puts((runtime_sctlr & 1) ? " MMU=on\n" : " MMU=off\n");
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
-    lk_smp_boot(report_hardware());
+    report_hardware();
+    if (smp_result.requested) lk_smp_report(&smp_result);
     lk_boot_status.stage = LK_STAGE_WAITING_FOR_LOADER;
     lk_puts("YukinoXNU: awaiting XNU loader\n");
 #ifdef LK_DIAGNOSTIC_DISPLAY

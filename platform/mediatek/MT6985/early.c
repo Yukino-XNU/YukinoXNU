@@ -35,14 +35,13 @@ void lk_platform_watchdog_diagnostic(const struct lk_fdt *tree)
         return;
     }
     /* Persist the attempt before touching MMIO so an access fault is visible. */
-    lk_puts("YukinoXNU: AP watchdog diagnostic probe\n");
+    lk_debug_event("watchdog.probe", resource.base);
     lk_u32 before = 0, after = 0;
     int status = mt6985_watchdog_stop((volatile void *)(lk_uptr)resource.base,
                                      resource.size, &before, &after);
-    lk_log_write("YukinoXNU: AP watchdog mode before="); lk_log_hex(before);
-    lk_log_write(" after="); lk_log_hex(after); lk_log_write("\n");
-    lk_puts(status ? "YukinoXNU: AP watchdog stop not confirmed\n" :
-                     "YukinoXNU: AP watchdog disabled for diagnostic wait\n");
+    lk_debug_event("watchdog.before", before);
+    lk_debug_event("watchdog.after", after);
+    if (status) lk_puts("YukinoXNU: AP watchdog stop not confirmed\n");
 }
 #endif
 
@@ -68,7 +67,8 @@ void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
 int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config)
 {
     if (!hardware_pes || hardware_pes > 8) return -1;
-    *config = (struct lk_smp_config){.conduit = LK_PSCI_SMC, .count = hardware_pes};
+    *config = (struct lk_smp_config){.conduit = LK_PSCI_SMC, .count = hardware_pes,
+                                    .main_parts = {0xd4e, 0xd4d}}; /* X3, then A715. */
     /* Single DSU, one PE per core: MT6985 places core IDs in MPIDR.Aff1.
      * This is the processor address map; CPU inventory still comes from DSU.
      */

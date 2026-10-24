@@ -48,14 +48,17 @@ def main():
     parser.add_argument("--debug", action="store_true", help="require the debug RAM layout and trace")
     parser.add_argument("--exception", action="store_true", help="test the isolated BRK fixture")
     parser.add_argument("--smp", action="store_true", help="test eight PSCI targets and private CPU contexts")
+    parser.add_argument("--handoff", action="store_true", help="test production init/console on a secondary CPU")
     parser.add_argument("--cpus", type=int, default=1, help="physical QEMU CPUs (eight targets in the SMP fixture)")
     parser.add_argument("--framebuffer", action="store_true", help="test the synthetic RAM framebuffer")
     parser.add_argument("--reject-framebuffer", action="store_true", help="test refusal of the overlapping fixture")
     parser.add_argument("--dtb", type=Path, help="QEMU-only DTB fixture")
     args = parser.parse_args()
-    if args.smp and (args.exception or args.framebuffer or args.reject_framebuffer or args.dtb):
+    if args.smp and (args.exception or args.framebuffer or args.reject_framebuffer or args.dtb or args.handoff):
         parser.error("--smp is an independent fixture")
-    if args.cpus < 1 or args.cpus > 8 or (not args.smp and args.cpus != 1):
+    if args.handoff and (args.cpus != 8 or not args.framebuffer):
+        parser.error("--handoff requires --cpus 8 --framebuffer --dtb")
+    if args.cpus < 1 or args.cpus > 8 or (not args.smp and not args.handoff and args.cpus != 1):
         parser.error("--cpus must be 1..8 and requires --smp when greater than one")
     if args.framebuffer and (not args.dtb or args.exception):
         parser.error("--framebuffer requires --dtb and cannot be combined with --exception")
@@ -75,7 +78,7 @@ def main():
     spec = importlib.util.spec_from_file_location("read_log", root / "build/read-log.py")
     decoder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(decoder)
-    prefix = (f"smp{args.cpus}" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
+    prefix = ("handoff" if args.handoff else f"smp{args.cpus}" if args.smp else "exception" if args.exception else "simplefb" if args.framebuffer else
               "overlap" if args.reject_framebuffer else "smoke")
     for level, virt in ((1, "off"), (2, "on")):
         dump = args.image.parent / f"{prefix}-el{level}.ram"
@@ -123,7 +126,7 @@ def main():
             if args.smp:
                 expected = (f"YukinoXNU: SMP fixture EL{level}",
                             f"YukinoXNU: SMP online={args.cpus}/8 selftest={args.cpus}/8",
-                            "YukinoXNU: SMP workers idle (no scheduler)",
+                            "YukinoXNU: SMP main handoff checks passed",
                             "YukinoXNU: SMP fixture checks passed")
                 expected += tuple(f"YukinoXNU: cpu{i} Cortex-A57 MPIDR=" for i in range(8) if 7 - i < args.cpus)
                 if text.count(" test=pass\n") != args.cpus or "FAILED" in text or " test=FAIL" in text:
@@ -142,19 +145,25 @@ def main():
                     raise ValueError("boot banner is not the first log line")
                 expected = ("YukinoXNU Booted", f"YukinoXNU: entered at EL{level}", "YukinoXNU: bootloader FDT validated",
                             "YukinoXNU: platform=qemu name=virt",
-                            "YukinoXNU: boot CPU Cortex-A57 affinity=",
-                            "YukinoXNU: memory map planned (no allocation)", "YukinoXNU: awaiting XNU loader",
-                            "YukinoXNU: CPU cores (hardware)=unknown; boot_online=1",
+                            "YukinoXNU: entry CPU Cortex-A57 affinity=",
+                            "YukinoXNU: main CPU Cortex-A57 affinity=",
+                            "YukinoXNU: awaiting XNU loader",
                             "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
+                if args.handoff:
+                    expected += ("YukinoXNU: entry CPU Cortex-A57 affinity=0x0000000000000000",
+                                 "YukinoXNU: main CPU Cortex-A57 affinity=0x0000000000000001",
+                                 "YukinoXNU: CPU cores (DSU)=8 PEs=8", "YukinoXNU: SMP online=8/8 selftest=8/8")
+                else:
+                    expected += ("YukinoXNU: CPU cores (hardware)=unknown",)
                 if args.debug: expected += ("YukinoXNU: debug halt.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
                                       if not line.startswith("YukinoXNU: debug "))
                 if args.framebuffer:
                     expected += ("YukinoXNU: simplefb console attached", "YukinoXNU: console us: draw=",
                                  "YukinoXNU: console submits=0 first_frame_us=unobserved")
-                    if text.find("YukinoXNU: simplefb console attached") >= text.find("YukinoXNU: boot CPU "):
-                        raise ValueError("CPU reporting ran before the early console attached")
+                    if text.find("YukinoXNU: main CPU ") >= text.find("YukinoXNU: bootloader FDT validated"):
+                        raise ValueError("main CPU was not selected before FDT/console initialization")
                 if args.reject_framebuffer:
                     expected += ("YukinoXNU: framebuffer description refused",)
                     if "YukinoXNU: simplefb console attached" in text:

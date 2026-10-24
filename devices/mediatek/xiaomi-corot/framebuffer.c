@@ -60,7 +60,6 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
         .side_ovl = resources.side_ovl.base ? (volatile lk_u32 *)(lk_uptr)resources.side_ovl.base : 0,
     };
     struct lk_memory_range reservation = {info.base, info.size};
-    lk_puts("YukinoXNU: probing inherited MT6985 display\n");
     status = mt6985_display_capture(&view, &reservation, &scanout);
     /* Physical panel width is 1220; the verified boot path feeds it a
      * 629-pixel OVL ROI through the inherited processing/DSC chain.
@@ -86,7 +85,6 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     lk_debug_event("display.canvas.status",(lk_u64)canvas_status);
     lk_debug_event("display.source.width",scanout.framebuffer.width);
     if (!canvas_status) *framebuffer = canvas;
-    if (scanout.canvas_valid) lk_puts("YukinoXNU: shared framebuffer canvas enabled\n");
     lk_debug_event("display.framebuffer.base", framebuffer->base);
     lk_debug_event("display.framebuffer.width", framebuffer->width);
     lk_debug_event("display.framebuffer.height", framebuffer->height);

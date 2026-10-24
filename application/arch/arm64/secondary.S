@@ -84,6 +84,42 @@ lk_secondary_rejected:
     b lk_secondary_rejected
 .size lk_secondary_entry, . - lk_secondary_entry
 
+/* No stack accesses after publishing: another CPU will reclaim __stack_top. */
+.global lk_smp_release_main
+.hidden lk_smp_release_main
+.type lk_smp_release_main, %function
+lk_smp_release_main:
+    adr x1, lk_smp_main_target
+    dsb sy
+    str w0, [x1]
+    dsb sy
+    sev
+1:
+    wfe
+    b 1b
+.size lk_smp_release_main, . - lk_smp_release_main
+
+.global lk_smp_enter_main
+.hidden lk_smp_enter_main
+.type lk_smp_enter_main, %function
+lk_smp_enter_main:
+    msr daifset, #0xf
+    msr spsel, #1
+    adr x9, __stack_top
+    mov sp, x9
+    adr x9, lk_vectors
+    mrs x10, CurrentEL
+    cmp x10, #8
+    b.eq 2f
+    msr vbar_el1, x9
+    b 3f
+2:
+    msr vbar_el2, x9
+3:
+    isb
+    b lk_smp_main_entry
+.size lk_smp_enter_main, . - lk_smp_enter_main
+
 .balign 2048
 lk_secondary_vectors:
 .rept 16

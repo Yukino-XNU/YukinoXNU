@@ -58,6 +58,8 @@ lk_rejected:
     b lk_rejected
 
 .balign 2048
+.global lk_vectors
+.hidden lk_vectors
 lk_vectors:
 .rept 16
     b lk_exception_entry

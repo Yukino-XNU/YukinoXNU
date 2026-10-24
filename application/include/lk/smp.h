@@ -12,6 +12,8 @@ struct lk_smp_config {
     enum lk_psci_conduit conduit;
     lk_u32 count;
     lk_u64 affinity[LK_SMP_MAX_CPUS];
+    /* Optional ARM MIDR part preferences, strongest first; zero disables. */
+    lk_u32 main_parts[2];
 };
 struct lk_smp_cpu {
     lk_u64 target, mpidr, midr, exception_level, sctlr, stack_pointer;
@@ -23,6 +25,7 @@ struct lk_smp_result {
     lk_u32 requested, online, passed, primary, psci_version;
     /* Verified once after the handshake, shared by summary and report. */
     lk_u32 online_mask, passed_mask;
+    lk_u32 main;
 };
 struct lk_smp_entry_trace {
     lk_u64 stage, mpidr, context, exception_level, sctlr, stack_pointer, reserved[2];
@@ -38,7 +41,13 @@ extern volatile struct lk_smp_entry_trace lk_smp_entry_traces[LK_SMP_MAX_CPUS]
 int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config);
 int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *result);
 void lk_smp_report(const struct lk_smp_result *result);
-void lk_smp_boot(lk_u32 hardware_pes);
+void lk_smp_boot(lk_u32 hardware_pes, struct lk_smp_result *result);
+/* One-way transfer from the entry CPU to a verified worker. The continuation
+ * must never return or reference entry-CPU locals: its stack is reclaimed.
+ * Returns 0 if already on the selected CPU, -1 if refused. A transfer never
+ * returns: the entry CPU parks without touching its old stack or the log.
+ */
+int lk_smp_handoff(const struct lk_smp_result *result, void (*continuation)(void));
 lk_u64 lk_psci_call(lk_u64 conduit, lk_u64 function, lk_u64 argument0,
                     lk_u64 argument1, lk_u64 argument2);
 extern volatile struct lk_smp_cpu lk_smp_cpus[LK_SMP_MAX_CPUS]

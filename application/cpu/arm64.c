@@ -13,13 +13,13 @@ const char *lk_cpu_arm_part(lk_u32 part)
     }
 }
 
-void lk_cpu_log_boot_info(void)
+void lk_cpu_log_info(const char *role)
 {
     lk_u64 midr, mpidr;
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
     lk_u32 implementer = (midr >> 24) & 255, part = (midr >> 4) & 4095;
-    lk_puts("YukinoXNU: boot CPU ");
+    lk_puts("YukinoXNU: "); lk_puts(role); lk_puts(" CPU ");
     lk_puts(implementer == 0x41 ? lk_cpu_arm_part(part) : "unidentified implementer");
     lk_puts(" affinity="); lk_puthex(mpidr & 0xff00ffffffULL);
     lk_puts("\n");

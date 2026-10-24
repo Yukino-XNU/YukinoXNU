@@ -22,24 +22,16 @@ void lk_hardware_detect(const struct lk_hardware_layout *layout,
 static int read32(lk_u64 address, lk_u32 *value, void *context)
 {
     (void)context;
-#ifdef LK_DEBUG
-    lk_log_write("YukinoXNU: debug hw32 "); lk_log_hex(address); lk_log_write("=");
-#endif
     int status = lk_probe_read32((const volatile lk_u32 *)(lk_uptr)address, value);
-#ifdef LK_DEBUG
-    if (!status) lk_log_hex(*value); else lk_log_write("fault");
-    lk_log_write("\n");
-#endif
+    if (status) lk_debug_event("hardware.read32.fault", address);
     return status;
 }
 
 static int read_dsu(lk_u64 *value, void *context)
 {
     (void)context;
-    lk_debug_event("hardware.dsu.read", 0);
     int status = lk_probe_dsu110(value);
-    if (!status) lk_debug_event("hardware.dsu.config", *value);
-    else lk_debug_event("hardware.dsu.status", (lk_u64)status);
+    if (status) lk_debug_event("hardware.dsu.status", (lk_u64)status);
     return status;
 }
 
