@@ -310,7 +310,12 @@ static _Noreturn void main_continue(void)
     } else {
         struct lk_memory_range source = {lk_boot_status.initrd_start,
             lk_boot_status.initrd_end - lk_boot_status.initrd_start};
-        lk_xnu_prepare(&memory_map, source, &xnu_boot);
+        const struct lk_xnu_environment env = {
+            .actual_ram = hardware.dram_status ? 0 : hardware.dram.bytes,
+            .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp_result,
+            .framebuffer = lk_boot_status.framebuffer_status == 1 ? &framebuffer_console.framebuffer : 0,
+        };
+        lk_xnu_prepare(&memory_map, source, &env, &xnu_boot);
     }
     lk_boot_status.candidate_base = xnu_boot.physical_base;
     lk_boot_status.candidate_size = xnu_boot.size;
@@ -343,10 +348,8 @@ static _Noreturn void main_continue(void)
     /* Redundant recovery frames are for corruption/faults, not every boot. */
     if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
-    /* A successful loader will install its final handoff here. No kernel
-     * work is deferred to the confirm key. Current missing ABI/CPU ownership
-     * keeps the item unavailable even when Mach-O segments were loaded. */
-    boot_entry = (struct lk_memu_entry){.name = "XNU", .unavailable = xnu_boot.unavailable};
+    boot_entry = (struct lk_memu_entry){.name = "XNU", .unavailable = xnu_boot.unavailable,
+                                       .boot = lk_xnu_enter, .context = &xnu_boot};
     if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
     lk_boot_status.stage = LK_STAGE_MENU;
     lk_debug_event("menu.stage", lk_boot_status.stage);

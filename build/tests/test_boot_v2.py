@@ -97,6 +97,12 @@ class BootV2Test(unittest.TestCase):
         for data in (self.dtb[:-1], self.dtb[:40], bytes(40)):
             with self.assertRaises(ValueError): boot.fdt_info(data)
 
+    def test_partition_size_includes_ramdisk_and_dtb(self):
+        data, _ = self.pack(ramdisk=bytes(16384))
+        self.assertEqual(self.pack(ramdisk=bytes(16384), partition_size=len(data))[0], data)
+        for limit in (-1, 0, len(data) - 1):
+            with self.assertRaises(ValueError): self.pack(ramdisk=bytes(16384), partition_size=limit)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -135,7 +135,7 @@ def empty_ramdisk():
     return gzip_payload(cpio + bytes((-len(cpio)) % 4))
 
 
-def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gzip"):
+def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gzip", partition_size=None):
     if (len(header) < 1584 or header[:8] != b"ANDROID!" or
             struct.unpack_from("<I", header, 40)[0] != 4 or
             struct.unpack_from("<I", header, 20)[0] != 1584 or
@@ -190,4 +190,6 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
     for payload in (kernel, ramdisk, dtb):
         result.extend(bytes((-len(result)) % page)); result.extend(payload)
     result.extend(bytes((-len(result)) % page))
+    if partition_size is not None and (partition_size <= 0 or len(result) > partition_size):
+        raise ValueError("boot image exceeds the device boot partition size")
     return bytes(result), source

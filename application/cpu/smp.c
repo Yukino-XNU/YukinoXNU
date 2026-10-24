@@ -4,6 +4,7 @@
 
 #define PSCI_VERSION 0x84000000U
 #define PSCI_CPU_ON64 0xc4000003U
+#define PSCI_AFFINITY_INFO64 0xc4000004U
 #define STACK_GUARD 0x59554b494e4f534dULL
 #define SELFTEST_STEPS 4096U
 
@@ -15,9 +16,14 @@ static volatile lk_u32 phase;
 static lk_u32 expected_el, expected_frequency;
 static int started;
 volatile lk_u32 lk_smp_main_target __attribute__((visibility("hidden")));
+volatile lk_u32 lk_smp_stop_requests[LK_SMP_MAX_CPUS] __attribute__((visibility("hidden")));
+volatile lk_u32 lk_smp_conduit __attribute__((visibility("hidden")));
+static lk_u32 retired_mask, retired_main;
+static int stop_started, stopped;
 static void (* volatile main_continuation)(void);
 _Noreturn void lk_smp_release_main(lk_u32 target) __attribute__((visibility("hidden")));
 _Noreturn void lk_smp_enter_main(void) __attribute__((visibility("hidden")));
+_Noreturn void lk_smp_park_cpu(lk_u32 slot) __attribute__((visibility("hidden")));
 
 _Noreturn void lk_smp_main_entry(void) __attribute__((visibility("hidden")));
 _Noreturn void lk_smp_main_entry(void)
@@ -112,13 +118,7 @@ _Noreturn void lk_smp_secondary_main(lk_u64 slot, lk_u64 level, lk_u64 sctlr)
     cpu->checksum = checksum(cpu->target);
     lk_smp_entry_traces[slot].stage = 5;
     publish(cpu, LK_SMP_DONE);
-    /* Only the selected worker may take over the main stack and console. */
-    for (;;) {
-        lk_u32 target = lk_smp_main_target;
-        barrier();
-        if (target == slot + 1) lk_smp_enter_main();
-        __asm__ volatile("wfe" ::: "memory");
-    }
+    lk_smp_park_cpu((lk_u32)slot);
 }
 
 int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *result)
@@ -149,6 +149,7 @@ int lk_smp_start(const struct lk_smp_config *config, struct lk_smp_result *resul
     if ((version & 0x80000000U) || version < 2) return -2;
     /* One-shot: no stack/mailbox reuse if a timed-out CPU arrives late. */
     started = 1;
+    lk_smp_conduit = config->conduit;
     expected_el = (lk_u32)level;
     expected_frequency = frequency;
     result->requested = config->count;
@@ -244,6 +245,52 @@ int lk_smp_handoff(const struct lk_smp_result *result, void (*continuation)(void
     main_continuation = continuation;
     /* Leaf assembly publishes the target only after abandoning this stack. */
     lk_smp_release_main(result->main + 1);
+}
+
+int lk_smp_quiesced(void)
+{
+    if (!stopped || !lk_smp_entry_count || retired_main >= lk_smp_entry_count) return 0;
+    lk_u64 mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    return (mpidr & LK_MPIDR_AFFINITY_MASK) == lk_smp_entry_affinities[retired_main] &&
+        retired_mask == (((1U << lk_smp_entry_count) - 1) & ~(1U << retired_main));
+}
+
+int lk_smp_quiesce(const struct lk_smp_result *result)
+{
+    if (stopped) return lk_smp_quiesced() ? 0 : -1;
+    if (!started || stop_started || !result || !result->requested ||
+        result->requested > LK_SMP_MAX_CPUS || result->requested != lk_smp_entry_count ||
+        result->primary != lk_smp_entry_primary || result->primary >= result->requested ||
+        result->passed_mask != (1U << result->requested) - 1) return -1;
+    lk_u64 mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    lk_u32 current = result->requested;
+    for (lk_u32 i = 0; i < result->requested; ++i) {
+        if (state_of(&lk_smp_cpus[i]) != LK_SMP_DONE || !identity_valid(i, result->primary)) return -1;
+        if ((mpidr & LK_MPIDR_AFFINITY_MASK) == lk_smp_cpus[i].target) current = i;
+    }
+    if (current == result->requested) return -1;
+    stop_started = 1;
+    retired_main = current;
+    for (lk_u32 i = 0; i < result->requested; ++i)
+        if (i != current) lk_smp_stop_requests[i] = 1;
+    __asm__ volatile("dsb sy; sev" ::: "memory");
+    lk_u64 start = lk_cpu_ticks();
+    lk_u32 wanted = ((1U << result->requested) - 1) & ~(1U << current);
+    for (;;) {
+        for (lk_u32 i = 0; i < result->requested; ++i) {
+            if (i == current || (retired_mask & (1U << i))) continue;
+            if (state_of(&lk_smp_cpus[i]) == LK_SMP_STOP_FAILED) return -1;
+            lk_u64 state = lk_psci_call(lk_smp_conduit, PSCI_AFFINITY_INFO64,
+                                        lk_smp_cpus[i].target, 0, 0);
+            if (state == 1) retired_mask |= 1U << i; /* PSCI OFF, not our mailbox. */
+            else if (state != 0 && state != 2) return -1;
+        }
+        if (retired_mask == wanted) { stopped = 1; return 0; }
+        if (lk_cpu_ticks() - start >= expected_frequency) return -1;
+        __asm__ volatile("yield" ::: "memory");
+    }
 }
 
 void lk_smp_report(const struct lk_smp_result *result)

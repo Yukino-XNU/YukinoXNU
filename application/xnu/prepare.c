@@ -1,44 +1,142 @@
 #include <lk/xnu.h>
+#include <lk/xnu_abi.h>
+#include <lk/xnu_payload.h>
+#include <lk/adt.h>
+#include <lk/memory.h>
+
+_Static_assert(sizeof(struct lk_xnu_boot_args) <= LK_XNU_ADT_OFFSET, "boot_args before ADT");
+_Static_assert(LK_XNU_ADT_OFFSET + LK_ADT_MAX_SIZE <= LK_XNU_STACK_OFFSET, "ADT before handoff stack");
+_Static_assert(LK_XNU_STACK_OFFSET + LK_XNU_PAGE_SIZE == LK_XNU_METADATA_SIZE, "reserved handoff stack");
+
+static void blocked(struct lk_xnu_boot *boot, int status, const char *reason)
+{
+    boot->status = status; boot->unavailable = reason; boot->ready = 0;
+}
+static void put64(unsigned char *p, lk_u64 v)
+{
+    for (lk_u32 i = 0; i < 8; ++i) p[i] = (unsigned char)(v >> (i * 8));
+}
+
+static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
+                  const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env, const char *command)
+{
+    struct lk_adt_writer w;
+    if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
+        lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", profile->model) ||
+        lk_adt_string(&w, "compatible", profile->compatible) ||
+        lk_adt_begin(&w, "chosen") || lk_adt_string(&w, "boot-args", command) ||
+        lk_adt_string(&w, "firmware-version", "YukinoXNU") || lk_adt_begin(&w, "memory-map")) return -1;
+    for (lk_u32 i = 0; i < image->count; ++i) {
+        char key[24] = "Kernel-";
+        lk_u32 j = 0;
+        while (j < 16 && image->segments[i].name[j]) { key[7 + j] = image->segments[i].name[j]; ++j; }
+        key[7 + j] = 0;
+        if (!j || lk_adt_u64_pair(&w, key, boot->physical_base +
+                (image->segments[i].address - image->virtual_base), image->segments[i].size)) return -1;
+    }
+    if (lk_adt_u64_pair(&w, "BootArgs", boot->args, sizeof(struct lk_xnu_boot_args)) ||
+        lk_adt_u64_pair(&w, "DeviceTree", boot->adt, 0) ||
+        (boot->ramdisk_size && lk_adt_u64_pair(&w, "RAMDisk", boot->ramdisk, boot->ramdisk_size)) ||
+        lk_adt_end(&w) || lk_adt_end(&w) || lk_adt_begin(&w, "memory") ||
+        lk_adt_string(&w, "device_type", "memory") ||
+        lk_adt_u64_pair(&w, "reg", boot->physical_base, boot->memory_size) || lk_adt_end(&w)) return -1;
+    if (env->smp && env->smp->requested && env->smp->requested <= LK_SMP_MAX_CPUS) {
+        if (lk_adt_begin(&w, "cpus")) return -1;
+        for (lk_u32 i = 0; i < env->smp->requested; ++i) {
+            if (!(env->smp->passed_mask & (1U << i))) continue;
+            char name[6] = "cpu"; lk_u32 at = 3;
+            if (i >= 10) name[at++] = '1';
+            name[at++] = '0' + i % 10; name[at] = 0;
+            unsigned char affinity[8], midr[8];
+            put64(affinity, lk_smp_cpus[i].target); put64(midr, lk_smp_cpus[i].midr);
+            if (lk_adt_begin(&w, name) || lk_adt_string(&w, "device_type", "cpu") ||
+                lk_adt_string(&w, "compatible", "arm,armv8") ||
+                lk_adt_property(&w, "reg", affinity, 8) || lk_adt_property(&w, "midr", midr, 8) ||
+                lk_adt_string(&w, "state", lk_smp_cpus[i].target == env->boot_affinity ? "running" : "halted") ||
+                lk_adt_end(&w)) return -1;
+        }
+        if (lk_adt_end(&w)) return -1;
+    }
+    if (lk_adt_end(&w) || lk_adt_finish(&w, &boot->adt_size)) return -1;
+    const void *value; lk_u32 size;
+    if (lk_adt_lookup((const void *)(lk_uptr)boot->adt, boot->adt_size,
+                     "/chosen/memory-map", "DeviceTree", &value, &size) || size != 16) return -1;
+    put64((unsigned char *)(lk_uptr)value + 8, boot->adt_size);
+    return 0;
+}
 
 void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
-                     struct lk_xnu_boot *boot)
+                     const struct lk_xnu_environment *env, struct lk_xnu_boot *boot)
 {
     if (!boot) return;
-    *boot = (struct lk_xnu_boot){.status = LK_XNU_NO_KERNEL,
-        .unavailable = "XNU kernel payload missing"};
+    memset(boot, 0, sizeof(*boot));
+    blocked(boot, LK_XNU_NO_KERNEL, "XNU kernel payload missing");
     if (!source.size) return;
     if (!map || !source.base || source.size > ~(lk_u64)0 - source.base ||
         map->bank_count > LK_MEMORY_MAX_BANKS || map->reserved_count > LK_MEMORY_MAX_RESERVED) {
-        boot->status = LK_XNU_INVALID; boot->unavailable = "XNU payload RAM bounds invalid"; return;
+        blocked(boot, LK_XNU_INVALID, "XNU payload RAM bounds invalid"); return;
     }
     int ram = 0, reserved = 0;
     for (lk_u32 i = 0; i < map->bank_count; ++i)
         if (lk_memory_range_contains(&map->banks[i], &source)) ram = 1;
     for (lk_u32 i = 0; i < map->reserved_count; ++i)
         if (lk_memory_range_contains(&map->reserved[i], &source)) reserved = 1;
-    if (!ram || !reserved) {
-        boot->status = LK_XNU_INVALID; boot->unavailable = "XNU payload is not reserved RAM"; return;
-    }
+    if (!ram || !reserved) { blocked(boot, LK_XNU_INVALID, "XNU payload is not reserved RAM"); return; }
+    struct lk_xnu_payload payload;
+    int status = lk_xnu_payload_open((const void *)(lk_uptr)source.base, source.size, &payload);
     struct lk_xnu_image image;
-    int status = lk_xnu_inspect((const void *)(lk_uptr)source.base, source.size, &image);
+    if (!status) status = lk_xnu_inspect(payload.kernel, payload.kernel_size, &image);
     if (status) {
-        boot->status = status;
-        boot->unavailable = status == LK_XNU_UNSUPPORTED ? "XNU payload format or relocations unsupported" :
-                                                         "XNU Mach-O validation failed";
-        return;
+        blocked(boot, status, status == LK_XNU_UNSUPPORTED ? "XNU payload format or relocations unsupported" :
+                                                         "XNU payload or Mach-O validation failed"); return;
     }
-    lk_u64 base;
-    if (lk_memory_find(map, image.size, LK_XNU_BASE_ALIGN, LK_XNU_BASE_ALIGN, ~(lk_u64)0, &base)) {
-        boot->status = LK_XNU_NO_MEMORY; boot->unavailable = "No safe RAM range for XNU"; return;
+    struct lk_xnu_profile profile = {0};
+    lk_platform_xnu_profile(&profile);
+    lk_u64 tail = LK_XNU_METADATA_SIZE + ((payload.ramdisk_size + LK_XNU_PAGE_SIZE - 1) & ~(LK_XNU_PAGE_SIZE - 1));
+    lk_u64 base, window = 0;
+    lk_u64 minimum_window = (image.size + tail + 16 * 1024 * 1024 + LK_XNU_BASE_ALIGN - 1) & ~(LK_XNU_BASE_ALIGN - 1);
+    if (lk_memory_find(map, minimum_window, LK_XNU_BASE_ALIGN, LK_XNU_BASE_ALIGN, ~(lk_u64)0, &base)) {
+        blocked(boot, LK_XNU_NO_MEMORY, "No safe RAM range for XNU and boot data"); return;
     }
-    status = lk_xnu_load((const void *)(lk_uptr)source.base, source.size, map, base, boot);
-    if (status) {
-        boot->status = status; boot->unavailable = "XNU memory claim or load refused"; return;
+    /* Expose one uninterrupted usable window, never RAM across firmware
+     * carveouts, the old loader, FDT/initrd or display buffers. memSizeActual
+     * separately comes from the hardware inventory, not this ownership map. */
+    for (lk_u32 i = 0; i < map->usable_count; ++i)
+        if (lk_memory_range_contains(&map->usable[i], &(struct lk_memory_range){base, image.size + tail}))
+            window = map->usable[i].base + map->usable[i].size - base;
+    if (window > ~(lk_u64)0 - image.virtual_base) window = ~(lk_u64)0 - image.virtual_base;
+    window &= ~(LK_XNU_BASE_ALIGN - 1);
+    if (window < image.size + tail) { blocked(boot, LK_XNU_NO_MEMORY, "XNU virtual memory window overflow"); return; }
+    status = lk_xnu_load_with_tail(payload.kernel, payload.kernel_size, map, base, tail, boot);
+    if (status) { blocked(boot, status, "XNU memory claim or load refused"); return; }
+    boot->memory_size = window;
+    boot->args = base + image.size;
+    boot->adt = boot->args + LK_XNU_ADT_OFFSET;
+    boot->stack_top = boot->args + LK_XNU_METADATA_SIZE;
+    boot->ramdisk_size = payload.ramdisk_size;
+    if (payload.ramdisk_size) {
+        boot->ramdisk = boot->stack_top;
+        memcpy((void *)(lk_uptr)boot->ramdisk, payload.ramdisk, payload.ramdisk_size);
     }
-    /* Do not expose an executable menu action until the MT6985 XNU port has
-     * its Apple ADT/boot_args and a verified secondary-CPU shutdown contract.
-     * lk_boot_status is a debugger record and must never be passed as boot_args.
-     * No fake Apple SoC ID, guessed peripheral map or unchecked branch. */
-    boot->status = LK_XNU_HANDOFF_MISSING;
-    boot->unavailable = "XNU loaded; Apple ADT / boot_args / CPU handoff not ready";
+    if (!env || !env->actual_ram) { blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU loaded; hardware RAM size unavailable"); return; }
+    if (tree(boot, &image, &profile, env, payload.command_line)) {
+        blocked(boot, LK_XNU_INVALID, "XNU Apple device tree construction failed"); return;
+    }
+    struct lk_xnu_args_input args_input = {
+        .virtual_base = boot->virtual_base, .physical_base = base, .memory_size = window,
+        .actual_memory_size = env->actual_ram, .top_of_kernel_data = base + boot->allocation_size,
+        .adt_base = boot->adt, .adt_size = boot->adt_size, .command_line = payload.command_line,
+        .framebuffer = env->framebuffer,
+    };
+    if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
+        blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
+    }
+    if (profile.unavailable) { blocked(boot, LK_XNU_HANDOFF_MISSING, profile.unavailable); return; }
+    if (env->boot_affinity != lk_xnu_arch_affinity() || lk_xnu_arch_check()) {
+        blocked(boot, LK_XNU_UNSUPPORTED, "XNU ARM64 entry state or 16KiB granule unsupported"); return;
+    }
+    if (lk_smp_quiesce(env->smp)) {
+        blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU CPU_OFF not confirmed; boot blocked"); return;
+    }
+    boot->status = 0; boot->unavailable = 0; boot->ready = 1;
 }

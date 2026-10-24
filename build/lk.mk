@@ -67,14 +67,18 @@ SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c app
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
+DEPFILES += $(OUT)/build/tests/xnu_entry.c.d $(OUT)/build/tests/xnu_payload.S.d
 CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -DLK_BUILD_PROFILE='"$(TOOLCHAIN)/$(DIAGNOSTIC)/$(BUILD_MODE)"' -march=armv8-a -ffreestanding -fno-builtin \
           -DLK_SOC_VENDOR='"$(SOC_VENDOR)"' -DLK_SOC_NAME='"$(SOC)"' \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
+
+xnu-source:
+	python3 build/fetch-xnu.py
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -128,6 +132,14 @@ $(OUT)/menu.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/bui
 	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs $(filter %.o,$^) -o $@
 
 $(OUT)/menu.bin: $(OUT)/menu.elf build/check-image.py | toolchain
+	$(OBJCOPY) -O binary $< $@
+	python3 build/check-image.py $@ --elf $<
+
+$(OUT)/xnu-flow.elf: $(filter-out $(OUT)/application/main.c.o,$(OBJECTS)) $(OUT)/build/tests/xnu_entry.c.o $(OUT)/build/tests/xnu_payload.S.o application/arch/arm64/link.ld | toolchain
+	$(LINKER) -T application/arch/arm64/link.ld --no-undefined --fatal-warnings --gc-sections --emit-relocs \
+		--wrap=lk_platform_xnu_profile --wrap=lk_psci_call $(filter %.o,$^) -o $@
+
+$(OUT)/xnu-flow.bin: $(OUT)/xnu-flow.elf build/check-image.py | toolchain
 	$(OBJCOPY) -O binary $< $@
 	python3 build/check-image.py $@ --elf $<
 
@@ -205,12 +217,21 @@ out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wil
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
 
-XNU_TEST_SOURCES := build/tests/xnu_test.c application/xnu/macho.c application/xnu/prepare.c application/memu/state.c application/memory/ranges.c
+XNU_TEST_SOURCES := build/tests/xnu_test.c application/xnu/macho.c application/xnu/prepare.c application/xnu/payload.c \
+                    application/xnu/adt.c application/xnu/boot_args.c application/memu/state.c application/memory/ranges.c \
+                    application/simplefb/console.c application/font/builtin.c
 out/tests/xnu_test: $(XNU_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_TEST_SOURCES) -o $@
 
-test: out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+XNU_ABI_TEST_SOURCES := build/tests/xnu_abi_test.c application/xnu/adt.c application/xnu/boot_args.c application/xnu/payload.c application/xnu/macho.c application/memory/ranges.c \
+                        application/simplefb/console.c application/font/builtin.c
+out/tests/xnu_abi_test: $(XNU_ABI_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_ABI_TEST_SOURCES) -o $@
+
+test: out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+	./out/tests/xnu_abi_test
 	./out/tests/xnu_test
 	./out/tests/runtime_memory_test
 	./out/tests/hardware_test
@@ -231,6 +252,7 @@ test: out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test o
 	python3 build/tests/test_log.py
 	python3 build/tests/test_image.py
 	python3 build/tests/test_pstore_log.py
+	python3 build/tests/test_xnu_payload.py
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
@@ -241,11 +263,12 @@ boot-v2: all
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
 		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
+		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
@@ -258,6 +281,7 @@ smoke: out/tests/simplefb_test out/tests/xnu_test
 	python3 build/menu-smoke.py $(QEMU_OUT)/menu.bin
 	./out/tests/xnu_test --payload out/tests/xnu-fixture.macho
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --xnu-payload out/tests/xnu-fixture.macho $(QEMU_OUT)/lk.bin
+	python3 build/xnu-smoke.py $(QEMU_OUT)/xnu-flow.bin
 
 clean:
 	rm -rf -- $(OUT)

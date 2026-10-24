@@ -43,6 +43,7 @@ static int inspect(const unsigned char *data, lk_u64 size, struct lk_xnu_image *
                 .protection = lk_read_le32(cmd + 60),
             };
             lk_u32 maxprot = lk_read_le32(cmd + 56), flags = lk_read_le32(cmd + 68);
+            memcpy(segment.name, cmd + 8, sizeof(segment.name));
             if ((maxprot | segment.protection) & ~7U || (segment.protection & ~maxprot) ||
                 segment.file_size > segment.size ||
                 !fits(segment.file_offset, segment.file_size, size) ||
@@ -120,8 +121,8 @@ int lk_xnu_inspect(const void *source, lk_u64 size, struct lk_xnu_image *image)
     return status;
 }
 
-int lk_xnu_load(const void *source, lk_u64 source_size, struct lk_memory_map *map,
-                 lk_u64 physical_base, struct lk_xnu_boot *boot)
+int lk_xnu_load_with_tail(const void *source, lk_u64 source_size, struct lk_memory_map *map,
+                           lk_u64 physical_base, lk_u64 tail_size, struct lk_xnu_boot *boot)
 {
     if (!boot) return LK_XNU_INVALID;
     *boot = (struct lk_xnu_boot){.status = LK_XNU_INVALID};
@@ -138,13 +139,15 @@ int lk_xnu_load(const void *source, lk_u64 source_size, struct lk_memory_map *ma
     struct lk_xnu_image image;
     int status = lk_xnu_inspect(source, source_size, &image);
     if (status) return boot->status = status;
-    struct lk_memory_range output = {physical_base, image.size};
+    if ((tail_size & (LK_XNU_PAGE_SIZE - 1)) || tail_size > 129ULL * 1024 * 1024 ||
+        tail_size > ~(lk_u64)0 - image.size) return LK_XNU_INVALID;
+    struct lk_memory_range output = {physical_base, image.size + tail_size};
     if (!physical_base || (physical_base & (LK_XNU_BASE_ALIGN - 1)) ||
         !lk_memory_range_contains(&(struct lk_memory_range){0, ~(lk_u64)0}, &output) ||
         overlaps(input.base, input.size, output.base, output.size)) return LK_XNU_INVALID;
     if (lk_memory_claim(map, output)) return boot->status = LK_XNU_NO_MEMORY;
     unsigned char *destination = (void *)(lk_uptr)physical_base;
-    memset(destination, 0, image.size);
+    memset(destination, 0, output.size);
     for (lk_u32 i = 0; i < image.count; ++i) {
         const struct lk_xnu_segment *segment = &image.segments[i];
         memcpy(destination + (segment->address - image.virtual_base),
@@ -153,6 +156,14 @@ int lk_xnu_load(const void *source, lk_u64 source_size, struct lk_memory_map *ma
     boot->physical_base = physical_base;
     boot->size = image.size;
     boot->entry = physical_base + (image.entry - image.virtual_base);
+    boot->virtual_base = image.virtual_base;
+    boot->allocation_size = output.size;
     boot->status = LK_XNU_OK;
     return LK_XNU_OK;
+}
+
+int lk_xnu_load(const void *source, lk_u64 source_size, struct lk_memory_map *map,
+                 lk_u64 physical_base, struct lk_xnu_boot *boot)
+{
+    return lk_xnu_load_with_tail(source, source_size, map, physical_base, 0, boot);
 }

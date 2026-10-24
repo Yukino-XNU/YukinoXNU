@@ -94,10 +94,68 @@ lk_smp_release_main:
     str w0, [x1]
     dsb sy
     sev
+    adr x1, lk_smp_entry_primary
+    ldr w0, [x1]
+    b lk_smp_park_cpu
+.size lk_smp_release_main, . - lk_smp_release_main
+
+/* Stackless for both workers and the original entry CPU. The latter's C stack
+ * now belongs to the selected main CPU, so it must never call C to CPU_OFF.
+ * x19 survives an SMCCC call; a successful CPU_OFF never returns.
+ */
+.global lk_smp_park_cpu
+.hidden lk_smp_park_cpu
+.type lk_smp_park_cpu, %function
+lk_smp_park_cpu:
+    mov w19, w0
 1:
+    adr x9, lk_smp_main_target
+    ldr w10, [x9]
+    dmb sy
+    add w11, w19, #1
+    cmp w10, w11
+    b.eq lk_smp_enter_main
+    adr x9, lk_smp_stop_requests
+    ldr w10, [x9, x19, lsl #2]
+    dmb sy
+    cbnz w10, 2f
     wfe
     b 1b
-.size lk_smp_release_main, . - lk_smp_release_main
+2:
+    msr daifset, #0xf
+    adr x9, lk_smp_cpus
+    add x9, x9, x19, lsl #7
+    mov w10, #LK_SMP_STOPPING_VALUE
+    str w10, [x9, #LK_SMP_STATE_OFFSET]
+    dsb sy
+    sev
+    adr x9, lk_smp_conduit
+    ldr w5, [x9]
+    mov w0, #2
+    movk w0, #0x8400, lsl #16 /* PSCI CPU_OFF (32-bit FID, no arguments). */
+    mov x1, xzr
+    mov x2, xzr
+    mov x3, xzr
+    cmp w5, #1
+    b.eq 3f
+    cmp w5, #2
+    b.ne 5f
+    hvc #0
+    b 4f
+3:
+    smc #0
+4:
+    adr x9, lk_smp_cpus
+    add x9, x9, x19, lsl #7
+    str w0, [x9, #LK_SMP_CPU_OFF_OFFSET]
+    mov w10, #LK_SMP_STOP_FAILED_VALUE
+    str w10, [x9, #LK_SMP_STATE_OFFSET]
+    dsb sy
+    sev
+5:
+    wfe
+    b 5b
+.size lk_smp_park_cpu, . - lk_smp_park_cpu
 
 .global lk_smp_enter_main
 .hidden lk_smp_enter_main

@@ -4,6 +4,8 @@
 #include <string.h>
 #include <lk/xnu.h>
 #include <lk/memu.h>
+#include <lk/xnu_abi.h>
+#include <lk/adt.h>
 
 static void put32(unsigned char *p, lk_u32 v)
 {
@@ -21,6 +23,7 @@ static void kernel(unsigned char *data)
     put32(data + 16, 2); put32(data + 20, 72 + 288);
     unsigned char *segment = data + 32;
     put32(segment, 0x19); put32(segment + 4, 72);
+    memcpy(segment + 8, "__TEXT", 7);
     put64(segment + 24, virtual_base); put64(segment + 32, LK_XNU_PAGE_SIZE);
     put64(segment + 48, 1024); put32(segment + 56, 5); put32(segment + 60, 5);
     unsigned char *thread = segment + 72;
@@ -133,10 +136,17 @@ static void loading(void)
     map = (struct lk_memory_map){.banks = {{(lk_uptr)arena, extent}}, .bank_count = 1,
         .reserved = {{(lk_uptr)source, 1024}}, .reserved_count = 1};
     assert(!lk_memory_finalize(&map));
-    lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)source, 1024}, &boot);
+    const struct lk_xnu_environment env = {.actual_ram = extent};
+    lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)source, 1024}, &env, &boot);
     assert(boot.status == LK_XNU_HANDOFF_MISSING && boot.entry == (lk_uptr)arena + 800);
-    assert(boot.unavailable && strstr(boot.unavailable, "boot_args"));
-    lk_xnu_prepare(&map, (struct lk_memory_range){0}, &boot);
+    assert(boot.unavailable && strstr(boot.unavailable, "platform port"));
+    assert(!lk_xnu_check_args((const void *)(lk_uptr)boot.args));
+    assert(!lk_adt_validate((const void *)(lk_uptr)boot.adt, boot.adt_size));
+    const void *value; lk_u32 size;
+    assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt, boot.adt_size,
+                         "/chosen/memory-map", "Kernel-__TEXT", &value, &size));
+    assert(size == 16);
+    lk_xnu_prepare(&map, (struct lk_memory_range){0}, &env, &boot);
     assert(boot.status == LK_XNU_NO_KERNEL && !boot.entry);
     free(arena);
 }
@@ -160,6 +170,16 @@ static void menu(void)
     const struct lk_memu_entry invalid = {.name = "XNU"};
     assert(lk_memu_open(&menu, &invalid, 1));
 }
+
+/* Host-only adapter; production code never bypasses platform or CPU_OFF. */
+volatile struct lk_smp_cpu lk_smp_cpus[LK_SMP_MAX_CPUS];
+void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
+{
+    *profile = (struct lk_xnu_profile){"Host fixture", "yukino,fixture", "Host fixture platform port missing"};
+}
+int lk_xnu_arch_check(void) { assert(!"unavailable platform must not arm entry"); return -1; }
+lk_u64 lk_xnu_arch_affinity(void) { return 0; }
+int lk_smp_quiesce(const struct lk_smp_result *result) { (void)result; assert(!"unavailable port must not power off CPUs"); return -1; }
 
 int main(int argc, char **argv)
 {

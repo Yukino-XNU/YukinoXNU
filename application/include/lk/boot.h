@@ -8,6 +8,7 @@ enum lk_stage {
     LK_STAGE_EXCEPTION = 3,
     LK_STAGE_MENU = 4,
     LK_STAGE_PREPARING_XNU = 5,
+    LK_STAGE_XNU = 6,
 };
 
 /* Diagnostic record for the debugger, not Apple's boot_args ABI. */

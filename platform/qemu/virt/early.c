@@ -1,6 +1,7 @@
 #include <lk/platform.h>
 #include <lk/hardware.h>
 #include <lk/smp.h>
+#include <lk/xnu.h>
 #include <lk/types.h>
 
 /* QEMU virt's PL011. This address is not shared with physical phone platforms. */
@@ -8,6 +9,13 @@
 #define PL011_DR 0x00
 #define PL011_FR 0x18
 #define PL011_TXFF (1U << 5)
+
+void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
+{
+    profile->model = "YukinoXNU QEMU virt";
+    profile->compatible = "qemu,virt";
+    profile->unavailable = "QEMU virt XNU platform port missing";
+}
 
 static void putchar_uart(char ch)
 {

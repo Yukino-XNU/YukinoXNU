@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--live-fdt", type=Path)
     parser.add_argument("--ramdisk", type=Path, help="optional lk payload; defaults to an empty gzip cpio")
     parser.add_argument("--compression", choices=("gzip", "none"), default="gzip")
+    parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
@@ -35,7 +36,7 @@ def main():
         live = args.live_fdt.read_bytes() if args.live_fdt else None
         image, source = pack_v2(**data, live_fdt=live,
                                 ramdisk=args.ramdisk.read_bytes() if args.ramdisk else None,
-                                compression=args.compression)
+                                compression=args.compression, partition_size=args.partition_size)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(image)
         report = {"header_version": 2, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(),
@@ -43,6 +44,7 @@ def main():
                   "vendor_layout": source, "live_fdt_sha256": hashlib.sha256(live).hexdigest() if live else None,
                   "ramdisk": "provided" if args.ramdisk else "empty-gzip-cpio",
                   "kernel_compression": args.compression,
+                  "partition_size": args.partition_size,
                   "avb_signature": False, "device_acceptance": "not tested"}
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)

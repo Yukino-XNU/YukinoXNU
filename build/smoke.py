@@ -156,7 +156,7 @@ def main():
                             "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
                 if args.xnu_payload:
-                    expected += ("XNU loaded; Apple ADT / boot_args / CPU handoff not ready",)
+                    expected += ("XNU loaded; hardware RAM size unavailable",)
                     # Match the diagnostic record, not a copy of the magic in
                     # code. ABI offsets are independent of host pointer width.
                     records = []

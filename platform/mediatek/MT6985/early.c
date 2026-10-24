@@ -1,6 +1,7 @@
 #include <lk/platform.h>
 #include <lk/hardware.h>
 #include <lk/smp.h>
+#include <lk/xnu.h>
 #include <platform/bootinfo.h>
 #ifdef LK_DIAGNOSTIC_WATCHDOG
 #include <platform/watchdog.h>
@@ -11,6 +12,13 @@ void lk_platform_puts(const char *text)
 {
     /* UART/framebuffer addresses and handoff state still require board evidence. */
     (void)text;
+}
+
+void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
+{
+    profile->model = "YukinoXNU MT6985";
+    profile->compatible = "mediatek,mt6985";
+    profile->unavailable = "MT6985 XNU interrupt/timer platform port missing";
 }
 
 int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,
