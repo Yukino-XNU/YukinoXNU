@@ -10,12 +10,14 @@
 #include <lk/smp.h>
 #include <lk/memu.h>
 #include <lk/xnu.h>
+#include <lk/entropy.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
 extern char __image_end[] __attribute__((visibility("hidden")));
 
 volatile struct lk_boot_status lk_boot_status;
 static struct lk_memory_map memory_map;
+static struct lk_fdt boot_tree;
 static struct lk_fb_console framebuffer_console;
 static struct lk_fb_glyph_cache glyph_cache __attribute__((section(".scratch"), aligned(8)));
 static lk_u32 counter_frequency;
@@ -95,26 +97,25 @@ static void inspect_fdt(lk_u64 address)
 {
     lk_u64 phase_ticks = trace_phase(0, 0);
     lk_debug_event("fdt.address", address);
-    struct lk_fdt tree;
     lk_boot_status.fdt_status = 1;
     lk_boot_status.memory_status = 1;
     lk_boot_status.framebuffer_status = 0;
     if (!address || (address & 7) ||
-        lk_fdt_open((const void *)(lk_uptr)address, LK_FDT_MAX_SIZE, &tree)) {
+        lk_fdt_open((const void *)(lk_uptr)address, LK_FDT_MAX_SIZE, &boot_tree)) {
         lk_puts("YukinoXNU: invalid bootloader FDT\n");
         return;
     }
     lk_boot_status.fdt_status = 0;
-    lk_boot_status.fdt_size = tree.total_size;
+    lk_boot_status.fdt_size = boot_tree.total_size;
     lk_puts("YukinoXNU: bootloader FDT validated\n");
     struct lk_memory_range extra[8] = {
         {lk_boot_status.image_base, lk_boot_status.image_size},
-        {address, tree.total_size},
+        {address, boot_tree.total_size},
     };
     lk_u32 extra_count = 2, platform_count = 0;
     lk_u64 start = 0, end = 0;
-    int start_status = lk_fdt_chosen_u64(&tree, "linux,initrd-start", &start);
-    int end_status = lk_fdt_chosen_u64(&tree, "linux,initrd-end", &end);
+    int start_status = lk_fdt_chosen_u64(&boot_tree, "linux,initrd-start", &start);
+    int end_status = lk_fdt_chosen_u64(&boot_tree, "linux,initrd-end", &end);
     if (start_status != -2 || end_status != -2) {
         if (start_status || end_status || start >= end) {
             lk_puts("YukinoXNU: invalid initrd bounds; memory plan refused\n");
@@ -126,7 +127,7 @@ static void inspect_fdt(lk_u64 address)
         lk_puts("YukinoXNU: initrd located (not loaded)\n");
     }
     struct lk_framebuffer framebuffer;
-    int framebuffer_status = lk_device_framebuffer(&tree, &framebuffer);
+    int framebuffer_status = lk_device_framebuffer(&boot_tree, &framebuffer);
     lk_debug_event("framebuffer.metadata.status", (lk_u64)framebuffer_status);
     if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
     if (!framebuffer_status) {
@@ -136,9 +137,9 @@ static void inspect_fdt(lk_u64 address)
             extra[extra_count++] = (struct lk_memory_range){framebuffer.base, framebuffer.size};
         }
     }
-    if (lk_platform_reserved(&tree, extra + extra_count, 8 - extra_count, &platform_count) ||
+    if (lk_platform_reserved(&boot_tree, extra + extra_count, 8 - extra_count, &platform_count) ||
         platform_count > 8 - extra_count ||
-        lk_device_memory_discover(&tree, extra, extra_count + platform_count, &memory_map)) {
+        lk_device_memory_discover(&boot_tree, extra, extra_count + platform_count, &memory_map)) {
         lk_puts("YukinoXNU: unsupported or invalid memory description\n");
         return;
     }
@@ -147,7 +148,7 @@ static void inspect_fdt(lk_u64 address)
     phase_ticks = trace_phase("boot.metadata_us", phase_ticks);
 #ifdef LK_DIAGNOSTIC_RAMOOPS
     struct lk_memory_range persistent;
-    int persistent_status = lk_device_persistent_console(&tree, &persistent);
+    int persistent_status = lk_device_persistent_console(&boot_tree, &persistent);
     const char *persistent_stage = "profile";
     if (!persistent_status) {
         if (!in_ram(persistent)) { persistent_status = -1; persistent_stage = "RAM bounds"; }
@@ -180,12 +181,12 @@ static void inspect_fdt(lk_u64 address)
     lk_debug_event("pstore.status", (lk_u64)persistent_status);
 #endif
 #ifdef LK_DIAGNOSTIC_WATCHDOG
-    lk_platform_watchdog_diagnostic(&tree);
+    lk_platform_watchdog_diagnostic(&boot_tree);
 #endif
 #ifdef LK_DIAGNOSTIC_DISPLAY
     if (framebuffer_status == -2) {
         lk_debug_event("display.handoff.begin", 0);
-        framebuffer_status = lk_device_framebuffer_handoff(&tree, &framebuffer);
+        framebuffer_status = lk_device_framebuffer_handoff(&boot_tree, &framebuffer);
         lk_debug_event("display.handoff.status", (lk_u64)framebuffer_status);
         if (!framebuffer_status && lk_simplefb_validate(&framebuffer)) framebuffer_status = -1;
         if (!framebuffer_status) {
@@ -310,12 +311,17 @@ static _Noreturn void main_continue(void)
     } else {
         struct lk_memory_range source = {lk_boot_status.initrd_start,
             lk_boot_status.initrd_end - lk_boot_status.initrd_start};
+        unsigned char seed[LK_ENTROPY_SEED_SIZE];
+        int seed_status = source.size ? lk_entropy_seed(seed) : -1;
         const struct lk_xnu_environment env = {
             .actual_ram = hardware.dram_status ? 0 : hardware.dram.bytes,
             .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp_result,
+            .counter_frequency = counter_frequency, .tree = &boot_tree,
+            .random_seed = seed_status ? 0 : seed,
             .framebuffer = lk_boot_status.framebuffer_status == 1 ? &framebuffer_console.framebuffer : 0,
         };
         lk_xnu_prepare(&memory_map, source, &env, &xnu_boot);
+        lk_entropy_clear(seed);
     }
     lk_boot_status.candidate_base = xnu_boot.physical_base;
     lk_boot_status.candidate_size = xnu_boot.size;

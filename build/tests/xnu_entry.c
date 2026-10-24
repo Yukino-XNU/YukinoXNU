@@ -126,7 +126,10 @@ static _Noreturn void continuation(void)
         (lk_uptr)__image_end - (lk_uptr)__image_start};
     map.reserved[1] = (struct lk_memory_range){lk_boot_status.args[0], fdt.total_size}; map.reserved_count = 2;
     if (lk_memory_finalize(&map)) failed("memory plan");
+    /* Synthetic contract fixture only; this is deliberately not an entropy provider. */
+    static const unsigned char fixture_seed[64] = {0x85};
     struct lk_xnu_environment env = {.actual_ram = 128 * 1024 * 1024,
+        .counter_frequency = lk_cpu_counter_frequency(), .random_seed = fixture_seed,
         .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp};
     lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)payload, sizeof(payload)}, &env, &loaded);
     if (deny_affinity) {

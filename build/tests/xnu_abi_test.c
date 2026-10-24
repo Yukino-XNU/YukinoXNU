@@ -113,7 +113,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--payload")) {
         FILE *file = fopen(argv[2], "rb"); assert(file);
         assert(!fseek(file, 0, SEEK_END)); long extent = ftell(file);
-        assert(extent > 0 && extent <= 8 * 1024 * 1024 && !fseek(file, 0, SEEK_SET));
+        assert(extent > 0 && (lk_u64)extent <= LK_XNU_MAX_IMAGE + LK_XNU_MAX_RAMDISK + 4096 && !fseek(file, 0, SEEK_SET));
         unsigned char *data = malloc((size_t)extent); assert(data);
         assert(fread(data, 1, (size_t)extent, file) == (size_t)extent); assert(!fclose(file));
         struct lk_xnu_payload payload; struct lk_xnu_image image;

@@ -175,7 +175,8 @@ static void menu(void)
 volatile struct lk_smp_cpu lk_smp_cpus[LK_SMP_MAX_CPUS];
 void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 {
-    *profile = (struct lk_xnu_profile){"Host fixture", "yukino,fixture", "Host fixture platform port missing"};
+    *profile = (struct lk_xnu_profile){.model = "Host fixture", .compatible = "yukino,fixture",
+        .unavailable = "Host fixture platform port missing"};
 }
 int lk_xnu_arch_check(void) { assert(!"unavailable platform must not arm entry"); return -1; }
 lk_u64 lk_xnu_arch_affinity(void) { return 0; }

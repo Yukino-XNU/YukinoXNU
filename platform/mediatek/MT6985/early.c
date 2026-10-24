@@ -3,6 +3,7 @@
 #include <lk/smp.h>
 #include <lk/xnu.h>
 #include <platform/bootinfo.h>
+#include <platform/xnu.h>
 #ifdef LK_DIAGNOSTIC_WATCHDOG
 #include <platform/watchdog.h>
 #include <lk/log.h>
@@ -18,6 +19,7 @@ void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 {
     profile->model = "YukinoXNU MT6985";
     profile->compatible = "mediatek,mt6985";
+    profile->resources = mt6985_xnu_resources;
     profile->unavailable = "MT6985 XNU interrupt/timer platform port missing";
 }
 

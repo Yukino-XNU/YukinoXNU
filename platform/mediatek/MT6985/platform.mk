@@ -5,3 +5,4 @@ ifeq ($(DIAGNOSTIC),ramoops-display)
 PLATFORM_SOURCES += platform/mediatek/MT6985/display.c
 endif
 BOOT_KERNEL_COMPRESSION := gzip
+PLATFORM_SOURCES += platform/mediatek/MT6985/xnu.c

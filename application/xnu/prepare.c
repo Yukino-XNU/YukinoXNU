@@ -18,14 +18,19 @@ static void put64(unsigned char *p, lk_u64 v)
 }
 
 static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
-                  const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env, const char *command)
+                  const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env,
+                  lk_u64 dram_base, const char *command)
 {
     struct lk_adt_writer w;
     if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
         lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", profile->model) ||
         lk_adt_string(&w, "compatible", profile->compatible) ||
         lk_adt_begin(&w, "chosen") || lk_adt_string(&w, "boot-args", command) ||
-        lk_adt_string(&w, "firmware-version", "YukinoXNU") || lk_adt_begin(&w, "memory-map")) return -1;
+        lk_adt_string(&w, "firmware-version", "YukinoXNU") ||
+        lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||
+        lk_adt_property(&w, "dram-size", &env->actual_ram, sizeof(env->actual_ram)) ||
+        (env->random_seed && lk_adt_property(&w, "random-seed", env->random_seed, 64)) ||
+        lk_adt_begin(&w, "memory-map")) return -1;
     for (lk_u32 i = 0; i < image->count; ++i) {
         char key[24] = "Kernel-";
         lk_u32 j = 0;
@@ -52,10 +57,15 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
             if (lk_adt_begin(&w, name) || lk_adt_string(&w, "device_type", "cpu") ||
                 lk_adt_string(&w, "compatible", "arm,armv8") ||
                 lk_adt_property(&w, "reg", affinity, 8) || lk_adt_property(&w, "midr", midr, 8) ||
+                lk_adt_property(&w, "timebase-frequency", &env->counter_frequency, 4) ||
                 lk_adt_string(&w, "state", lk_smp_cpus[i].target == env->boot_affinity ? "running" : "halted") ||
                 lk_adt_end(&w)) return -1;
         }
         if (lk_adt_end(&w)) return -1;
+    }
+    if (profile->resources) {
+        struct lk_xnu_io io = {0};
+        if (profile->resources(env->tree, &io) || lk_xnu_write_io(&w, &io)) return -1;
     }
     if (lk_adt_end(&w) || lk_adt_finish(&w, &boot->adt_size)) return -1;
     const void *value; lk_u32 size;
@@ -119,7 +129,10 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         memcpy((void *)(lk_uptr)boot->ramdisk, payload.ramdisk, payload.ramdisk_size);
     }
     if (!env || !env->actual_ram) { blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU loaded; hardware RAM size unavailable"); return; }
-    if (tree(boot, &image, &profile, env, payload.command_line)) {
+    lk_u64 dram_base = map->banks[0].base;
+    for (lk_u32 i = 1; i < map->bank_count; ++i)
+        if (map->banks[i].base < dram_base) dram_base = map->banks[i].base;
+    if (tree(boot, &image, &profile, env, dram_base, payload.command_line)) {
         blocked(boot, LK_XNU_INVALID, "XNU Apple device tree construction failed"); return;
     }
     struct lk_xnu_args_input args_input = {
@@ -132,6 +145,9 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
     }
     if (profile.unavailable) { blocked(boot, LK_XNU_HANDOFF_MISSING, profile.unavailable); return; }
+    if (!env->counter_frequency || !env->random_seed) {
+        blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU hardware timebase or random seed unavailable"); return;
+    }
     if (env->boot_affinity != lk_xnu_arch_affinity() || lk_xnu_arch_check()) {
         blocked(boot, LK_XNU_UNSUPPORTED, "XNU ARM64 entry state or 16KiB granule unsupported"); return;
     }
