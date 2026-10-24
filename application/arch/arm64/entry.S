@@ -68,7 +68,7 @@ lk_vectors:
 
 lk_exception_entry:
     msr daifset, #0xf
-    /* Preserve only registers used by this fixup dispatcher. The two probe
+    /* Preserve only registers used by this fixup dispatcher. The probe
      * fault sites have exact PC/EC matches; unrelated faults still halt.
      */
     stp x0, x1, [sp, #-64]!
@@ -96,6 +96,22 @@ lk_exception_entry:
     adr x10, lk_probe_read32_failed
     b 10f
 9:
+    adr x10, lk_probe_read16_fault
+    cmp x1, x10
+    b.ne 15f
+    cmp x11, #0x25
+    b.ne 11f
+    adr x10, lk_probe_read16_failed
+    b 10f
+15:
+    adr x10, lk_probe_write32_fault
+    cmp x1, x10
+    b.ne 16f
+    cmp x11, #0x25
+    b.ne 11f
+    adr x10, lk_probe_write32_failed
+    b 10f
+16:
     adr x10, lk_probe_dsu110_fault
     cmp x1, x10
     b.ne 11f

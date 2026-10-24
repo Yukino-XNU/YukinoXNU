@@ -25,7 +25,14 @@ _Noreturn void lk_memu_run(struct lk_memu *menu)
         for (;;) __asm__ volatile("wfe");
     }
     for (;;) {
-        enum lk_memu_action action = lk_memu_step(menu, lk_device_memu_poll());
+        enum lk_memu_key key = lk_device_memu_poll();
+#ifdef LK_DEBUG
+        if (key != LK_MEMU_NONE) {
+            lk_puts("YukinoXNU: key ");
+            lk_puts(key == LK_MEMU_UP ? "volume-up\n" : key == LK_MEMU_DOWN ? "volume-down\n" : "power\n");
+        }
+#endif
+        enum lk_memu_action action = lk_memu_step(menu, key);
         if (action == LK_MEMU_REDRAW) lk_memu_render(menu);
         if (action == LK_MEMU_BLOCKED) {
             lk_puts("YukinoXNU: cannot boot: ");

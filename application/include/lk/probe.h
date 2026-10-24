@@ -7,4 +7,8 @@
  */
 int lk_probe_read32(const volatile lk_u32 *address, lk_u32 *value)
     __attribute__((visibility("hidden")));
+int lk_probe_read16(const volatile __UINT16_TYPE__ *address, lk_u32 *value)
+    __attribute__((visibility("hidden")));
+int lk_probe_write32(volatile lk_u32 *address, lk_u32 value)
+    __attribute__((visibility("hidden")));
 int lk_probe_dsu110(lk_u64 *value) __attribute__((visibility("hidden")));
