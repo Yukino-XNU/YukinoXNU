@@ -60,6 +60,24 @@ static unsigned fixture(unsigned variant)
 int main(int argc, char **argv)
 {
     struct lk_secure_rng_config cfg = {0x8200026a, 0x74726e67};
+    lk_u64 word = 123;
+    assert(!lk_secure_rng_configure(NULL)); calls = 0;
+    assert(lk_secure_rng_word(&word) == -2 && !word && !calls);
+    assert(lk_secure_rng_word(NULL) == -2);
+    assert(!lk_secure_rng_configure(&cfg));
+    for (mode = 0; mode < 9; ++mode) {
+        calls = 0; word = 123;
+        int status = lk_secure_rng_word(&word);
+        if (mode == 0 || mode == 4 || mode == 5) {
+            lk_u64 expected = mode == 4 ? 1ULL << 32 : (2ULL | 3ULL << 32);
+            assert(!status && calls == 2 && word == expected);
+        } else if (mode == 1 || mode == 6) assert(status == -1 && !word && calls == 1);
+        else assert(status == -2 && !word && calls <= 2);
+    }
+    struct lk_secure_rng_config bad = cfg; bad.argument = 1;
+    assert(lk_secure_rng_configure(&bad)); calls = 0;
+    assert(lk_secure_rng_word(&word) == -2 && !calls);
+    assert(!lk_secure_rng_configure(&cfg));
     struct lk_secure_rng_report r;
     for (mode = 0; mode < 9; ++mode) {
         calls = 0; int status = lk_secure_rng_probe(&cfg, &r);

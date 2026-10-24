@@ -7,6 +7,20 @@
 #include <lk/memu.h>
 #include <lk/xnu.h>
 #include <lk/xnu_payload.h>
+#ifdef LK_DIAGNOSTIC_RNG
+#include <lk/secure_rng.h>
+#include <lk/adt.h>
+/* Deterministic EL3 firmware is only a protocol fixture, never phone entropy. */
+static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environment *env)
+{
+    (void)env;
+    lk_u32 fid = 0x8200026a, argument = 0x74726e67;
+    return lk_adt_begin(w, "yukino-entropy") ||
+        lk_adt_string(w, "compatible", "mediatek,mt6985-sec-rng") ||
+        lk_adt_property(w, "method-fid", &fid, 4) ||
+        lk_adt_property(w, "argument", &argument, 4) || lk_adt_end(w);
+}
+#endif
 
 /* Real-kernel QEMU probe only. This wrapper is never linked into a phone image.
  * Single CPU, 512 MiB: the model is specified by xnu-kernel-smoke.py, not FDT. */
@@ -31,6 +45,10 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 {
     *profile = (struct lk_xnu_profile){.model = "YukinoXNU real-kernel QEMU probe",
         .compatible = "qemu,virt", .resources = resources};
+#ifdef LK_DIAGNOSTIC_RNG
+    profile->describe = firmware_tree;
+    profile->single_cpu = 1;
+#endif
 }
 static _Noreturn void blocked(const char *reason)
 {
@@ -61,6 +79,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
     if (lk_memory_finalize(&map)) blocked("memory ownership");
     struct lk_smp_config config = {.count = 1, .conduit = el == 2 ? LK_PSCI_SMC : LK_PSCI_HVC};
+#ifdef LK_DIAGNOSTIC_RNG
+    config.conduit = LK_PSCI_SMC;
+    struct lk_secure_rng_config rng = {0x8200026a, 0x74726e67};
+    if (lk_secure_rng_configure(&rng)) blocked("firmware fixture configuration");
+#endif
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
     unsigned char seed[LK_ENTROPY_SEED_SIZE];
     if (lk_entropy_seed(seed)) blocked("hardware entropy unavailable");

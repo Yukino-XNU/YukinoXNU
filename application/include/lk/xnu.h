@@ -45,11 +45,14 @@ struct lk_xnu_io {
 };
 struct lk_xnu_profile {
     const char *model, *compatible;
-    /* NULL only after this platform's real XNU interrupt/timer/MMU port is
-     * available. An accepted Mach-O is not evidence of platform compatibility. */
+    /* NULL permits entry for this profile's capabilities, which may be an
+     * explicit single-CPU bring-up. Mach-O acceptance alone is insufficient. */
     const char *unavailable;
     /* Resource validation does not authorize kernel entry or touch MMIO. */
     int (*resources)(const struct lk_fdt *, struct lk_xnu_io *);
+    /* LK still confirms every other CPU OFF before a single-CPU handoff. */
+    int single_cpu;
+    int (*describe)(struct lk_adt_writer *, const struct lk_xnu_environment *);
 };
 int lk_xnu_write_io(struct lk_adt_writer *, const struct lk_xnu_io *);
 void lk_platform_xnu_profile(struct lk_xnu_profile *profile);

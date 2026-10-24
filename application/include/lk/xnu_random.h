@@ -6,3 +6,4 @@
 void yukino_random_require(void *output, __SIZE_TYPE__ size);
 void yukino_random_uniform(__UINT64_TYPE__ bound, __UINT64_TYPE__ *value);
 void yukino_random_bootstrap(void);
+void yukino_random_init(void);

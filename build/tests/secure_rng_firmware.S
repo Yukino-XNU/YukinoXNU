@@ -6,6 +6,29 @@ rng_fixture_reset:
     adr x0, rng_fixture_vectors
     msr vbar_el3, x0
     msr tpidr_el3, xzr
+    /* Test-only GIC ownership, matching our NS timer fixture. */
+    mov x1, #15
+    msr S3_6_C12_C12_5, x1
+    isb
+    msr S3_4_C12_C9_5, x1
+    mov x1, #0xff
+    msr S3_0_C4_C6_0, x1
+    ldr x2, =0x08000000
+    mov w1, #0x30
+    str w1, [x2]
+1:  ldr w1, [x2]
+    tbnz w1, #31, 1b
+    ldr x3, =0x080a0000
+    str wzr, [x3, #0x14]
+2:  ldr w1, [x3, #0x14]
+    tbnz w1, #2, 2b
+    add x3, x3, #0x10000
+    mov w1, #0x08000000
+    str w1, [x3, #0x80]
+    str wzr, [x3, #0xd00]
+    mov w1, #0x32
+    str w1, [x2]
+    dsb sy
     mov x0, #(1 << 31)
     msr hcr_el2, x0
     mov x0, #3
@@ -13,13 +36,13 @@ rng_fixture_reset:
     msr cntvoff_el2, xzr
     ldr x0, =0x30d00800
     msr sctlr_el1, x0
-    mov x0, #0x401
+    mov x0, #0x405
     msr scr_el3, x0
     ldr x0, =0x40200000
     msr elr_el3, x0
     mov x0, #0x3c5
     msr spsr_el3, x0
-    mov x0, #0
+    ldr x0, =0x40000000
     isb
     eret
 .balign 2048
@@ -39,6 +62,12 @@ rng_fixture_smc:
     lsr x9, x9, #26
     cmp x9, #0x17
     b.ne rng_fixture_halt
+    ldr w9, =0x84000000
+    cmp w0, w9
+    b.ne 3f
+    mov x0, #0x10000
+    eret
+3:
     ldr w9, =0x74726e67
     cmp w1, w9
     b.ne rng_fixture_bad

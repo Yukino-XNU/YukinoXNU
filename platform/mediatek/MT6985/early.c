@@ -20,7 +20,13 @@ void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->model = "YukinoXNU MT6985";
     profile->compatible = "mediatek,mt6985";
     profile->resources = mt6985_xnu_resources;
-    profile->unavailable = "MT6985 XNU external IRQ/IPI and entropy services missing";
+#ifdef LK_XNU_BOOTSTRAP
+    profile->single_cpu = 1;
+    profile->describe = mt6985_xnu_describe;
+    profile->unavailable = 0; /* Timer-only, single-CPU kernel bring-up. */
+#else
+    profile->unavailable = "MT6985 XNU: select the single-CPU bring-up build";
+#endif
 }
 
 int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,

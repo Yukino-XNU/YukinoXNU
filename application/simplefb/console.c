@@ -80,7 +80,7 @@ static void store_pixel(volatile unsigned char *p, lk_u32 bytes, lk_u32 value)
 {
     if (bytes == 4 && !((lk_uptr)p & 3)) *(volatile lk_u32 *)p = value;
     else if (bytes == 2 && !((lk_uptr)p & 1)) *(volatile unsigned short *)p = (unsigned short)value;
-    else for (lk_u32 i = 0; i < bytes; ++i) p[i] = value >> (8 * i);
+    else for (lk_u32 i = 0; i < bytes; ++i) p[i] = (unsigned char)(value >> (8 * i));
 }
 
 int lk_simplefb_set_glyph_cache(struct lk_fb_console *console, struct lk_fb_glyph_cache *cache)

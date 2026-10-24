@@ -1,9 +1,16 @@
 .text
 .balign 4
+#ifdef __APPLE__
+#define SYMBOL _lk_smccc_smc32
+.global SYMBOL
+.private_extern SYMBOL
+#else
+#define SYMBOL lk_smccc_smc32
 .global lk_smccc_smc32
 .hidden lk_smccc_smc32
 .type lk_smccc_smc32, %function
-lk_smccc_smc32:
+#endif
+SYMBOL:
     cbz x2, 1f
     mrs x3, CurrentEL
     cmp x3, #4
@@ -27,5 +34,7 @@ lk_smccc_smc32:
 1:
     mov w0, #-1
     ret
+#ifndef __APPLE__
 .size lk_smccc_smc32, . - lk_smccc_smc32
 .section .note.GNU-stack, "", %progbits
+#endif

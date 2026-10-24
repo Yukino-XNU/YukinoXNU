@@ -12,6 +12,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LinuxXnuTests(unittest.TestCase):
+    def test_smc32_both_object_formats(self):
+        directory = ROOT / "out/tests/xnu-linux"
+        directory.mkdir(parents=True, exist_ok=True)
+        llvm = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
+        if not (llvm / "clang").is_file(): self.skipTest("toolchain unavailable")
+        for target in ("aarch64-none-elf", "arm64-apple-macos13.5"):
+            obj = directory / (target + "-smccc.o")
+            subprocess.run([str(llvm / "clang"), "--target=" + target, "-c",
+                            str(ROOT / "application/arch/arm64/smccc.S"), "-o", str(obj)],
+                           check=True, capture_output=True)
+            assembly = subprocess.check_output([str(llvm / "llvm-objdump"), "-d", str(obj)], text=True)
+            self.assertRegex(assembly, r"smc\s+#0")
+            self.assertRegex(assembly, r"stp\s+x19, x30")
+            self.assertRegex(assembly, r"ldp\s+x19, x30")
+
     def test_entropy_status_in_both_object_formats(self):
         directory = ROOT / "out/tests/xnu-linux"
         directory.mkdir(parents=True, exist_ok=True)

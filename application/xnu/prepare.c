@@ -49,6 +49,7 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         if (lk_adt_begin(&w, "cpus")) return -1;
         for (lk_u32 i = 0; i < env->smp->requested; ++i) {
             if (!(env->smp->passed_mask & (1U << i))) continue;
+            if (profile->single_cpu && lk_smp_cpus[i].target != env->boot_affinity) continue;
             char name[6] = "cpu"; lk_u32 at = 3;
             if (i >= 10) name[at++] = '1';
             name[at++] = '0' + i % 10; name[at] = 0;
@@ -67,6 +68,7 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         struct lk_xnu_io io = {0};
         if (profile->resources(env->tree, &io) || lk_xnu_write_io(&w, &io)) return -1;
     }
+    if (profile->describe && profile->describe(&w, env)) return -1;
     if (lk_adt_end(&w) || lk_adt_finish(&w, &boot->adt_size)) return -1;
     const void *value; lk_u32 size;
     if (lk_adt_lookup((const void *)(lk_uptr)boot->adt, boot->adt_size,
@@ -106,6 +108,23 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     }
     struct lk_xnu_profile profile = {0};
     lk_platform_xnu_profile(&profile);
+    if (profile.single_cpu) {
+        /* Require an explicit payload; never silently override CPU options. */
+        const char *p = payload.command_line;
+        int one = 0;
+        while (*p) {
+            while (*p == ' ') ++p;
+            const char *word = p;
+            while (*p && *p != ' ') ++p;
+            if (p - word >= 5 && word[0] == 'c' && word[1] == 'p' && word[2] == 'u' &&
+                word[3] == 's' && word[4] == '=') {
+                if (p - word != 6 || word[5] != '1' || one++) {
+                    blocked(boot, LK_XNU_UNSUPPORTED, "XNU bring-up requires exactly cpus=1"); return;
+                }
+            }
+        }
+        if (!one) { blocked(boot, LK_XNU_UNSUPPORTED, "XNU bring-up requires cpus=1"); return; }
+    }
     lk_u64 tail = LK_XNU_METADATA_SIZE + ((payload.ramdisk_size + LK_XNU_PAGE_SIZE - 1) & ~(LK_XNU_PAGE_SIZE - 1));
     lk_u64 base, window = 0;
     lk_u64 minimum_window = (image.size + tail + 16 * 1024 * 1024 + LK_XNU_BASE_ALIGN - 1) & ~(LK_XNU_BASE_ALIGN - 1);
@@ -143,7 +162,9 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         .virtual_base = boot->virtual_base, .physical_base = base, .memory_size = window,
         .actual_memory_size = env->actual_ram, .top_of_kernel_data = base + boot->allocation_size,
         .adt_base = boot->adt, .adt_size = boot->adt_size, .command_line = payload.command_line,
-        .framebuffer = env->framebuffer,
+        /* A platform serial renderer owns command-mode display updates;
+         * Apple's passive Boot_Video renderer cannot submit those frames. */
+        .framebuffer = profile.describe ? 0 : env->framebuffer,
     };
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;

@@ -21,7 +21,16 @@ MANIFEST = ROOT / "build/xnu-linux.json"
 
 
 def bootstrap_sources():
-    return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c")] + [
+    return [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
+        ROOT / "application/arch/arm64/smccc.S",
+        ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
+        ROOT / "application/include/lk/secure_rng.h",
+        ROOT / "application/simplefb/console.c", ROOT / "application/simplefb/layout.c",
+        ROOT / "application/font/builtin.c", ROOT / "application/include/lk/font.h",
+        ROOT / "application/include/lk/simplefb.h", ROOT / "application/include/lk/fdt.h",
+        ROOT / "application/include/lk/memory.h",
+        ROOT / "platform/mediatek/MT6985/xnu_console.c", ROOT / "platform/mediatek/MT6985/display.c",
+        ROOT / "platform/mediatek/MT6985/include/platform/display.h",
         ROOT / "application/xnu/kernel_random.c", ROOT / "application/include/lk/xnu_random.h",
         ROOT / "application/gic/affinity.c", ROOT / "application/gic/group1.c",
         ROOT / "application/xnu/kernel_irq.c", ROOT / "application/include/lk/xnu_irq.h",
@@ -176,8 +185,11 @@ def prepare_source():
     destination = source / "libkern/yukino"
     destination.mkdir(parents=True, exist_ok=True)
     for path in bootstrap_sources():
-        if path.suffix == ".c":
+        if path.suffix in (".c", ".S"):
             target = (source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
+                      else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
+                      else source / "osfmk/arm64/yukino_display.c" if path.name == "xnu_console.c"
+                      else destination / "smccc.s" if path.suffix == ".S"
                       else destination / path.name)
             if not target.exists() or target.read_bytes() != path.read_bytes():
                 shutil.copy2(path, target)
@@ -232,7 +244,8 @@ def make_options(source, jobs):
     # Upstream tracks command-line flags, including for assembly. Changing our
     # wrappers/profile must invalidate objects just like changing the compiler.
     options["OTHER_CFLAGS"] = ("-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16] +
-                              " -I" + str(ROOT / "application/include"))
+                              " -I" + str(ROOT / "application/include") +
+                              " -I" + str(ROOT / "platform/mediatek/MT6985/include"))
     warnings = "unused-parameter missing-field-initializers unknown-warning-option deprecated-declarations unused-but-set-variable enum-enum-conversion enum-conversion reserved-identifier single-bit-bitfield-constant-conversion null-pointer-subtraction invalid-offsetof gnu-folding-constant reorder-init-list void-pointer-to-enum-cast void-pointer-to-int-cast pointer-to-int-cast sign-compare c99-designator cast-function-type-strict"
     options["WARNFLAGS_STD"] = "-Wall -Wextra -Werror " + " ".join("-Wno-" + name for name in warnings.split())
     for name in ("strip", "lipo", "libtool", "otool", "nm", "nmedit"):

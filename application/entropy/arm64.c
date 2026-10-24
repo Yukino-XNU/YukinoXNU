@@ -1,10 +1,13 @@
 #include <lk/entropy.h>
+#include <lk/secure_rng.h>
 
 int lk_entropy_word(lk_u64 *value)
 {
     lk_u64 features, result;
     lk_u32 available;
     __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
+    if (!value) return -2;
+    if (lk_secure_rng_enabled()) return lk_secure_rng_word(value);
     if (((features >> 60) & 15) != 1) return -2;
     /* FEAT_RNG RNDRRS reseeds its DRBG before returning. Numeric sysreg syntax
      * permits the generic ARMv8 build; feature detection precedes execution. */

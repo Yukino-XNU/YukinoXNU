@@ -25,6 +25,8 @@ static struct lk_memu menu;
 static struct lk_fdt fdt;
 static lk_u64 original_el, usable_after_prepare;
 static int deny_affinity;
+static int single_cpu;
+static const char *kernel_command;
 
 static void put32(unsigned char *p, lk_u32 v)
 {
@@ -58,6 +60,7 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->model = "Synthetic XNU boot contract fixture";
     profile->compatible = "yukino,xnu-fixture";
     profile->unavailable = 0;
+    profile->single_cpu = single_cpu;
 }
 
 static _Noreturn void entered(struct lk_xnu_boot_args *args, lk_u64 el, lk_u64 control,
@@ -68,7 +71,7 @@ static _Noreturn void entered(struct lk_xnu_boot_args *args, lk_u64 el, lk_u64 c
         map.total_usable != usable_after_prepare || !menu.committed || !lk_smp_quiesced()) failed("entry registers");
     if (lk_xnu_check_args(args) || args->actual_memory_size != 128 * 1024 * 1024 ||
         args->device_tree - args->virtual_base + args->physical_base != loaded.adt ||
-        args->device_tree_size != loaded.adt_size || !equal(args->command_line, "-v fixture=1")) failed("boot_args");
+        args->device_tree_size != loaded.adt_size || !equal(args->command_line, kernel_command)) failed("boot_args");
     const void *value; lk_u32 size;
     if (lk_adt_lookup((void *)(lk_uptr)loaded.adt, loaded.adt_size,
             "/chosen/memory-map", "RAMDisk", &value, &size) || size != 16 ||
@@ -78,6 +81,8 @@ static _Noreturn void entered(struct lk_xnu_boot_args *args, lk_u64 el, lk_u64 c
     for (lk_u32 i = 0; i < 64; ++i) if (ramdisk[i] != (unsigned char)(i ^ 0x85)) failed("RAMDisk copy");
     if (lk_adt_lookup((void *)(lk_uptr)loaded.adt, loaded.adt_size,
             "/cpus/cpu1", "state", &value, &size) || size != 8 || !equal(value, "running")) failed("boot CPU ADT");
+    if (single_cpu && lk_adt_lookup((void *)(lk_uptr)loaded.adt, loaded.adt_size,
+            "/cpus/cpu0", "state", &value, &size) != -2) failed("single-CPU ADT");
     for (lk_u32 i = 0; i < 8; ++i) {
         lk_u64 state = lk_psci_call(original_el == 2 ? LK_PSCI_SMC : LK_PSCI_HVC,
                                    0xc4000004U, i, 0, 0);
@@ -96,8 +101,11 @@ static void build_payload(void)
     memcpy(payload, "YUKXNU01", 8); put32(payload + 8, 1); put32(payload + 12, 96);
     put64(payload + 16, sizeof(payload)); put64(payload + 24, 96); put64(payload + 32, 1024);
     put64(payload + 40, 1120); put64(payload + 48, 64);
-    put64(payload + 56, 1184); put64(payload + 64, sizeof("-v fixture=1"));
-    memcpy(payload + 1184, "-v fixture=1", sizeof("-v fixture=1"));
+    lk_u32 command_size = 0;
+    while (kernel_command[command_size]) ++command_size;
+    ++command_size;
+    put64(payload + 56, 1184); put64(payload + 64, command_size);
+    memcpy(payload + 1184, kernel_command, command_size);
     for (lk_u32 i = 0; i < 64; ++i) payload[1120 + i] = (unsigned char)(i ^ 0x85);
     put32(kernel, 0xfeedfacf); put32(kernel + 4, 0x0100000c); put32(kernel + 12, 2);
     put32(kernel + 16, 2); put32(kernel + 20, 360);
@@ -132,6 +140,11 @@ static _Noreturn void continuation(void)
         .counter_frequency = lk_cpu_counter_frequency(), .random_seed = fixture_seed,
         .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp};
     lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)payload, sizeof(payload)}, &env, &loaded);
+    if (single_cpu > 1) {
+        if (loaded.ready || loaded.status != LK_XNU_UNSUPPORTED || lk_smp_quiesced()) failed("single-CPU command refusal");
+        lk_puts("YukinoXNU: single-CPU command rejected before CPU_OFF\n");
+        for (;;) __asm__ volatile("wfe");
+    }
     if (deny_affinity) {
         if (loaded.ready || !loaded.unavailable || lk_smp_quiesced()) failed("failed OFF gate");
         lk_puts("YukinoXNU: unconfirmed CPU_OFF blocked before menu\n");
@@ -152,6 +165,16 @@ static int command(const struct lk_fdt_event *event, void *unused)
 {
     (void)unused;
     static const char marker[] = "deny-affinity";
+    if (event->type == LK_FDT_PROPERTY && equal(event->name, "bootargs")) {
+        const char *text = (const char *)event->value;
+        if (event->size == sizeof("single-cpu") && equal(text, "single-cpu")) {
+            single_cpu = 1; kernel_command = "-v fixture=1 cpus=1";
+        } else if (event->size == sizeof("single-cpu-bad") && equal(text, "single-cpu-bad")) {
+            single_cpu = 2; kernel_command = "-v fixture=1 cpus=8";
+        } else if (event->size == sizeof("single-cpu-duplicate") && equal(text, "single-cpu-duplicate")) {
+            single_cpu = 3; kernel_command = "-v fixture=1 cpus=1 cpus=1";
+        }
+    }
     if (event->type == LK_FDT_PROPERTY && equal(event->name, "bootargs") && event->size == sizeof(marker)) {
         deny_affinity = 1;
         for (lk_u32 i = 0; i < sizeof(marker); ++i) if (event->value[i] != (unsigned char)marker[i]) deny_affinity = 0;
@@ -162,6 +185,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
 {
     (void)x1; (void)x2; (void)x3;
     lk_log_init(); original_el = el; lk_boot_status.args[0] = x0;
+    kernel_command = "-v fixture=1";
     if (sctlr & 5 || lk_fdt_open((const void *)(lk_uptr)x0, LK_FDT_MAX_SIZE, &fdt) ||
         lk_fdt_visit(&fdt, command, 0)) failed("entry FDT");
     lk_cpu_enable_icache(el);

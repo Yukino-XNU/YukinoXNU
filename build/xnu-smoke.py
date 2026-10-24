@@ -24,13 +24,14 @@ def main():
     if Path(qemu) == local:
         env["LD_LIBRARY_PATH"] = str(root / "build/tools/llvm/usr/lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
     for level, virtualization in ((1, "off"), (2, "on")):
-        for deny in (False, True):
-            label = f"xnu-flow-el{level}" + ("-denied" if deny else "")
+        for mode in ("normal", "deny-affinity", "single-cpu", "single-cpu-bad", "single-cpu-duplicate"):
+            deny = mode == "deny-affinity"
+            label = f"xnu-flow-el{level}-" + mode
             command = [qemu, "-machine", f"virt,virtualization={virtualization}", "-cpu", "max",
                        "-m", "128M", "-smp", "8", "-display", "none", "-monitor", "none",
                        "-serial", "stdio", "-nic", "none", "-kernel", str(args.image.resolve())]
-            if deny:
-                command.extend(["-append", "deny-affinity"])
+            if mode != "normal":
+                command.extend(["-append", mode])
             output = bytearray()
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, env=env) as proc:
@@ -48,6 +49,12 @@ def main():
                         if b"FAILED" in output:
                             raise ValueError(output.decode(errors="replace"))
                 try:
+                    if mode in ("single-cpu-bad", "single-cpu-duplicate"):
+                        until(b"single-CPU command rejected before CPU_OFF\r\n")
+                        if b"[ready]" in output or b"entering XNU" in output:
+                            raise ValueError("invalid CPU options exposed a ready handoff")
+                        print(f"QEMU {label}: invalid CPU options refused")
+                        continue
                     until(b"Volume +/-: select | Power: boot\r\n")
                     if deny:
                         if b"unconfirmed CPU_OFF blocked before menu" not in output or b"[ready]" in output:

@@ -6,6 +6,31 @@
 #include <lk/adt.h>
 #include <lk/endian.h>
 #include <lk/fdt.h>
+#ifdef LK_XNU_BOOTSTRAP
+static void platform_handoff(const struct lk_fdt *tree)
+{
+    /* Serialization fixture only: these bytes are never used as entropy. */
+    const unsigned char seed[64] = {1};
+    struct lk_framebuffer fb = {.base = 0xfe612000, .size = 4880ULL * 2712,
+        .width = 1220, .height = 2712, .stride = 4880, .format = LK_PIXEL_ARGB8888};
+    struct lk_xnu_environment env = {.tree = tree, .framebuffer = &fb, .random_seed = seed};
+    unsigned char data[2048]; struct lk_adt_writer w; lk_u32 size, length; const void *value;
+    assert(!lk_adt_init(&w, data, sizeof(data)) && !lk_adt_begin(&w, "device-tree"));
+    assert(!mt6985_xnu_describe(&w, &env) && !lk_adt_end(&w) && !lk_adt_finish(&w, &size));
+    assert(!lk_adt_lookup(data, size, "/yukino-entropy", "method-fid", &value, &length));
+    assert(length == 4 && lk_read_le32(value) == 0x8200026a);
+    assert(!lk_adt_lookup(data, size, "/yukino-entropy", "argument", &value, &length));
+    assert(length == 4 && lk_read_le32(value) == 0x74726e67);
+    assert(!lk_adt_lookup(data, size, "/yukino-framebuffer", "reg", &value, &length));
+    assert(length == 16 && lk_read_le64(value) == fb.base && lk_read_le64((const unsigned char *)value + 8) == fb.size);
+    assert(!lk_adt_lookup(data, size, "/yukino-framebuffer", "display-reg", &value, &length));
+    assert(length == 112 && lk_read_le64(value) == 0x14402000 &&
+           lk_read_le64((const unsigned char *)value + 96) == 0x14602000);
+    env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
+    env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
+    puts("Captured FDT -> XNU firmware entropy/display ADT and missing-input refusal passed; no MMIO");
+}
+#endif
 
 static unsigned char blob[1024];
 static unsigned at;
@@ -80,7 +105,11 @@ int main(int argc, char **argv)
         size_t size = fread(data, 1, LK_FDT_MAX_SIZE + 1, file);
         assert(!ferror(file) && size <= LK_FDT_MAX_SIZE && !fclose(file));
         assert(!lk_fdt_open(data, size, &tree) && !mt6985_xnu_resources(&tree, &io));
-        apple_tree(io); free(data);
+        apple_tree(io);
+#ifdef LK_XNU_BOOTSTRAP
+        platform_handoff(&tree);
+#endif
+        free(data);
         puts("Captured MT6985 FDT resources and Apple bus translation verified (no MMIO)"); return 0;
     }
     assert(argc == 1);

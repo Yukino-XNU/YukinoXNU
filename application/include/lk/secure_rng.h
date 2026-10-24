@@ -12,3 +12,8 @@ int lk_smccc_smc32(lk_u32 fid, lk_u32 argument, struct lk_smc_result *result);
  * Reject known firmware errors, all-zero exhaustion, all-ones and repeated
  * 128-bit samples. These checks do not certify entropy quality. */
 int lk_secure_rng_probe(const struct lk_secure_rng_config *, struct lk_secure_rng_report *);
+/* Configure once before starting concurrent users. Zero disables the source.
+ * Runtime reads have no shared sample buffer, allocator or software PRNG. */
+int lk_secure_rng_configure(const struct lk_secure_rng_config *);
+int lk_secure_rng_enabled(void);
+int lk_secure_rng_word(lk_u64 *);

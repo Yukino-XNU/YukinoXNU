@@ -16,7 +16,7 @@
 #include <lk/gic.h>
 #endif
 #include <lk/entropy.h>
-#ifdef LK_DIAGNOSTIC_RNG
+#if defined(LK_DIAGNOSTIC_RNG) || defined(LK_PLATFORM_SECURE_RNG)
 #include <lk/secure_rng.h>
 #endif
 
@@ -312,6 +312,12 @@ static _Noreturn void main_continue(void)
     lk_debug_event("cpu.runtime_sctlr", runtime_sctlr);
     report_hardware();
     if (smp_result.requested) lk_smp_report(&smp_result);
+#ifdef LK_PLATFORM_SECURE_RNG
+    struct lk_secure_rng_config firmware_rng;
+    if (lk_platform_secure_rng_config(&boot_tree, &firmware_rng) ||
+        lk_secure_rng_configure(&firmware_rng))
+        lk_puts("YukinoXNU: firmware entropy unavailable\n");
+#endif
 #ifdef LK_DIAGNOSTIC_RNG
     struct lk_secure_rng_config rng_cfg;
     struct lk_secure_rng_report rng_result;
@@ -430,7 +436,13 @@ static _Noreturn void main_continue(void)
     /* Redundant recovery frames are for corruption/faults, not every boot. */
     if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
-    boot_entry = (struct lk_memu_entry){.name = "XNU", .unavailable = xnu_boot.unavailable,
+    boot_entry = (struct lk_memu_entry){.name =
+#ifdef LK_XNU_BOOTSTRAP
+        "XNU (single CPU bring-up)",
+#else
+        "XNU",
+#endif
+        .unavailable = xnu_boot.unavailable,
                                        .boot = lk_xnu_enter, .context = &xnu_boot};
     if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
     lk_boot_status.stage = LK_STAGE_MENU;
