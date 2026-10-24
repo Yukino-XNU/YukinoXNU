@@ -79,9 +79,11 @@ static void coherent_sync(void *context, lk_u32 offset, lk_u32 size, int cpu)
 static void ufs_sync(void *context, lk_u32 offset, lk_u32 size, int cpu)
 {
     (void)context; (void)cpu;
-    ppnum_t pn=pmap_find_phys(kernel_pmap,storage.allocation);
-    flush_dcache64(ptoa_64(pn)+offset,size,TRUE);
-    __asm__ volatile("dsb sy" ::: "memory");
+    /* VMAPPLE inherits __ARM_COHERENT_IO__: flush_dcache64 is only a DSB.
+     * Physical UFS needs actual PoC maintenance. The generic ARM64 worker
+     * uses DC CIVAC on the CPU's mapped VA, followed by DSB SY. The entire
+     * DMA allocation is driver-owned and has no CPU writes while in flight. */
+    if (size) FlushPoC_DcacheRegion(storage.allocation+offset,size);
 }
 static int partition_read(void *context,lk_u64 lba,lk_u32 count,void *out)
 {
@@ -120,7 +122,17 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
         if (error) {
             printf("YukinoXNU: UFS LUN%u status=%d OCS=%u SCSI=%u sense=%u/%u/%u\n",lun,error,
                 storage.ufs.ocs,storage.ufs.scsi_status,storage.ufs.sense_key,storage.ufs.asc,storage.ufs.ascq);
-            if (!storage.ufs.ready) return native_error(error);
+            if (!storage.ufs.ready) {
+                struct lk_ufs_snapshot failed;
+                lk_ufs_snapshot(io,&failed);
+                printf("YukinoXNU: UFS failed stage=%u DMA=0x%llx list=0x%llx RUN=0x%x\n",
+                    storage.ufs.stage,io->physical,(uint64_t)failed.list_high<<32|failed.list_low,failed.running);
+                printf("YukinoXNU: UFS HCS=0x%x IS=0x%x DBR=0x%x AHIT=0x%x response=0x%x\n",
+                    failed.status,failed.interrupts,failed.doorbell,failed.ahit,storage.ufs.response);
+                printf("YukinoXNU: UFS UIC PA=0x%x DL=0x%x NL=0x%x TL=0x%x DME=0x%x\n",
+                    failed.uic[0],failed.uic[1],failed.uic[2],failed.uic[3],failed.uic[4]);
+                return native_error(error);
+            }
             continue;
         }
         printf("YukinoXNU: UFS LUN%u blocks=%llu block_size=%u MiB=%llu read-only\n",lun,

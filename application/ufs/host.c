@@ -21,7 +21,10 @@ int lk_ufs_snapshot(const struct lk_dma_io *io,struct lk_ufs_snapshot *s)
     *s=(struct lk_ufs_snapshot){io->read32(io->context,0),io->read32(io->context,8),
         io->read32(io->context,0x34),io->read32(io->context,0x30),
         io->read32(io->context,0x58),io->read32(io->context,0x78),
-        io->read32(io->context,0x60),io->read32(io->context,0x20)};
+        io->read32(io->context,0x60),io->read32(io->context,0x20),
+        io->read32(io->context,0x18),io->read32(io->context,0x50),io->read32(io->context,0x54),
+        {io->read32(io->context,0x38),io->read32(io->context,0x3c),io->read32(io->context,0x40),
+         io->read32(io->context,0x44),io->read32(io->context,0x48)}};
     return 0;
 }
 int lk_ufs_open_inherited(struct lk_ufs_host *h,const struct lk_dma_io *io)
@@ -72,6 +75,7 @@ int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char
 {
     if(!h || !h->ready || lun>7 || count>MAX_IO || (count && !out))return LK_BLOCK_INVALID;
     if(!allowed(cdb,cdb_len,count))return LK_BLOCK_READ_ONLY;
+    h->ocs=15;h->scsi_status=0;h->sense_key=0;h->asc=0;h->ascq=0;h->response=0;
     unsigned char *mem=h->io.memory,*req=mem+UCD,*rsp=mem+RESPONSE;
     if(rd(h,0x58) || rd(h,0x78)){h->ready=0;return LK_BLOCK_BUSY;}
     memset(mem,0,32);memset(req,0,1024+4*16);
@@ -101,7 +105,7 @@ int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char
     sync(h,0,32,1);sync(h,RESPONSE,512,1);
     if(count)sync(h,DATA,count,1);
     h->stage=6;
-    h->ocs=lk_read_le32(mem+8)&0xff;h->scsi_status=rsp[7];
+    h->ocs=lk_read_le32(mem+8)&0xff;h->scsi_status=rsp[7];h->response=lk_read_le32(rsp);
     h->sense_key=0;h->asc=0;h->ascq=0;
     lk_u32 interrupts=rd(h,0x20);
     if(interrupts&1)wr(h,0x20,1);

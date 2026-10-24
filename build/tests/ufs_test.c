@@ -8,11 +8,11 @@
 #include <lk/xnu_storage.h>
 
 struct model {
-    unsigned char *dma;
+    unsigned char *dma,*device_dma;
     lk_u64 physical,ticks;
     lk_u32 regs[64];
     unsigned writes,commands,unit_attention;
-    int hang,bad_tag,short_read,ocs;
+    int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished;
 };
 static void le32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
 static void be32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(24-i*8);}
@@ -20,7 +20,7 @@ static unsigned char *pointer(struct model *m,lk_u64 address,unsigned bytes)
 {
     assert(address>=m->physical && address-m->physical<=LK_UFS_DMA_BYTES &&
            bytes<=LK_UFS_DMA_BYTES-(address-m->physical));
-    return m->dma+(address-m->physical);
+    return m->device_dma+(address-m->physical);
 }
 static lk_u32 rd(void *context,lk_u32 reg)
 {
@@ -36,6 +36,10 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     if(m->hang)return;
     lk_u64 list=(lk_u64)m->regs[0x54/4]<<32|m->regs[0x50/4];
     unsigned char *tr=pointer(m,list,32);
+    if (!(lk_read_le32(tr)&(1U<<28))) {
+        /* CPU cache contains a request, but RAM/device still sees zeros. */
+        ++m->unpublished;m->regs[0x58/4]=0;m->regs[0x20/4]|=1;return;
+    }
     assert(lk_read_le32(tr+8)==15);
     unsigned char *cmd=pointer(m,lk_read_le64(tr+16),512);
     lk_u32 expected=lk_read_be32(cmd+12),dw=lk_read_le32(tr);
@@ -77,16 +81,26 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
 }
 static lk_u64 tick(void *context){struct model *m=context;return m->ticks+=1000;}
 static void sync_dma(void *context,lk_u32 off,lk_u32 n,int cpu)
-{(void)cpu;struct model *m=context;assert(off<=LK_UFS_DMA_BYTES && n<=LK_UFS_DMA_BYTES-off && m->dma);}
+{
+    struct model *m=context;
+    assert(off<=LK_UFS_DMA_BYTES && n<=LK_UFS_DMA_BYTES-off && m->dma);
+    if(m->missing_sync || (cpu && m->missing_acquire) || !n)return;
+    /* Separate CPU-cache and device/RAM views, at actual cache-line granularity. */
+    unsigned first=off&~63U,last=(off+n+63)&~63U;assert(last<=LK_UFS_DMA_BYTES);
+    if(cpu)memcpy(m->dma+first,m->device_dma+first,last-first);
+    else memcpy(m->device_dma+first,m->dma+first,last-first);
+}
 static struct lk_dma_io fixture(struct model *m)
 {
-    unsigned char *dma=m->dma;memset(m,0,sizeof(*m));m->dma=dma;m->physical=0x140000000ULL;
+    unsigned char *dma=m->dma,*device_dma=m->device_dma;memset(m,0,sizeof(*m));
+    m->dma=dma;m->device_dma=device_dma;memset(device_dma,0,LK_UFS_DMA_BYTES);m->physical=0x140000000ULL;
     m->regs[0]=1U<<24;m->regs[8/4]=0x400;m->regs[0x34/4]=1;m->regs[0x30/4]=3;m->regs[0x60/4]=1;
     return (struct lk_dma_io){m,rd,wr,tick,sync_dma,dma,m->physical,LK_UFS_DMA_BYTES};
 }
 int main(void)
 {
-    struct model m={.dma=aligned_alloc(4096,LK_UFS_DMA_BYTES)};assert(m.dma);
+    struct model m={.dma=aligned_alloc(4096,LK_UFS_DMA_BYTES),
+        .device_dma=aligned_alloc(4096,LK_UFS_DMA_BYTES)};assert(m.dma && m.device_dma);
     struct lk_dma_io io=fixture(&m);struct lk_ufs_host host;struct lk_ufs_device device;struct lk_block disk;
     struct lk_ufs_snapshot snapshot;assert(!lk_ufs_snapshot(&io,&snapshot) && !m.writes);
     assert(!lk_ufs_open_inherited(&host,&io));
@@ -114,11 +128,17 @@ int main(void)
     io=fixture(&m);assert(!lk_ufs_open_inherited(&host,&io));m.short_read=1;
     memset(data,0xa5,4096);unsigned char read[16]={0x88};read[13]=1;
     assert(lk_ufs_scsi_read(&host,2,read,16,data,4096)==LK_BLOCK_IO && data[0]==0xa5);
+    io=fixture(&m);m.missing_sync=1;assert(!lk_ufs_open_inherited(&host,&io));
+    assert(lk_ufs_scsi_read(&host,2,tur,6,NULL,0)==LK_BLOCK_IO && !host.ready &&
+           host.ocs==15 && host.stage==6 && !host.response && m.unpublished==1);
+    io=fixture(&m);m.missing_acquire=1;assert(!lk_ufs_open_inherited(&host,&io));
+    assert(lk_ufs_scsi_read(&host,2,tur,6,NULL,0)==LK_BLOCK_IO && !host.ready &&
+           host.ocs==15 && !host.response && !m.unpublished);
     lk_u32 mode;io=fixture(&m);
     assert(!lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode));
     m.regs[0x28/4]=1;
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
-    free(data);free(m.dma);
-    puts("UFS inherited ownership, 64-bit DMA, UPIU/PRDT, capacity, LUNs, read-only and timeout tests passed");
+    free(data);free(m.dma);free(m.device_dma);
+    puts("UFS noncoherent DMA visibility, inherited ownership, 64-bit DMA, UPIU/PRDT, capacity, LUNs, read-only and timeout tests passed");
 }

@@ -3,11 +3,12 @@
 #define LK_UFS_DMA_BYTES (0x4000U+0x100000U)
 struct lk_ufs_snapshot {
     lk_u32 cap, version, enable, status, doorbell, task_doorbell, running, interrupts;
+    lk_u32 ahit, list_low, list_high, uic[5];
 };
 struct lk_ufs_host {
     struct lk_dma_io io;
     struct lk_ufs_snapshot snapshot;
-    lk_u32 timeout_us, stage, ocs, scsi_status;
+    lk_u32 timeout_us, stage, ocs, scsi_status, response;
     unsigned char tag, sense_key, asc, ascq;
     int ready;
 };
