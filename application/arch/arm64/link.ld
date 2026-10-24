@@ -34,10 +34,18 @@ SECTIONS
     .scratch (NOLOAD) : { *(.scratch .scratch.*) } :data
     /* Materialize all reserved RAM in the raw image, including BSS and stack. */
     .tail : { BYTE(0); . = ALIGN(16); }
+    __core_end = .;
+    /* A bundled kernel is data. Keep entry/stack/scratch within ADR reach
+     * while accounting for the entire bundle in the ARM64 Image size. */
+    .xnu_payload : {
+        __xnu_payload_start = .;
+        KEEP(*(.xnu_payload))
+        __xnu_payload_end = .;
+    } :data
     __image_end = .;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
 
 ASSERT(_start == 0, "entry must be at the start of the raw image")
 ASSERT(SIZEOF(.got) == 0, "GOT entries require unsupported runtime relocation")
-ASSERT((__image_end - __image_start) < 0x100000, "entry ADR range exceeded")
+ASSERT((__core_end - __image_start) < 0x100000, "entry ADR range exceeded")

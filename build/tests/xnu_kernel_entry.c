@@ -6,6 +6,7 @@
 #include <lk/memory.h>
 #include <lk/memu.h>
 #include <lk/xnu.h>
+#include <lk/xnu_payload.h>
 
 /* Real-kernel QEMU probe only. This wrapper is never linked into a phone image.
  * Single CPU, 512 MiB: the model is specified by xnu-kernel-smoke.py, not FDT. */
@@ -43,15 +44,21 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     lk_puts("YukinoXNU: real-kernel probe EL"); lk_putdec(el); lk_puts("\n");
     if (sctlr & 5) blocked("entry MMU/cache state");
     lk_cpu_enable_icache(el);
-    struct lk_fdt fdt; lk_u64 begin, end;
-    if (lk_fdt_open((void *)(lk_uptr)x0, LK_FDT_MAX_SIZE, &fdt) ||
-        lk_fdt_chosen_u64(&fdt, "linux,initrd-start", &begin) ||
-        lk_fdt_chosen_u64(&fdt, "linux,initrd-end", &end) || end <= begin) blocked("initrd bounds");
+    struct lk_fdt fdt; lk_u64 begin = 0, end = 0;
+    if (lk_fdt_open((void *)(lk_uptr)x0, LK_FDT_MAX_SIZE, &fdt)) blocked("FDT");
+    int a = lk_fdt_chosen_u64(&fdt, "linux,initrd-start", &begin);
+    int b = lk_fdt_chosen_u64(&fdt, "linux,initrd-end", &end);
+    if ((a != -2 || b != -2) && (a || b || end <= begin)) blocked("initrd bounds");
+    struct lk_memory_range source = lk_xnu_embedded_payload();
+    lk_puts(source.size ? "YukinoXNU: probe XNU source=embedded\n" : "YukinoXNU: probe XNU source=initrd\n");
+    if (!source.size) source = (struct lk_memory_range){begin, end - begin};
+    if (!source.size) blocked("kernel payload missing");
     map.banks[0] = (struct lk_memory_range){0x40000000, 512ULL * 1024 * 1024}; map.bank_count = 1;
     map.reserved[0] = (struct lk_memory_range){(lk_uptr)__image_start,
         (lk_uptr)__image_end - (lk_uptr)__image_start};
     map.reserved[1] = (struct lk_memory_range){x0, fdt.total_size};
-    map.reserved[2] = (struct lk_memory_range){begin, end - begin}; map.reserved_count = 3;
+    map.reserved_count = 2;
+    if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
     if (lk_memory_finalize(&map)) blocked("memory ownership");
     struct lk_smp_config config = {.count = 1, .conduit = el == 2 ? LK_PSCI_SMC : LK_PSCI_HVC};
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
@@ -60,7 +67,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     const struct lk_xnu_environment env = {.actual_ram = 512ULL * 1024 * 1024,
         .random_seed = seed, .counter_frequency = lk_cpu_counter_frequency(),
         .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp};
-    lk_xnu_prepare(&map, (struct lk_memory_range){begin, end - begin}, &env, &kernel);
+    lk_xnu_prepare(&map, source, &env, &kernel);
     lk_entropy_clear(seed);
     if (!kernel.ready) blocked(kernel.unavailable);
     lk_puts("YukinoXNU: real XNU prepared before menu\n");

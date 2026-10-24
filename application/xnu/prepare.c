@@ -94,11 +94,15 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     if (!ram || !reserved) { blocked(boot, LK_XNU_INVALID, "XNU payload is not reserved RAM"); return; }
     struct lk_xnu_payload payload;
     int status = lk_xnu_payload_open((const void *)(lk_uptr)source.base, source.size, &payload);
-    struct lk_xnu_image image;
-    if (!status) status = lk_xnu_inspect(payload.kernel, payload.kernel_size, &image);
     if (status) {
-        blocked(boot, status, status == LK_XNU_UNSUPPORTED ? "XNU payload format or relocations unsupported" :
-                                                         "XNU payload or Mach-O validation failed"); return;
+        blocked(boot, status, status == LK_XNU_UNSUPPORTED ? "XNU payload container unsupported; expected YUKXNU01 or Mach-O" :
+                                                         "XNU payload container validation failed"); return;
+    }
+    struct lk_xnu_image image;
+    status = lk_xnu_inspect(payload.kernel, payload.kernel_size, &image);
+    if (status) {
+        blocked(boot, status, status == LK_XNU_UNSUPPORTED ? "XNU Mach-O requirements or relocations unsupported" :
+                                                         "XNU Mach-O validation failed"); return;
     }
     struct lk_xnu_profile profile = {0};
     lk_platform_xnu_profile(&profile);

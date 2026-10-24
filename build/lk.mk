@@ -71,11 +71,23 @@ TARGET_FLAGS := --target=aarch64-none-elf
 else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
-OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(DEBUG_SUFFIX)
+XNU_BUNDLE ?=
+BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
+OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(BUNDLE_SUFFIX)$(DEBUG_SUFFIX)
 QEMU_OUT := out/qemu-virt/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
+ifneq ($(strip $(XNU_BUNDLE)),)
+OBJECTS += $(OUT)/xnu-payload.o
+.PHONY: force-xnu-bundle
+# Recreate this data-only object even when switching to an older payload path.
+# No generated assembly or binary enters the source tree.
+$(OUT)/xnu-payload.o: $(XNU_BUNDLE) force-xnu-bundle | toolchain
+	@mkdir -p $(@D)
+	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
+		--rename-section .data=.xnu_payload,alloc,load,readonly,data,contents "$<" "$@"
+endif
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
 DEPFILES += $(OUT)/build/tests/xnu_entry.c.d $(OUT)/build/tests/xnu_payload.S.d
@@ -87,7 +99,7 @@ CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(DEBUG_FLAGS) \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
-.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke irq-smoke check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 xnu-source:
@@ -105,11 +117,22 @@ xnu-linux-headers:
 	python3 build/xnu-linux.py headers
 
 xnu-linux-smoke: xnu-linux
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
 
+# Requires an already built source-only kernel; never refreshes shared tools
+# while a compiler may be running in another validation job.
+xnu-bundle-smoke:
+	python3 build/pack-xnu.py --kernel out/xnu/linux/kernel \
+		--command-line '-v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1' \
+		--output out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE=out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin \
+		out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin
+	python3 build/xnu-kernel-smoke.py out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin \
+		--embedded --output out/xnu/embedded-smoke/$(TOOLCHAIN)
+
 irq-smoke:
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
 	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --firmware out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
@@ -358,7 +381,7 @@ boot-v2: all
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
-	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
+	$(MAKE) DEVICE=qemu-virt DIAGNOSTIC=none XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb

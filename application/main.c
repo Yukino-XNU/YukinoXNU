@@ -10,6 +10,8 @@
 #include <lk/smp.h>
 #include <lk/memu.h>
 #include <lk/xnu.h>
+#include <lk/xnu_payload.h>
+#include <lk/probe.h>
 #ifdef LK_DIAGNOSTIC_IRQ
 #include <lk/gic.h>
 #endif
@@ -345,8 +347,28 @@ static _Noreturn void main_continue(void)
         xnu_boot = (struct lk_xnu_boot){.status = LK_XNU_NO_MEMORY,
             .unavailable = "Boot memory ownership unavailable"};
     } else {
-        struct lk_memory_range source = {lk_boot_status.initrd_start,
+        struct lk_memory_range initrd = {lk_boot_status.initrd_start,
             lk_boot_status.initrd_end - lk_boot_status.initrd_start};
+        struct lk_memory_range source = lk_xnu_embedded_payload();
+        int embedded = source.size != 0;
+        if (!embedded) source = initrd;
+        lk_puts(embedded ? "YukinoXNU: XNU source=embedded bytes=" : "YukinoXNU: XNU source=initrd bytes=");
+        lk_putdec(source.size); lk_puts("\n");
+#ifdef LK_DEBUG
+        lk_puts("YukinoXNU: bootloader initrd bytes="); lk_putdec(initrd.size);
+        /* Only inspect an eight-byte prefix inside an actual RAM bank.
+         * This is format evidence, never an unbounded dump or a magic scan. */
+        for (lk_u32 i = 0; i < memory_map.bank_count && initrd.size >= 8; ++i) {
+            if (!lk_memory_range_contains(&memory_map.banks[i], &initrd)) continue;
+            lk_u32 low, high;
+            if (!lk_probe_read32((const volatile lk_u32 *)(lk_uptr)initrd.base, &low) &&
+                !lk_probe_read32((const volatile lk_u32 *)(lk_uptr)(initrd.base + 4), &high)) {
+                lk_puts(" head_le="); lk_puthex(((lk_u64)high << 32) | low);
+            }
+            break;
+        }
+        lk_puts("\n");
+#endif
         unsigned char seed[LK_ENTROPY_SEED_SIZE];
         int seed_status = source.size ? lk_entropy_seed(seed) : -1;
         const struct lk_xnu_environment env = {
