@@ -131,10 +131,21 @@ static int collect(const struct lk_fdt_event *event, void *context)
                               parent->address_cells, parent->size_cells, 0);
             }
             if (node->dynamic) {
-                if (!node->allocation) return -3;
+                /* size/alloc-ranges requests a future Linux allocation;
+                 * alloc-ranges is not an already reserved physical interval.
+                 * This loader never starts those Linux drivers. Real firmware
+                 * reservations still come from reg and the FDT reserve map. */
+                if(node->allocation){
+                    lk_u32 stride=(parent->address_cells+parent->size_cells)*4;
+                    if(!node->allocation_size || node->allocation_size%stride)return -1;
+                    for(lk_u32 at=0;at<node->allocation_size;at+=stride){
+                        lk_u64 base=cells(node->allocation+at,parent->address_cells);
+                        lk_u64 size=cells(node->allocation+at+parent->address_cells*4,parent->size_cells);
+                        if(!size || size>~(lk_u64)0-base)return -1;
+                    }
+                }
                 ++state->map->dynamic_count;
-                return tuples(state, node->allocation, node->allocation_size,
-                              parent->address_cells, parent->size_cells, 0);
+                return 0;
             }
             return -3; /* No known physical bound: do not publish usable RAM. */
         }

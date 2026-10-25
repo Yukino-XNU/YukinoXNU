@@ -122,8 +122,11 @@ static void exercise(unsigned int width, lk_u64 bias)
     size = fixture(width, bias, DYNAMIC);
     assert(lk_fdt_open(blob, size, &tree) == 0);
     assert(lk_device_memory_discover(&tree, extra, 2, &map) == 0);
-    assert(map.dynamic_count == 1 && map.total_usable == 0x2000);
-    const unsigned int cases[] = {DYNAMIC | UNBOUNDED, TRANSLATED, DUPLICATE};
+    assert(map.dynamic_count == 1 && map.total_usable == 0x5000);
+    size = fixture(width,bias,DYNAMIC | UNBOUNDED);
+    assert(!lk_fdt_open(blob,size,&tree));
+    assert(!lk_device_memory_discover(&tree,extra,2,&map) && map.total_usable==0x5000);
+    const unsigned int cases[] = {TRANSLATED, DUPLICATE};
     for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         size = fixture(width, bias, cases[i]);
         assert(lk_fdt_open(blob, size, &tree) == 0);
