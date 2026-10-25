@@ -8,24 +8,82 @@
 
 static unsigned char media[128*4096], scratch[8192];
 static int reads;
+static unsigned media_sector=4096;
 static int read_media(void *unused, lk_u64 lba, lk_u32 count, void *out)
-{ (void)unused; ++reads; if (lba>=128 || count>128-lba) return LK_BLOCK_IO; memcpy(out,media+lba*4096,count*4096); return 0; }
+{ (void)unused; ++reads; if (lba>=128 || count>128-lba) return LK_BLOCK_IO; memcpy(out,media+lba*media_sector,count*media_sector); return 0; }
 static void le32(unsigned char *p,lk_u32 v) { for(unsigned i=0;i<4;++i)p[i]=v>>(8*i); }
 static void le64(unsigned char *p,lk_u64 v) { for(unsigned i=0;i<8;++i)p[i]=v>>(8*i); }
 static void seal(void)
 {
-    unsigned char *h=media+4096;
-    le32(h+88,(lk_u32)crc32(0,media+8192,128*128));
-    le32(h+16,0);le32(h+16,(lk_u32)crc32(0,h,92));
+    unsigned char *h=media+media_sector;
+    lk_u64 bytes=(lk_u64)lk_read_le32(h+80)*lk_read_le32(h+84);
+    if(bytes<=sizeof(media)-2*media_sector)
+        le32(h+88,(lk_u32)crc32(0,media+2*media_sector,(unsigned)bytes));
+    le32(h+16,0);le32(h+16,(lk_u32)crc32(0,h,lk_read_le32(h+12)));
 }
 static void gpt_fixture(void)
 {
+    media_sector=4096;
     memset(media,0,sizeof(media)); unsigned char *h=media+4096,*e=media+8192;
     memcpy(h,"EFI PART",8);le32(h+8,0x10000);le32(h+12,92);
     le64(h+24,1);le64(h+32,127);le64(h+40,6);le64(h+48,122);
     le64(h+72,2);le32(h+80,128);le32(h+84,128);
     memset(e,0xa2,16);memset(e+16,0xbb,16);le64(e+32,8);le64(e+40,64);
     const char *name="yukinoxnu";for(unsigned i=0;name[i];++i)e[56+2*i]=name[i];seal();
+}
+static void backup_fixture(void)
+{
+    unsigned char *h=media+127*4096;
+    memcpy(media+123*4096,media+8192,128*128);memcpy(h,media+4096,4096);
+    le64(h+24,127);le64(h+32,1);le64(h+72,123);
+    le32(h+16,0);le32(h+16,(lk_u32)crc32(0,h,92));
+}
+static void test_gpt_compatibility(void)
+{
+    struct lk_block d={NULL,128,4096,read_media,NULL,NULL};
+    struct lk_gpt_partition p;struct lk_gpt_report report;
+    gpt_fixture();le64(media+4096+32,126);seal();
+    assert(!lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report) &&
+        !report.used_backup && report.primary.table_valid && !report.backup.stage);
+    /* Vendor metadata partitions may describe GPT-reserved blocks. They
+     * do not invalidate an independently bounded requested root partition. */
+    unsigned char *e=media+8192+128;memset(e,0,128);e[0]=1;e[56]='p';e[58]='g';
+    le64(e+32,0);le64(e+40,5);seal();
+    assert(!lk_gpt_find(&d,"yukinoxnu",scratch,sizeof(scratch),&p) && p.first==8 && p.count==57);
+    /* UTF-16 names end at NUL; remaining field bytes are unused. */
+    media[8192+56+2*11]='x';seal();
+    assert(!lk_gpt_find(&d,"yukinoxnu",scratch,sizeof(scratch),&p));
+    gpt_fixture();backup_fixture();media[4096+32]^=1;
+    assert(!lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report) && report.used_backup &&
+        !strcmp(report.primary.stage,"header-crc") && !strcmp(report.backup.stage,"ready"));
+    gpt_fixture();backup_fixture();media[4096]=0;
+    assert(!lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report) && report.used_backup);
+    gpt_fixture();backup_fixture();media[8192+16]^=1;
+    assert(!lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report) && report.used_backup &&
+        !strcmp(report.primary.stage,"table-crc"));
+    media[127*4096+16]^=1;
+    assert(lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report)==LK_BLOCK_INVALID && !p.count &&
+        !strcmp(report.primary.stage,"table-crc") && !strcmp(report.backup.stage,"header-crc"));
+    gpt_fixture();backup_fixture();media[8192+56]='z';seal();
+    assert(lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report)==LK_BLOCK_NOT_FOUND &&
+        report.primary.table_valid && !report.backup.stage && !p.count);
+    gpt_fixture();backup_fixture();le64(media+8192+40,127);seal();
+    assert(lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report)==LK_BLOCK_INVALID &&
+        !strcmp(report.primary.stage,"partition-bounds") && !report.backup.stage && !p.count);
+    gpt_fixture();backup_fixture();memcpy(media+8192+128,media+8192,128);seal();
+    assert(lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report)==LK_BLOCK_INVALID &&
+        !strcmp(report.primary.stage,"duplicate-name") && !report.backup.stage && !p.count);
+    /* Also exercise 512-byte sectors and a partially filled table block. */
+    gpt_fixture();memmove(media+512,media+4096,4096);memmove(media+1024,media+8192,128*128);
+    media_sector=512;d.size=512;
+    le64(media+512+40,34);le64(media+512+48,94);
+    le64(media+1024+32,36);le64(media+1024+40,92);seal();
+    assert(!lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report) && p.first==36 && p.count==57);
+    le32(media+512+80,3);seal();media[1024+384]=0xff;
+    assert(!lk_gpt_find(&d,"yukinoxnu",scratch,sizeof(scratch),&p));
+    media[1024+127]^=1;
+    assert(lk_gpt_find_report(&d,"yukinoxnu",scratch,sizeof(scratch),&p,&report)==LK_BLOCK_INVALID && !p.count);
+    media_sector=4096;
 }
 static void test_gpt(void)
 {
@@ -111,4 +169,4 @@ static void test_virtio(void)
     init_model(&m);m.regs[0x70/4]=15;io=callbacks(&m);assert(lk_virtio_block_open(&v,&io,&d)==LK_BLOCK_BUSY && !d.read);free(m.dma);
     init_model(&m);io=callbacks(&m);assert(!lk_virtio_block_open(&v,&io,&d));m.bad_completion=1;assert(d.read(d.context,0,1,b)==LK_BLOCK_IO && !v.ready);free(m.dma);
 }
-int main(void){test_gpt();test_virtio();puts("block/GPT/virtio: CRCs, boundaries, real ring protocol, 64-bit DMA, index wrap and timeout ownership passed");}
+int main(void){test_gpt();test_gpt_compatibility();test_virtio();puts("block/GPT/virtio: CRCs, GPT compatibility/backup/diagnostics, boundaries, real ring protocol, 64-bit DMA, index wrap and timeout ownership passed");}

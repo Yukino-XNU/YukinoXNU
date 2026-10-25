@@ -115,6 +115,17 @@ static void report_ufs_link(const struct lk_dma_io *io,const struct lk_ufs_link_
         link->uic.errors[3] ? link->uic.errors[3]:h.uic[3],
         link->uic.errors[4] ? link->uic.errors[4]:h.uic[4]);
 }
+static void report_gpt(const char *copy,const struct lk_gpt_check *c)
+{
+    if(!c->stage)return;
+    printf("YukinoXNU: GPT %s status=%d stage=%s header=%llu signature=0x%llx\n",
+        copy,c->error,c->stage,c->header,c->signature);
+    printf("YukinoXNU: GPT revision=0x%x bytes=%u reserved=0x%x current=%llu alternate=%llu usable=%llu..%llu\n",
+        c->revision,c->header_size,c->reserved,c->current,c->alternate,c->first,c->last);
+    printf("YukinoXNU: GPT table=%llu entries=%u x %u CRC=0x%x/0x%x entry=%u range=%llu..%llu\n",
+        c->table,c->entries,c->entry_size,c->crc_expected,c->crc_actual,
+        c->entry_index,c->entry_first,c->entry_last);
+}
 static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
 {
     char wanted[64]={0};
@@ -155,13 +166,25 @@ static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
             disk.count,disk.size,disk.count*disk.size>>20);
         if (!wanted[0]) continue;
         struct lk_gpt_partition partition;
-        error=lk_gpt_find(&disk,wanted,storage.scratch,sizeof(storage.scratch),&partition);
-        if (error==LK_BLOCK_NOT_FOUND) continue;
+        struct lk_gpt_report report;
+        error=lk_gpt_find_report(&disk,wanted,storage.scratch,sizeof(storage.scratch),&partition,&report);
+        if (error==LK_BLOCK_NOT_FOUND) {
+            if(report.primary.table_valid || report.backup.table_valid)
+                printf("YukinoXNU: UFS LUN%u valid GPT has no partition=%s\n",lun,wanted);
+            continue;
+        }
         if (error) {
             printf("YukinoXNU: UFS LUN%u GPT partition=%s status=%d\n",lun,wanted,error);
+            report_gpt("primary",&report.primary);report_gpt("backup",&report.backup);
+            if(error==LK_BLOCK_IO || error==LK_BLOCK_TIMEOUT)
+                printf("YukinoXNU: GPT read CDB=0x%x OCS=%u SCSI=%u sense=%u/%u/%u\n",
+                    storage.ufs.opcode,storage.ufs.ocs,storage.ufs.scsi_status,
+                    storage.ufs.sense_key,storage.ufs.asc,storage.ufs.ascq);
             return error;
         }
         if (matches++) return LK_BLOCK_INVALID;
+        printf("YukinoXNU: UFS LUN%u partition=%s first=%llu blocks=%llu GPT=%s\n",lun,wanted,
+            partition.first,partition.count,report.used_backup ? "backup":"primary");
         storage.source=disk; storage.partition_first=partition.first;
         storage.disk=(struct lk_block){NULL,partition.count,disk.size,partition_read,NULL,NULL};
     }

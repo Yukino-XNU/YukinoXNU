@@ -17,7 +17,16 @@ struct lk_block {
 /* Scratch must hold one logical block; partial writes are deliberately absent. */
 int lk_block_read_bytes(const struct lk_block *, lk_u64, lk_u32, void *, void *, lk_u32);
 struct lk_gpt_partition { lk_u64 first, count; unsigned char guid[16]; };
+struct lk_gpt_check {
+    const char *stage;
+    int error, table_valid;
+    lk_u64 header, signature, current, alternate, first, last, table, entry_first, entry_last;
+    lk_u32 revision, header_size, reserved, entries, entry_size, entry_index, crc_expected, crc_actual;
+};
+struct lk_gpt_report { struct lk_gpt_check primary, backup; int used_backup; };
 int lk_gpt_find(const struct lk_block *, const char *, void *, lk_u32, struct lk_gpt_partition *);
+int lk_gpt_find_report(const struct lk_block *, const char *, void *, lk_u32,
+                       struct lk_gpt_partition *, struct lk_gpt_report *);
 
 /* DMA memory is supplied and owned by the caller, including after a timeout.
  * sync(cpu=0) publishes CPU writes; sync(cpu=1) makes device writes visible. */
