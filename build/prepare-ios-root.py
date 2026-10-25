@@ -12,6 +12,7 @@ import re
 import fnmatch
 import struct
 import subprocess
+import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT/'build/tools/ios-root/bin'
@@ -111,7 +112,28 @@ def bootstrap_check(points):
     return result
 
 
-def gui_restore(nodes, build):
+def migration_state(nodes, build, host_uuid, work=None):
+    """Prepare same-build completion preferences for AnyHost and CurrentHost."""
+    host_uuid = str(uuid.UUID(host_uuid)).upper()
+    if not re.fullmatch(r'[0-9A-Za-z]{3,32}', build):
+        raise ValueError('invalid migration build')
+    work = Path(work or WORK/'gui')
+    work.mkdir(parents=True, exist_ok=True)
+    prefs='/private/var/mobile/Library/Preferences'
+    host=prefs+'/ByHost'
+    nodes[host]=(1,501,501,0o755,host,'',hfs.HFS_EPOCH)
+    values={'LastSystemVersion':build,
+            'DMUserDataDisposition':{'SyntheticDidUpgrade':False,'buildVersion':build}}
+    names=[prefs+'/com.apple.migration.plist']
+    names += [host+'/com.apple.migration.'+value+'.plist' for value in (host_uuid,host_uuid.lower())]
+    for i,name in enumerate(names):
+        path=work/('migration-%d.plist'%i)
+        path.write_bytes(plistlib.dumps(values))
+        nodes[name]=(2,501,501,0o600,name,str(path),hfs.HFS_EPOCH)
+    return names
+
+
+def gui_restore(nodes, build, host_uuid):
     """Restore-created GUI state; leave Setup and activation state untouched."""
     work=WORK/'gui'
     work.mkdir(parents=True,exist_ok=True)
@@ -124,11 +146,7 @@ def gui_restore(nodes, build):
             ('/private/var/mobile/Library',501,501,0o755),
             ('/private/var/mobile/Library/Preferences',501,501,0o755)):
         nodes[name]=(1,uid,gid,mode,name,'',hfs.HFS_EPOCH)
-    path=work/'com.apple.migration.plist'
-    path.write_bytes(plistlib.dumps({'LastSystemVersion':build,
-        'DMUserDataDisposition':{'SyntheticDidUpgrade':False,'buildVersion':build}}))
-    name='/private/var/mobile/Library/Preferences/com.apple.migration.plist'
-    nodes[name]=(2,501,501,0o600,name,str(path),hfs.HFS_EPOCH)
+    migration_state(nodes,build,host_uuid,work)
     audio='/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin'
     for name,item in list(nodes.items()):
         if name==audio or name.startswith(audio+'/'):
@@ -143,7 +161,7 @@ def gui_restore(nodes, build):
             nodes[name]=(*item[:5],str(path),item[6])
 
 
-def assemble(mounts, boot_identity, gui=False, build=None):
+def assemble(mounts, boot_identity, gui=False, build=None, host_uuid=None):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -207,7 +225,7 @@ def assemble(mounts, boot_identity, gui=False, build=None):
 
     if gui:
         if not build:raise ValueError('GUI root needs an explicit firmware build')
-        gui_restore(nodes,build)
+        gui_restore(nodes,build,host_uuid)
     for name in list(nodes):
         parent = Path(name).parent.as_posix()
         while parent != '/':
@@ -237,6 +255,7 @@ def main():
     directory = ROOT/'ipsw/extracted'/pin['build']
     report = json.loads((directory/'components.json').read_text())
     boot_identity = ios_identity.verify(directory/'BuildManifest.plist', pin)
+    host_uuid = ios_identity.platform_uuid(directory/'BuildManifest.plist', pin)
     # Parallel invocations must not reuse or tear down each other's FUSE mounts.
     with (WORK/'.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -255,12 +274,13 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points, boot_identity,args.gui,pin['build'])
+            items, data, aliases = assemble(points, boot_identity,args.gui,pin['build'],host_uuid)
             provenance = {'firmware': pin, 'components': report['components'],
                           'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,
                           'apple_binaries_modified': False,
                           'gui_restore_state': args.gui,
+                          'migration_platform_uuid': host_uuid if args.gui else None,
                           'metadata_limits': ['hardlinks expanded', 'no extended attributes or file flags'],
                           'phone_storage_driver_ready': False, 'apple_launchd_started': False}
             plan = {'entries': len(items), 'data_bytes': data, **provenance}
@@ -270,7 +290,7 @@ def main():
                 hfs.create_items(items, data, args.output, args.size_mib, provenance, journaled=True)
                 command = ['python3', str(ROOT/'build/check-ios-root.py'), str(args.output),
                            '--report', str(args.output)+'.preflight.json']
-                subprocess.run(command+(['--gui'] if args.gui else []), check=True)
+                subprocess.run(command+(['--gui','--migration-ready'] if args.gui else []), check=True)
         finally:
             for point in reversed(mounted):
                 subprocess.run(['fusermount3', '-u', str(point)], check=True)

@@ -2,6 +2,7 @@
 """Read-only preflight for a pinned journaled iOS development root image."""
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import plistlib
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT/'build/tools/ios-root/bin/hfs-read'
 
 
-def check(image, gui=False):
+def check(image, gui=False, migration=False):
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
     manifest = ROOT/'ipsw/extracted'/pin['build']/'BuildManifest.plist'
     boot_hash = hashlib.sha384(manifest.read_bytes()).hexdigest().upper()
@@ -62,16 +63,33 @@ def check(image, gui=False):
         if not read(name, 16).startswith(b'dyld_v1'):
             raise ValueError('invalid shared cache part: '+name)
     if gui:
-        migration = '/private/var/mobile/Library/Preferences/com.apple.migration.plist'
-        metadata(migration, stat.S_IFREG | 0o600, (501, 501))
-        if plistlib.loads(read(migration)).get('LastSystemVersion') != pin['build']:
+        migration_path = '/private/var/mobile/Library/Preferences/com.apple.migration.plist'
+        metadata(migration_path, stat.S_IFREG | 0o600, (501, 501))
+        if plistlib.loads(read(migration_path)).get('LastSystemVersion') != pin['build']:
             raise ValueError('GUI migration state differs from userland')
         metadata('/private/var/containers/Bundle', stat.S_IFDIR | 0o755, (33, 33))
+    if migration:
+        spec=importlib.util.spec_from_file_location('ios_identity',ROOT/'build/ios-identity.py')
+        identity=importlib.util.module_from_spec(spec);spec.loader.exec_module(identity)
+        host_uuid=identity.platform_uuid(manifest,pin)
+        prefs='/private/var/mobile/Library/Preferences'
+        metadata(prefs+'/ByHost',stat.S_IFDIR | 0o755,(501,501))
+        for suffix in ['', '/ByHost']:
+            names=['com.apple.migration.plist'] if not suffix else [
+                'com.apple.migration.'+value+'.plist' for value in (host_uuid,host_uuid.lower())]
+            for name in names:
+                path=prefs+suffix+'/'+name
+                metadata(path,stat.S_IFREG | 0o600,(501,501))
+                data=plistlib.loads(read(path))
+                if(data.get('LastSystemVersion')!=pin['build'] or
+                   data.get('DMUserDataDisposition')!={'SyntheticDidUpgrade':False,'buildVersion':pin['build']}):
+                    raise ValueError('missing same-build migration completion state: '+path)
     final = image.stat()
     if (initial.st_size, initial.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
         raise ValueError('image changed during read-only preflight')
     return {'passed': True, 'read_only': True, 'image': str(image.resolve()),
             'bytes': initial.st_size, 'build': pin['build'], 'gui_restore_state': gui,
+            'migration_state_prepared': migration,
             'checked_paths': checked, 'hardware_tested': False}
 
 
@@ -79,9 +97,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--migration-ready', action='store_true')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    report = check(args.image, args.gui)
+    report = check(args.image, args.gui, args.migration_ready)
     if args.report:
         if args.report.resolve() == args.image.resolve():
             parser.error('report must differ from image')

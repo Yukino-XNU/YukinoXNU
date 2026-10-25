@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +62,10 @@ class FirmwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match'):
             identity.identity(path, {**self.pin, 'build': 'wrong'})
 
+    def test_platform_uuid_matches_native_kernel_byte_order(self):
+        with mock.patch.object(identity,'identity_values',return_value=(b'',0x8015,0x5357454554000001)):
+            self.assertEqual(identity.platform_uuid(None,None),'A9683613-3704-53F2-95D0-98A8FB574E78')
+
     def test_product_metadata_filters_hardware_and_placeholders(self):
         def node(props, children=()):
             out = struct.pack('<II', len(props), len(children))
@@ -110,7 +115,8 @@ class HfsTests(unittest.TestCase):
         config = '/System/Library/Frameworks/MediaToolbox.framework/Support/SubServerConfiguration.plist'
         nodes = {audio: (2, 0, 0, 0o755, audio, '/original-apple-audio', 1),
                  config: (2, 0, 0, 0o644, config, str(media), 1)}
-        ios_root.gui_restore(nodes, '20H392')
+        host_uuid='A9683613-3704-53F2-95D0-98A8FB574E78'
+        ios_root.gui_restore(nodes, '20H392',host_uuid)
         self.assertNotIn(audio, nodes)
         moved = nodes[audio.replace('/HAL/', '/HAL.disabled/')]
         self.assertEqual(moved[5], '/original-apple-audio')
@@ -119,6 +125,10 @@ class HfsTests(unittest.TestCase):
         migration = nodes['/private/var/mobile/Library/Preferences/com.apple.migration.plist']
         self.assertEqual(migration[1:4], (501, 501, 0o600))
         self.assertEqual(plistlib.loads(Path(migration[5]).read_bytes())['LastSystemVersion'], '20H392')
+        for value in (host_uuid,host_uuid.lower()):
+            name='/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.'+value+'.plist'
+            self.assertEqual(nodes[name][1:4],(501,501,0o600))
+            self.assertEqual(Path(nodes[name][5]).read_bytes(),Path(migration[5]).read_bytes())
         self.assertFalse(any('activation' in path.lower() or 'purplebuddy' in path.lower() for path in nodes))
 
     def test_preboot_firmware_copy_has_independent_source(self):

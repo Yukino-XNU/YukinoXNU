@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import struct
 import subprocess
+import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = ROOT/'application/include/lk/ios_identity.h'
@@ -84,7 +85,7 @@ def product_metadata(image):
     return found[0]
 
 
-def identity(manifest, pin, product=None):
+def identity_values(manifest, pin):
     raw = manifest.read_bytes()
     data = plistlib.loads(raw)
     if (data['ProductBuildVersion'] != pin['build'] or
@@ -99,6 +100,20 @@ def identity(manifest, pin, product=None):
     chip = int(str(selected['ApChipID']), 0)
     if not 0 < chip <= 0xffffffff:
         raise ValueError('invalid firmware compatibility chip ID')
+    local_id = int.from_bytes(hashlib.sha256(b'YukinoXNU development '+raw).digest()[:8], 'little')
+    return digest, chip, local_id
+
+
+def platform_uuid(manifest, pin):
+    """Exactly IOPlatformExpertDevice::generatePlatformUUID on native ARM64."""
+    _, chip, local_id = identity_values(manifest, pin)
+    namespace = bytes.fromhex('a6dd4ccbb5e84af5acddb6dc6a0542b8')
+    data = namespace+struct.pack('<QI', local_id, chip)
+    return str(uuid.UUID(bytes=hashlib.sha1(data).digest()[:16], version=5)).upper()
+
+
+def identity(manifest, pin, product=None):
+    digest, chip, local_id = identity_values(manifest, pin)
     lines = ['#pragma once',
              '/* Local iOS boot identity = SHA-384 of the pinned '+pin['build']+' BuildManifest.plist.',
              ' * This is NOT an authenticated iBoot/IM4M trust assertion. */',
@@ -106,7 +121,6 @@ def identity(manifest, pin, product=None):
     lines += ['    '+''.join('0x%02x, ' % b for b in digest[i:i+12]).rstrip()
               for i in range(0, len(digest), 12)]
     # A stable development identity for this firmware, not a hardware ECID.
-    local_id = int.from_bytes(hashlib.sha256(b'YukinoXNU development '+raw).digest()[:8], 'little')
     lines += ['};',
         'static const char lk_ios_product[] = '+json.dumps(pin['product'])+';',
         'static const char lk_ios_board[] = '+json.dumps(pin['board'].upper())+';',
