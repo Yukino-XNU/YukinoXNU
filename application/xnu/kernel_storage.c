@@ -35,7 +35,8 @@ static struct {
     lk_u64 partition_first;
     struct lk_block disk;
     uint32_t sector;
-    int bmajor, cmajor, initialized, error, root_rw;
+    int bmajor, cmajor, initialized, error, root_rw, statistics;
+    uint64_t io_bytes[2], io_us[2], io_calls[2], io_errors, next_sample;
     dev_t device;
     unsigned char scratch[8192];
 } storage;
@@ -283,6 +284,8 @@ static void strategy(buf_t bp)
     if (!count) goto done;
     if (buf_map(bp,&pointer)) { error=EIO; goto done; }
     lck_mtx_lock(&storage_lock);
+    unsigned direction=(buf_flags(bp)&B_READ) ? 0:1;
+    uint64_t started=storage.statistics ? time_us(NULL):0;
     if (buf_flags(bp)&B_READ) {
         error=lk_block_read_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     } else if (!storage.disk.write) {
@@ -290,7 +293,23 @@ static void strategy(buf_t bp)
     } else {
         error=lk_block_write_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     }
+    uint64_t stats_bytes[2]={0},stats_us[2]={0},stats_errors=0;int sample=0;
+    if(storage.statistics){
+        uint64_t elapsed=time_us(NULL)-started;
+        ++storage.io_calls[direction];
+        storage.io_us[direction]+=elapsed;
+        if(!error)storage.io_bytes[direction]+=count;else ++storage.io_errors;
+        uint64_t transferred=storage.io_bytes[0]+storage.io_bytes[1];
+        if(transferred>=storage.next_sample){
+            storage.next_sample=transferred+64ULL*1024*1024;
+            memcpy(stats_bytes,storage.io_bytes,sizeof(stats_bytes));
+            memcpy(stats_us,storage.io_us,sizeof(stats_us));stats_errors=storage.io_errors;sample=1;
+        }
+    }
     lck_mtx_unlock(&storage_lock);
+    if(sample)printf("YukinoXNU: storage sample read=%llu KiB/%llu us (%llu KiB/s) write=%llu KiB/%llu us (%llu KiB/s) errors=%llu [service time, not benchmark]\n",
+        stats_bytes[0]/1024,stats_us[0],stats_us[0] ? (stats_bytes[0]/1024)*1000000/stats_us[0]:0,
+        stats_bytes[1]/1024,stats_us[1],stats_us[1] ? (stats_bytes[1]/1024)*1000000/stats_us[1]:0,stats_errors);
     buf_unmap(bp);
     error=native_error(error);
     if (!error) buf_setresid(bp,0);
@@ -354,6 +373,11 @@ static const struct cdevsw cops={.d_open=open_disk,.d_close=close_disk,.d_read=r
 
 static int initialize(void)
 {
+    if(!storage.initialized){
+        int stats=0;
+        storage.statistics=PE_parse_boot_argn("yukino-storage-stats",&stats,sizeof(stats)) && stats==1;
+        storage.next_sample=64ULL*1024*1024;
+    }
     if (storage.initialized) return storage.error;
     storage.initialized=1; storage.error=ENXIO; storage.sector=512;
     DTEntry node;

@@ -60,10 +60,16 @@ def main():
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         print(name+': built', flush=True)
     (PREFIX / 'bin').mkdir(exist_ok=True)
+    subprocess.run(['cc', '-O2', '-I'+str(sources['lzfse']/'src'),
+                    str(sources['lzfse']/'src/lzfse_main.c'), str(BUILD/'apfs-obj/liblzfse.a'),
+                    '-o', str(PREFIX/'bin/lzfse')], env=env, check=True)
     subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(hfs/'includes'),
                     str(ROOT/'build/hfs-image.c'), str(BUILD/'hfsplus-obj/hfs/libhfs.a'),
                     str(BUILD/'hfsplus-obj/common/libcommon.a'), '-lz', '-o', str(PREFIX/'bin/hfs-image')],
                    env=env, check=True)
+    subprocess.run(['cc','-O2','-Wall','-Wextra','-Werror','-I'+str(hfs/'includes'),
+                    str(ROOT/'build/hfs-read.c'),str(BUILD/'hfsplus-obj/hfs/libhfs.a'),
+                    str(BUILD/'hfsplus-obj/common/libcommon.a'),'-lz','-o',str(PREFIX/'bin/hfs-read')],env=env,check=True)
     for name, path in [('apfs-fuse', BUILD / 'apfs-obj/apfs-fuse'),
                        ('hfsplus', BUILD / 'hfsplus-obj/hfs/hfsplus'),
                        ('mkfs.hfsplus', PREFIX / 'sbin/mkfs.hfsplus'),
@@ -71,7 +77,7 @@ def main():
         target = PREFIX / 'bin' / name
         target.unlink(missing_ok=True)
         target.symlink_to(path)
-    inputs = [ROOT/'build/ios-tools.json', Path(__file__).resolve(), ROOT/'build/hfs-image.c']
+    inputs = [ROOT/'build/ios-tools.json', Path(__file__).resolve(), ROOT/'build/hfs-image.c',ROOT/'build/hfs-read.c']
     inputs += sorted((ROOT/'platform/common/libdmg-hfsplus/7ac55ec').glob('*.patch'))
     (PREFIX / 'receipt.json').write_text(json.dumps({
         'inputs': {str(path.relative_to(ROOT)): fetch.digest(path) for path in inputs},

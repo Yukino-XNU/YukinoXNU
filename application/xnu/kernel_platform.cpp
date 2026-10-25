@@ -37,4 +37,9 @@ void YukinoPlatformExpert::processTopLevel(IORegistryEntry *root)
         cpus->release();
     }
     createNubs(this, IODTFindMatchingEntries(root, kIODTExclusive, excludeList()));
+    IORegistryEntry *armio=root->childFromPath("arm-io",gIODTPlane);
+    if(armio){
+        createNubs(this,IODTFindMatchingEntries(armio,kIODTExclusive,"('gic', 'uart0')"));
+        armio->release();
+    }
 }

@@ -9,6 +9,7 @@ import os
 import plistlib
 from pathlib import Path
 import re
+import fnmatch
 import struct
 import subprocess
 
@@ -110,7 +111,39 @@ def bootstrap_check(points):
     return result
 
 
-def assemble(mounts, boot_identity):
+def gui_restore(nodes, build):
+    """Restore-created GUI state; leave Setup and activation state untouched."""
+    work=WORK/'gui'
+    work.mkdir(parents=True,exist_ok=True)
+    for name,uid,gid,mode in (
+            ('/private/var/containers/Bundle',33,33,0o755),
+            ('/private/var/containers/Data/System',0,0,0o755),
+            ('/private/var/containers/Shared/SystemGroup',0,0,0o755),
+            ('/private/var/containers/Temp',0,0,0o755),
+            ('/private/var/mobile',501,501,0o755),
+            ('/private/var/mobile/Library',501,501,0o755),
+            ('/private/var/mobile/Library/Preferences',501,501,0o755)):
+        nodes[name]=(1,uid,gid,mode,name,'',hfs.HFS_EPOCH)
+    path=work/'com.apple.migration.plist'
+    path.write_bytes(plistlib.dumps({'LastSystemVersion':build,
+        'DMUserDataDisposition':{'SyntheticDidUpgrade':False,'buildVersion':build}}))
+    name='/private/var/mobile/Library/Preferences/com.apple.migration.plist'
+    nodes[name]=(2,501,501,0o600,name,str(path),hfs.HFS_EPOCH)
+    audio='/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin'
+    for name,item in list(nodes.items()):
+        if name==audio or name.startswith(audio+'/'):
+            target=name.replace('/HAL/','/HAL.disabled/',1)
+            del nodes[name]
+            nodes[target]=(*item[:4],target,*item[5:])
+        if fnmatch.fnmatch(name,'/System/Library/Frameworks/MediaToolbox.framework/*/SubServerConfiguration.plist'):
+            data=plistlib.loads(Path(item[5]).read_bytes())
+            data['StartRecorderServer']=False
+            path=work/('media-'+hashlib.sha256(name.encode()).hexdigest()[:16]+'.plist')
+            path.write_bytes(plistlib.dumps(data))
+            nodes[name]=(*item[:5],str(path),item[6])
+
+
+def assemble(mounts, boot_identity, gui=False, build=None):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -172,6 +205,9 @@ def assemble(mounts, boot_identity):
             target = prefix+name
             nodes[target] = (*item[:4], target, *item[5:])
 
+    if gui:
+        if not build:raise ValueError('GUI root needs an explicit firmware build')
+        gui_restore(nodes,build)
     for name in list(nodes):
         parent = Path(name).parent.as_posix()
         while parent != '/':
@@ -194,6 +230,7 @@ def main():
     parser.add_argument('--output', type=Path, default=WORK/'ios-20H392.hfs')
     parser.add_argument('--size-mib', type=int)
     parser.add_argument('--plan-only', action='store_true', help='validate all source entries without creating the image')
+    parser.add_argument('--gui', action='store_true', help='prepare restore-created GUI directories and CPU-renderer settings')
     args = parser.parse_args()
     WORK.mkdir(parents=True, exist_ok=True)
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
@@ -218,11 +255,12 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points, boot_identity)
+            items, data, aliases = assemble(points, boot_identity,args.gui,pin['build'])
             provenance = {'firmware': pin, 'components': report['components'],
                           'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,
                           'apple_binaries_modified': False,
+                          'gui_restore_state': args.gui,
                           'metadata_limits': ['hardlinks expanded', 'no extended attributes or file flags'],
                           'phone_storage_driver_ready': False, 'apple_launchd_started': False}
             plan = {'entries': len(items), 'data_bytes': data, **provenance}
@@ -230,6 +268,9 @@ def main():
             print('Verified root plan: %d entries, %.2f GiB of file data' % (len(items), data/1024**3), flush=True)
             if not args.plan_only:
                 hfs.create_items(items, data, args.output, args.size_mib, provenance, journaled=True)
+                command = ['python3', str(ROOT/'build/check-ios-root.py'), str(args.output),
+                           '--report', str(args.output)+'.preflight.json']
+                subprocess.run(command+(['--gui'] if args.gui else []), check=True)
         finally:
             for point in reversed(mounted):
                 subprocess.run(['fusermount3', '-u', str(point)], check=True)

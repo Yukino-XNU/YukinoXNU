@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import stat
 import subprocess
 import time
@@ -28,6 +29,7 @@ def main():
     p.add_argument('--expect-write', action='store_true', help='require test PID 1 write/read/fullsync marker')
     p.add_argument('--observe', action='store_true', help='capture an unfinished Apple userland boot; does not declare success')
     p.add_argument('--seconds', type=int, default=45)
+    p.add_argument('--framebuffer', action='store_true', help='capture the GUI fixture RAM canvas through QMP')
     args = p.parse_args()
     if args.snapshot and args.read_only:
         p.error('--snapshot and --read-only are mutually exclusive')
@@ -64,6 +66,10 @@ def main():
                     f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
     else:
         command += ['-kernel', str(args.image.resolve())]
+    qmp_path=args.output.resolve()/'qmp.sock'
+    if args.framebuffer:
+        qmp_path.unlink(missing_ok=True)
+        command += ['-qmp',f'unix:{qmp_path},server=on,wait=off']
     output = bytearray()
     beats = []
     with (args.output/'kernel.log').open('wb') as log, subprocess.Popen(
@@ -72,6 +78,16 @@ def main():
             started = time.monotonic()
             deadline = started+args.seconds
             confirmed = False
+            wire=None
+            qmp_socket=None
+            captures=0
+            next_capture=started+15
+            def qmp(name,arguments=None):
+                wire.write((json.dumps({'execute':name,'arguments':arguments or {}})+'\n').encode())
+                while True:
+                    reply=json.loads(wire.readline())
+                    if 'error' in reply:raise ValueError(reply['error'])
+                    if 'return' in reply:return reply['return']
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     break
@@ -84,6 +100,18 @@ def main():
                     raise ValueError('guest console exceeded diagnostic limit')
                 if not confirmed and b'Volume +/-: select | Power: boot\r\n' in output:
                     proc.stdin.write(b'\r'); proc.stdin.flush(); confirmed = True
+                if args.framebuffer and confirmed:
+                    if wire is None:
+                        qmp_socket=socket.socket(socket.AF_UNIX)
+                        qmp_socket.settimeout(5);qmp_socket.connect(str(qmp_path))
+                        wire=qmp_socket.makefile('rwb',buffering=0)
+                        if 'QMP' not in json.loads(wire.readline()):raise ValueError('missing QMP greeting')
+                        qmp('qmp_capabilities')
+                    if time.monotonic()>=next_capture:
+                        qmp('stop')
+                        dump=args.output.resolve()/('frame-%02d.bgra'%captures)
+                        qmp('pmemsave',{'val':0x5d002000,'size':1220*2712*4,'filename':str(dump)})
+                        qmp('cont');captures+=1;next_capture=time.monotonic()+15
                 count = len(re.findall(rb'Yukino init: timer sleep returned\r+\n', output))
                 if count>len(beats):
                     beats.append(time.monotonic())
@@ -101,11 +129,14 @@ def main():
             mapped = re.search(rb'launchd shared cache mapped files=(\d+)', output)
             if mapped:
                 report['shared_cache_parts_mapped'] = int(mapped[1])
-            report['kernel_panicked'] = b'panic(cpu' in output
+            # Panic's parallel console paths can interleave identical bytes.
+            report['kernel_panicked'] = bool(re.search(rb'p+a+n+i+c+\(+c+p+u+', output))
             report['guest_rebooted'] = b'MACH Reboot' in output
             report['observed_seconds'] = round(time.monotonic()-started, 3)
             report['apple_early_boot_complete'] = b'Early boot complete. Continuing system boot.' in output
             report['journal_flush_errors'] = len(re.findall(rb'flushing fs disk buffer returned', output))
+            report['ios_frame_presented'] = b'first iOS display frame presented' in output
+            report['framebuffer_captures'] = captures
             report['smp_online_verified'] = f'XNU SMP online={args.cpus}/{args.cpus}'.encode() in output
             report['scheduler_all_cpus_verified'] = f'XNU scheduler visited={args.cpus}/{args.cpus}'.encode() in output
             ram = re.search(rb'RAM usable=(\d+) MiB span=(\d+) MiB ranges=(\d+)', output)
@@ -132,6 +163,8 @@ def main():
                 report.update(passed=True, el0_pid1_console_verified=True, select_interval_seconds=interval)
                 print('Native HFS block root booted EL0 PID 1 and two real timer sleeps')
         finally:
+            if args.framebuffer and 'wire' in locals() and wire is not None:
+                wire.close();qmp_socket.close()
             proc.terminate()
             try:
                 tail, _ = proc.communicate(timeout=5)

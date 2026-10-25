@@ -33,5 +33,14 @@ int lk_xnu_write_io(struct lk_adt_writer *w, const struct lk_xnu_io *io)
     if (io->pl011.size && (lk_adt_begin(w, "uart0") ||
         lk_adt_string(w, "compatible", "arm,pl011") ||
         lk_adt_u64_pair(w, "reg", io->pl011.base - io->soc.base, io->pl011.size) || lk_adt_end(w))) return -1;
+    if(io->framebuffer){
+        const struct lk_framebuffer *fb=io->framebuffer;
+        if(lk_simplefb_validate(fb) || !io->display_dpi || io->display_dpi>1000 ||
+           lk_adt_begin(w,"disp0") || lk_adt_string(w,"compatible","yukino,framebuffer") ||
+           lk_adt_string(w,"device_type","display-subsystem") ||
+           lk_adt_property(w,"canvas-width",&fb->width,4) ||
+           lk_adt_property(w,"canvas-height",&fb->height,4) ||
+           lk_adt_property(w,"display-dpi",&io->display_dpi,4) || lk_adt_end(w))return -1;
+    }
     return lk_adt_end(w);
 }

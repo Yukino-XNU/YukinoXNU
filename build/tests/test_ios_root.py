@@ -39,7 +39,7 @@ class FirmwareTests(unittest.TestCase):
             entries[key] = {'Info': {'Path': role+'.image'}, 'Digest': hashlib.sha384(self.payloads[role]).digest()}
         self.manifest = {'ProductBuildVersion': '20H392', 'ProductVersion': '16.7.16',
                          'SupportedProductTypes': ['iPhone10,3'], 'BuildIdentities': [
-                             {'Info': {'DeviceClass': 'd22ap', 'RestoreBehavior': 'Erase'}, 'Manifest': entries}]}
+                             {'ApChipID': '0x8015', 'Info': {'DeviceClass': 'd22ap', 'RestoreBehavior': 'Erase'}, 'Manifest': entries}]}
 
     def test_correct_identity_and_mismatch_refusal(self):
         self.assertEqual(set(fetch.select_components(self.manifest, self.pin)), set(self.payloads))
@@ -61,6 +61,28 @@ class FirmwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match'):
             identity.identity(path, {**self.pin, 'build': 'wrong'})
 
+    def test_product_metadata_filters_hardware_and_placeholders(self):
+        def node(props, children=()):
+            out = struct.pack('<II', len(props), len(children))
+            for name, value, flags in props:
+                out += name.encode().ljust(32, b'\0') + struct.pack('<I', len(value) | flags)
+                out += value + bytes(-len(value) % 4)
+            return out+b''.join(children)
+        data = node([('name', b'device-tree\0', 0)], [node([
+            ('name', b'product\0', 0), ('product-name', b'iPhone X\0', 0),
+            ('artwork-scale-factor', b'syscfg/fake\0', 0x80000000),
+            ('wifi-chipset', b'4357\0', 0)])])
+        def der(tag, value):
+            length = bytes([len(value)]) if len(value) < 128 else b'\x82'+len(value).to_bytes(2, 'big')
+            return bytes([tag])+length+value
+        image = self.work/'DeviceTree.im4p'
+        image.write_bytes(der(0x30, der(0x16, b'IM4P')+der(0x16, b'dtre')+
+                              der(0x16, b'fixture')+der(4, data)))
+        self.assertEqual(identity.product_metadata(image), {'product-name': b'iPhone X\0'})
+        image.write_bytes(image.read_bytes()[:-1])
+        with self.assertRaises(ValueError):
+            identity.product_metadata(image)
+
     def test_extract_verify_reuse_and_tamper_refusal(self):
         archive = self.work/'fixture.zip'
         target = self.work/'extracted'
@@ -79,6 +101,26 @@ class FirmwareTests(unittest.TestCase):
 
 
 class HfsTests(unittest.TestCase):
+    def test_gui_restore_keeps_setup_activation_and_apple_binaries(self):
+        work = ROOT/'out/tests/gui-restore'
+        work.mkdir(parents=True, exist_ok=True)
+        media = work/'media.plist'
+        media.write_bytes(plistlib.dumps({'StartRecorderServer': True, 'Unchanged': 'yes'}))
+        audio = '/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio'
+        config = '/System/Library/Frameworks/MediaToolbox.framework/Support/SubServerConfiguration.plist'
+        nodes = {audio: (2, 0, 0, 0o755, audio, '/original-apple-audio', 1),
+                 config: (2, 0, 0, 0o644, config, str(media), 1)}
+        ios_root.gui_restore(nodes, '20H392')
+        self.assertNotIn(audio, nodes)
+        moved = nodes[audio.replace('/HAL/', '/HAL.disabled/')]
+        self.assertEqual(moved[5], '/original-apple-audio')
+        settings = plistlib.loads(Path(nodes[config][5]).read_bytes())
+        self.assertEqual(settings, {'StartRecorderServer': False, 'Unchanged': 'yes'})
+        migration = nodes['/private/var/mobile/Library/Preferences/com.apple.migration.plist']
+        self.assertEqual(migration[1:4], (501, 501, 0o600))
+        self.assertEqual(plistlib.loads(Path(migration[5]).read_bytes())['LastSystemVersion'], '20H392')
+        self.assertFalse(any('activation' in path.lower() or 'purplebuddy' in path.lower() for path in nodes))
+
     def test_preboot_firmware_copy_has_independent_source(self):
         work = ROOT/'out/tests/ios-assemble'
         if work.exists():
@@ -122,6 +164,16 @@ class HfsTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output([str(hfs.TOOLS/'hfsplus'), str(image), 'cat', '/hello']),
                          b'journaled root payload')
         self.assertTrue(json.loads(image.with_name(image.name+'.json').read_text())['journaled'])
+        reader = hfs.TOOLS/'hfs-read'
+        if reader.exists():
+            before = hashlib.sha256(image.read_bytes()).hexdigest()
+            image.chmod(0o444)
+            metadata = json.loads(subprocess.check_output([str(reader), str(image), '/hello', '--stat']))
+            self.assertEqual(metadata['size'], len(b'journaled root payload'))
+            self.assertEqual(subprocess.check_output([str(reader), str(image), '/hello', '9']), b'journaled')
+            self.assertNotEqual(subprocess.run([str(reader), str(image), '/missing'], capture_output=True).returncode, 0)
+            self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(), before)
+            image.chmod(0o644)
 
     def test_filename_normalization_and_bounds(self):
         self.assertEqual(hfs.hfs_name('é😀:name'), 'e\u0301😀:name')

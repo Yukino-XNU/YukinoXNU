@@ -81,6 +81,16 @@ DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-smp-test
 else ifneq ($(LK_XNU_SMP_TEST),0)
 $(error LK_XNU_SMP_TEST must be 0 or 1)
 endif
+LK_XNU_GUI_TEST ?= 0
+ifeq ($(LK_XNU_GUI_TEST),1)
+ifneq ($(DEVICE):$(LK_XNU_SMP_TEST),qemu-virt:1)
+$(error LK_XNU_GUI_TEST requires the QEMU SMP fixture)
+endif
+DIAGNOSTIC_FLAGS += -DLK_XNU_GUI_TEST
+DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-gui-test
+else ifneq ($(LK_XNU_GUI_TEST),0)
+$(error LK_XNU_GUI_TEST must be 0 or 1)
+endif
 MODULE_SOURCES :=
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
 include $(MODULE_CONFIGS)
@@ -105,6 +115,9 @@ $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
 ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
 TARGET_FLAGS += -DLK_XNU_ROOT_PARTITION='"$(XNU_UFS_ROOT_PARTITION)"'
+endif
+ifneq ($(strip $(DISPLAY_DPI)),)
+TARGET_FLAGS += -DLK_DISPLAY_DPI=$(DISPLAY_DPI)
 endif
 XNU_BUNDLE ?=
 BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
@@ -153,7 +166,7 @@ XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
 xnu-ufs-payload:
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:
@@ -411,7 +424,7 @@ out/tests/secure_rng_test: build/tests/secure_rng_test.c application/entropy/sec
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/xnu_platform_test: build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
+out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -439,7 +452,12 @@ out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/uf
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
-test: out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test
+out/tests/fb_blit_test: build/tests/fb_blit_test.c application/simplefb/blit.c $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test
+	./out/tests/fb_blit_test
 	./out/tests/block_test
 	./out/tests/ufs_test
 	./out/tests/xnu_console_test

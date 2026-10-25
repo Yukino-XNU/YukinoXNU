@@ -138,6 +138,18 @@ static void loading(void)
     assert(!lk_memory_finalize(&map));
     const struct lk_xnu_environment env = {.actual_ram = extent};
     lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)source, 1024}, &env, &boot);
+    {
+        const void *value;lk_u32 length;lk_u64 timeout;
+        assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
+                             "/machine-timeouts","ticket-lock",&value,&length) && length==8);
+        memcpy(&timeout,value,8);assert(timeout==125000000000ULL);
+        /* XNU's external timeout ABI is picoseconds, independent of CNTFRQ. */
+        const lk_u64 rates[]={13000000,24000000,62500000};
+        for(unsigned i=0;i<3;++i){
+            lk_u64 ticks=(timeout/1000)*rates[i]/1000000000ULL;
+            assert(ticks*1000000ULL/rates[i]==125000);
+        }
+    }
     assert(boot.status == LK_XNU_HANDOFF_MISSING && boot.entry == (lk_uptr)arena + 800);
     assert(boot.unavailable && strstr(boot.unavailable, "platform port"));
     assert(!lk_xnu_check_args((const void *)(lk_uptr)boot.args));

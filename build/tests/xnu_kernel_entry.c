@@ -33,6 +33,14 @@ static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environmen
 {
     (void)env;
     lk_u32 fid = 0x8200026a, argument = 0x74726e67;
+#ifdef LK_XNU_GUI_TEST
+    const struct lk_framebuffer *fb=env->framebuffer;
+    if(!fb || lk_adt_begin(w,"yukino-framebuffer") ||
+       lk_adt_string(w,"compatible","yukino,ram-framebuffer") ||
+       lk_adt_u64_pair(w,"reg",fb->base,fb->size) ||
+       lk_adt_property(w,"width",&fb->width,4) || lk_adt_property(w,"height",&fb->height,4) ||
+       lk_adt_property(w,"stride",&fb->stride,4) || lk_adt_property(w,"format",&fb->format,4) || lk_adt_end(w))return -1;
+#endif
 #ifdef LK_XNU_SMP_TEST
     (void)fid;(void)argument;
     return
@@ -155,7 +163,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     map.reserved[map.reserved_count++] = (struct lk_memory_range){0x5e000000, 4096};
 #endif
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
-#ifdef LK_XNU_NATIVE_VIDEO_TEST
+#if defined(LK_XNU_GUI_TEST)
+    const struct lk_framebuffer video={.base=0x5d002000,.size=1220ULL*2712*4,
+        .width=1220,.height=2712,.stride=1220*4,.format=LK_PIXEL_XRGB8888};
+    map.reserved[map.reserved_count++] = (struct lk_memory_range){video.base,video.size};
+#elif defined(LK_XNU_NATIVE_VIDEO_TEST)
     const struct lk_framebuffer video = {.base = 0x5d002000, .size = 960 * 720 * 4,
         .width = 960, .height = 720, .stride = 960 * 4, .format = LK_PIXEL_XRGB8888};
     map.reserved[map.reserved_count++] = (struct lk_memory_range){video.base, video.size};
@@ -181,8 +193,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
 #endif
     const struct lk_xnu_environment env = {.actual_ram = actual_ram,
         .random_seed = seed, .counter_frequency = lk_cpu_counter_frequency(),
-#ifdef LK_XNU_NATIVE_VIDEO_TEST
+#if defined(LK_XNU_NATIVE_VIDEO_TEST) || defined(LK_XNU_GUI_TEST)
         .framebuffer = &video,
+#endif
+#ifdef LK_XNU_GUI_TEST
+        .display_dpi=446,
 #endif
         .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp,
 #ifdef LK_DIAGNOSTIC_RNG

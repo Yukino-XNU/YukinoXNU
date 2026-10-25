@@ -55,8 +55,9 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
     struct lk_adt_writer w;
     lk_u32 method=profile->psci_method ? (lk_u32)profile->psci_method:LK_PSCI_SMC;
     if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
-        lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", profile->model) ||
-        platform_compatible(&w, profile->compatible) ||
+        lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", ios_mode(command) ? lk_ios_product:profile->model) ||
+        platform_compatible(&w, ios_mode(command) ? lk_ios_board:profile->compatible) ||
+        (ios_mode(command) && lk_adt_string(&w,"target-type",lk_ios_target)) ||
         lk_adt_begin(&w, "chosen") || lk_adt_string(&w, "boot-args", command) ||
         lk_adt_string(&w, "firmware-version", "YukinoXNU") ||
         lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||
@@ -68,6 +69,9 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         if(lk_adt_property(&w,"boot-manifest-hash",lk_ios_boot_manifest,sizeof(lk_ios_boot_manifest)) ||
            lk_adt_string(&w,"crypto-hash-method","sha2-384") ||
            lk_adt_string(&w,"system-firmware-version","YukinoXNU") ||
+           lk_adt_string(&w,"yukino-hardware-platform",profile->compatible) ||
+           lk_adt_property(&w,"chip-id",&lk_ios_chip_id,4) ||
+           lk_adt_property(&w,"unique-chip-id",&lk_ios_development_id,8) ||
            lk_adt_property(&w,"display-scale",&scale,sizeof(scale)))return -1;
     }
     if(lk_adt_begin(&w,"memory-map"))return -1;
@@ -85,10 +89,29 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         lk_adt_end(&w) || lk_adt_end(&w) || lk_adt_begin(&w, "memory") ||
         lk_adt_string(&w, "device_type", "memory") ||
         lk_adt_u64_pair(&w, "reg", boot->physical_base, boot->memory_size) || lk_adt_end(&w)) return -1;
+    /* XNU's generic ARM64 defaults are counts of Apple's 24 MHz clock.
+     * This existing ADT interface takes picoseconds; XNU converts them to the
+     * actual timebase. Keep 250/125 ms lock deadlines and a 10 us spin window.
+     * Do not disable deadlock detection or extend deadlines for emulation. */
+    const lk_u64 lock_ps=250000000000ULL,ticket_ps=125000000000ULL;
+    const lk_u64 spin_ps=10000000ULL,panic_ps=524288000000ULL;
+    if(lk_adt_begin(&w,"machine-timeouts") ||
+       lk_adt_property(&w,"lock",&lock_ps,8) ||
+       lk_adt_property(&w,"ticket-lock",&ticket_ps,8) ||
+       lk_adt_property(&w,"mutex-spin",&spin_ps,8) ||
+       lk_adt_property(&w,"lock-panic",&panic_ps,8) || lk_adt_end(&w))return -1;
     if(ios_mode(command)){
         lk_u32 no_effaceable=1;
         if(lk_adt_begin(&w,"defaults") ||
            lk_adt_property(&w,"no-effaceable-storage",&no_effaceable,4) || lk_adt_end(&w))return -1;
+        lk_u32 home=2,opposed=1;
+        if(lk_adt_begin(&w,"buttons") || lk_adt_property(&w,"home-button-type",&home,4) ||
+           lk_adt_property(&w,"opposed-power-vol-buttons",&opposed,4) || lk_adt_end(&w))return -1;
+        if(lk_adt_begin(&w,"product"))return -1;
+        for(unsigned i=0;i<sizeof(lk_ios_product_ui)/sizeof(lk_ios_product_ui[0]);++i)
+            if(lk_adt_property(&w,lk_ios_product_ui[i].name,lk_ios_product_ui[i].data,
+                               lk_ios_product_ui[i].size))return -1;
+        if(lk_adt_end(&w))return -1;
     }
     if(profile->sparse_memory){
         static unsigned char extents[LK_MEMORY_MAX_USABLE*16];
@@ -129,7 +152,9 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
     }
     if (profile->resources) {
         struct lk_xnu_io io = {0};
-        if (profile->resources(env->tree, &io) || lk_xnu_write_io(&w, &io)) return -1;
+        if (profile->resources(env->tree, &io))return -1;
+        if(ios_mode(command)){io.framebuffer=env->framebuffer;io.display_dpi=env->display_dpi;}
+        if(lk_xnu_write_io(&w,&io))return -1;
     }
     if (profile->describe && profile->describe(&w, env)) return -1;
     if (lk_adt_end(&w) || lk_adt_finish(&w, &boot->adt_size)) return -1;

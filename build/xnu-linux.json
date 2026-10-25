@@ -50,6 +50,40 @@
       "repository": "https://github.com/apple-oss-distributions/hfs.git",
       "commit": "31d5ec238dfab485e78a9a30b8b92d13e8914f03",
       "directory": "hfs-627-source"
+    },
+    "iohid": {
+      "repository": "https://github.com/apple-oss-distributions/IOHIDFamily.git",
+      "commit": "2365347f5147a1e2a46de21acd08d27fe0906e85",
+      "directory": "iohid-1915-source",
+      "files": {
+        "AppleHIDUsageTables.h": "IOHIDFamily/AppleHIDUsageTables.h",
+        "IOHIDDeviceKeys.h": "IOHIDFamily/IOHIDDeviceKeys.h",
+        "IOHIDDeviceTypes.h": "IOHIDFamily/IOHIDDeviceTypes.h",
+        "IOHIDEvent.cpp": "IOHIDFamily/IOHIDEvent.cpp",
+        "IOHIDEvent.h": "IOHIDFamily/IOHIDEvent.h",
+        "IOHIDEventData.h": "IOHIDFamily/IOHIDEventData.h",
+        "IOHIDEventFieldDefs.h": "IOHIDFamily/IOHIDEventFieldDefs.h",
+        "IOHIDEventMacroDefs.h": "IOHIDFamily/IOHIDEventMacroDefs.h",
+        "IOHIDEventServiceKeys.h": "IOHIDFamily/IOHIDEventServiceKeys.h",
+        "IOHIDEventServiceKeys_Private.h": "IOHIDFamily/IOHIDEventServiceKeys_Private.h",
+        "IOHIDEventServiceQueue.cpp": "IOHIDFamily/IOHIDEventServiceQueue.cpp",
+        "IOHIDEventServiceQueue.h": "IOHIDFamily/IOHIDEventServiceQueue.h",
+        "IOHIDEventServiceTypes.h": "IOHIDFamily/IOHIDEventServiceTypes.h",
+        "IOHIDEventServiceUserClient.cpp": "IOHIDFamily/IOHIDEventServiceUserClient.cpp",
+        "IOHIDEventServiceUserClient.h": "IOHIDFamily/IOHIDEventServiceUserClient.h",
+        "IOHIDEventStructDefs.h": "IOHIDFamily/IOHIDEventStructDefs.h",
+        "IOHIDEventTypes.h": "IOHIDFamily/IOHIDEventTypes.h",
+        "IOHIDFamilyTrace.h": "IOHIDFamily/IOHIDFamilyTrace.h",
+        "IOHIDKeys.h": "IOHIDFamily/IOHIDKeys.h",
+        "IOHIDParameter.h": "IOHIDSystem/IOKit/hidsystem/IOHIDParameter.h",
+        "IOHIDPrivateKeys.h": "IOHIDFamily/IOHIDPrivateKeys.h",
+        "IOHIDProperties.h": "IOHIDFamily/IOHIDProperties.h",
+        "IOHIDShared.h": "IOHIDSystem/IOKit/hidsystem/IOHIDShared.h",
+        "IOHIDTypes.h": "IOHIDSystem/IOKit/hidsystem/IOHIDTypes.h",
+        "IOHIDUsageTables.h": "IOHIDFamily/IOHIDUsageTables.h",
+        "IOLLEvent.h": "IOHIDSystem/IOKit/hidsystem/IOLLEvent.h",
+        "ev_keymap.h": "IOHIDSystem/IOKit/hidsystem/ev_keymap.h"
+      }
     }
   },
   "packages": [

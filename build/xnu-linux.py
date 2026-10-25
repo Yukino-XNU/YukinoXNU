@@ -61,6 +61,11 @@ def bootstrap_sources():
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
+        ROOT / "application/xnu/kernel_surface.cpp", ROOT / "application/xnu/kernel_framebuffer.cpp",
+        ROOT / "application/include/lk/xnu_surface.h", ROOT / "application/include/lk/fb_blit.h",
+        ROOT / "application/simplefb/blit.c",
+        ROOT / "application/hid/kernel_hid.cpp", ROOT / "application/hid/event_service.h",
+        ROOT / "application/hid/debug.h", ROOT / "application/hid/graphics_types.h",
         ROOT / "application/xnu/kernel_trace.c", ROOT / "application/xnu/kernel_trace_vectors.S", ROOT / "application/include/lk/xnu_trace.h",
         ROOT / "application/include/lk/xnu_trace_asm.h",
         ROOT / "application/include/lk/secure_rng.h", ROOT / "application/include/lk/smccc.h",
@@ -97,6 +102,10 @@ def hfs_patches():
     return sorted((ROOT / "platform/common/hfs/627.100.6").glob("*.patch"))
 
 
+def hid_patches():
+    return sorted((ROOT / "platform/common/iohid/1915.140.3").glob("*.patch"))
+
+
 def build_fingerprint():
     files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json", DEVICE_CONFIG]
     files += sorted(path for path in (ROOT / "build/linux").rglob("*")
@@ -105,6 +114,7 @@ def build_fingerprint():
     files += pthread_patches()
     files += crypto_patches()
     files += hfs_patches()
+    files += hid_patches()
     files += bootstrap_sources()
     value = hashlib.sha256()
     for path in files:
@@ -297,6 +307,22 @@ def stage_hfs(source, manifest):
         run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], "hfs-" + patch.stem, target)
 
 
+def stage_hid(source, manifest):
+    pin=manifest["sources"]["iohid"]
+    provider=ROOT/"build/tools"/pin["directory"]
+    target=source/"iokit/Kernel/arm/yukino_hid"
+    target.mkdir(parents=True,exist_ok=True)
+    for name,relative in pin["files"].items():
+        if Path(name).name!=name or ".." in Path(relative).parts:
+            raise ValueError("invalid HID provider path")
+        shutil.copy2(provider/relative,target/name)
+    for patch in hid_patches():
+        run(["patch","--batch","--fuzz=0","-p1","-i",patch],"iohid-"+patch.stem,target)
+    for source_name,target_name in (("event_service.h","IOHIDEventService.h"),
+                                    ("debug.h","IOHIDDebug.h"),("graphics_types.h","IOGraphicsTypes.h")):
+        shutil.copy2(ROOT/"application/hid"/source_name,target/target_name)
+
+
 def stage_sdk(manifest):
     sdk = OUT / "sdk"
     sources = {name: ROOT / "build/tools" / pin["directory"] for name, pin in manifest["sources"].items()}
@@ -344,7 +370,8 @@ def make_options(source, jobs):
     # wrappers/profile must invalidate objects just like changing the compiler.
     options["OTHER_CFLAGS"] = ("-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16] +
                               " -I" + str(ROOT / "application/include") +
-                              " -I" + str(ROOT / "platform/mediatek/MT6985/include"))
+                              " -I" + str(ROOT / "platform/mediatek/MT6985/include") +
+                              " -I" + str(source / "iokit/Kernel/arm/yukino_hid"))
     warnings = "unused-parameter missing-field-initializers unknown-warning-option deprecated-declarations unused-but-set-variable enum-enum-conversion enum-conversion reserved-identifier single-bit-bitfield-constant-conversion null-pointer-subtraction invalid-offsetof gnu-folding-constant reorder-init-list void-pointer-to-enum-cast void-pointer-to-int-cast pointer-to-int-cast sign-compare c99-designator cast-function-type-strict"
     options["WARNFLAGS_STD"] = "-Wall -Wextra -Werror " + " ".join("-Wno-" + name for name in warnings.split())
     for name in ("strip", "lipo", "libtool", "otool", "nm", "nmedit"):
@@ -416,7 +443,9 @@ def build_kernel(source, jobs):
     return kernel
 
 
-def finish(kernel, manifest):
+def finish(kernel, manifest, fingerprint):
+    if build_fingerprint()!=fingerprint:
+        raise ValueError('source changed during the build; rerun before publishing artifacts')
     checker = OUT / "check-xnu"
     run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined",
          "-I" + str(ROOT / "application/include"), ROOT / "build/check-xnu.c",
@@ -436,12 +465,12 @@ def finish(kernel, manifest):
     receipt = {"success": True, "profile": manifest["profile"], "loader_inspection": layout,
                "xnu_source": json.loads((ROOT / "xnu/source.json").read_text()),
                "manifest_sha256": digest(MANIFEST),
-               "build_fingerprint": build_fingerprint(),
+               "build_fingerprint": fingerprint,
                "bootstrap_sources": {str(path.relative_to(ROOT)): digest(path) for path in bootstrap_sources()},
                "device_config": str(DEVICE_CONFIG.relative_to(ROOT)),
                "patches": {str(path.relative_to(ROOT)): digest(path) for path in patches},
                "provider_patches": {str(path.relative_to(ROOT)): digest(path)
-                                    for path in pthread_patches() + crypto_patches() + hfs_patches()},
+                                    for path in pthread_patches() + crypto_patches() + hfs_patches() + hid_patches()},
                "compiler": subprocess.check_output([str(LLVM / "clang"), "--version"], text=True).splitlines()[0],
                "undefined_symbols": [], "hardware_boot_verified": False, "ios_boot_verified": False,
                "artifacts": {str(path.relative_to(OUT)): {"size": path.stat().st_size, "sha256": digest(path)}
@@ -476,10 +505,12 @@ def main():
         bootstrap(manifest, args.jobs)
         if args.stage == "tools":
             return
+        fingerprint = build_fingerprint()
         source = prepare_source()
         stage_pthread(source, manifest)
         stage_crypto(source, manifest)
         stage_hfs(source, manifest)
+        stage_hid(source, manifest)
         stage_sdk(manifest)
         install = TOOLS / "bin/install"
         install.unlink(missing_ok=True)
@@ -488,7 +519,7 @@ def main():
         if args.stage == "kernel":
             build_firehose(source, args.jobs, manifest)
             kernel = build_kernel(source, args.jobs)
-            finish(kernel, manifest)
+            finish(kernel, manifest, fingerprint)
 
 
 if __name__ == "__main__":
