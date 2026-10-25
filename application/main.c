@@ -479,7 +479,7 @@ static _Noreturn void main_continue(void)
 #endif
     boot_entry = (struct lk_memu_entry){.name =
 #ifdef LK_XNU_BOOTSTRAP
-        "XNU (single CPU bring-up)",
+        "XNU (native SMP)",
 #else
         "XNU",
 #endif

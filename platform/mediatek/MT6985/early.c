@@ -21,12 +21,14 @@ void lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->compatible = "mediatek,mt6985";
     profile->resources = mt6985_xnu_resources;
 #ifdef LK_XNU_BOOTSTRAP
-    profile->single_cpu = 1;
+    profile->single_cpu = 0;
+    profile->psci_method = LK_PSCI_SMC;
+    profile->sparse_memory = 1;
     profile->describe = mt6985_xnu_describe;
     profile->trace_io = mt6985_xnu_trace_io;
-    profile->unavailable = 0; /* Timer-only, single-CPU kernel bring-up. */
+    profile->unavailable = 0; /* Native PSCI SMP and GIC timers. */
 #else
-    profile->unavailable = "MT6985 XNU: select the single-CPU bring-up build";
+    profile->unavailable = "MT6985 XNU: select the native bring-up build";
 #endif
 }
 

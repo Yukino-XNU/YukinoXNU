@@ -5,3 +5,5 @@
 void yukino_gic_init(void);
 void yukino_gic_selftest(void);
 void yukino_send_self_ipi(void);
+
+void yukino_send_ipi(unsigned long long affinity);

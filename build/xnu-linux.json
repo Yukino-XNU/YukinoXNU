@@ -114,12 +114,15 @@
     "paravirtual_ticket_locks": false,
     "timer_interrupt_route": "GICv3 non-secure Group1 IRQ, virtual timer INTID27",
     "external_irq_dispatch": false,
-    "ipi_dispatch": false,
+    "ipi_dispatch": true,
     "corecrypto_provider": false,
     "bootstrap_random_source": "explicit MT6985 secure-firmware TRNG, otherwise ARM64 FEAT_RNG RNDRRS; bounded stateless hardware output",
     "image4_provider": false,
     "amfi_provider": false,
     "trust_cache_without_providers": "unavailable; loads not supported, queries not found, zero capabilities",
-    "native_video_font": "native iso_font, 12x24 default; vc-font-height=16/24/32"
+    "native_video_font": "native iso_font, 12x24 default; vc-font-height=16/24/32",
+    "cpu_startup": "native PSCI CPU_ON and affinity-targeted GICv3 SGIs; homogeneous SMP",
+    "memory_ownership": "hardware capacity clamp with explicit usable extents and retired reserved-hole descriptors",
+    "ios_executable_policy": "explicit iOS mode: native signed root executables, XML entitlements and native page hashes; pinned shared cache; no Apple CMS/Image4 authentication"
   }
 }

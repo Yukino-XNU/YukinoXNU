@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('image', type=Path)
-    p.add_argument('--firmware', type=Path, required=True)
+    p.add_argument('--firmware', type=Path, help='EL3 fixture; omit for QEMU native HVC PSCI/RNDRRS')
+    p.add_argument('--cpus', type=int, choices=range(1, 17), default=1)
+    p.add_argument('--ram', choices=('512M', '12G', '16G'))
     p.add_argument('--disk', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--read-only', action='store_true')
@@ -43,14 +45,19 @@ def main():
     env['TMPDIR'] = str(args.output.resolve())
     report = {'passed': False, 'hardware_tested': False, 'apple_launchd_started': False,
               'input_disk_modified': False, 'working_disk': str(disk), 'read_only': args.read_only,
-              'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest()}
-    command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization=on,secure=on', '-cpu', 'max',
-               '-m', '16G' if args.high_ram else '512M', '-smp', '1', '-display', 'none', '-monitor', 'none',
-               '-serial', 'stdio', '-nic', 'none', '-no-reboot', '-bios', str(args.firmware.resolve()),
+              'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest(),
+              'requested_cpus': args.cpus, 'ram': args.ram or ('16G' if args.high_ram else '512M')}
+    command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization='+('on,secure=on' if args.firmware else 'off'), '-cpu', 'max',
+               '-m', report['ram'], '-smp', str(args.cpus), '-display', 'none', '-monitor', 'none',
+               '-serial', 'stdio', '-nic', 'none', '-no-reboot',
                '-global', 'virtio-mmio.force-legacy=false',
                '-drive', f'file={disk},if=none,id=iosroot,format=raw,readonly={"on" if args.read_only else "off"}',
-               '-device', 'virtio-blk-device,drive=iosroot', '-device',
-               f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
+               '-device', 'virtio-blk-device,drive=iosroot']
+    if args.firmware:
+        command += ['-bios', str(args.firmware.resolve()), '-device',
+                    f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
+    else:
+        command += ['-kernel', str(args.image.resolve())]
     output = bytearray()
     beats = []
     with (args.output/'kernel.log').open('wb') as log, subprocess.Popen(
@@ -85,11 +92,21 @@ def main():
             report['shared_cache_parts_attempted'] = len(set(re.findall(
                 rb"map\([^\r\n]*:'(dyld_shared_cache_arm64[^']*)'\)", output)))
             report['kernel_panicked'] = b'panic(cpu' in output
+            report['smp_online_verified'] = f'XNU SMP online={args.cpus}/{args.cpus}'.encode() in output
+            report['scheduler_all_cpus_verified'] = f'XNU scheduler visited={args.cpus}/{args.cpus}'.encode() in output
+            ram = re.search(rb'RAM usable=(\d+) MiB span=(\d+) MiB ranges=(\d+)', output)
+            if ram:
+                report['usable_ram_mib'], report['ram_span_mib'], report['usable_ranges'] = map(int, ram.groups())
+            if args.cpus>1 and args.ram in ('12G','16G'):
+                capacity = int(args.ram[:-1])*1024
+                if not ram or not capacity-512 < report['usable_ram_mib'] <= report['ram_span_mib'] <= capacity:
+                    raise ValueError('full RAM/capacity clamp checks failed; see kernel.log')
             if args.observe:
                 report['observation_only'] = True
                 print('Captured native block-root/userland diagnostics; see kernel.log')
             else:
                 if (not report['native_block_root_mounted'] or report['kernel_panicked'] or len(beats)<2 or
+                        (args.cpus>1 and (not report['smp_online_verified'] or not report['scheduler_all_cpus_verified'])) or
                         b'Yukino init: EL0 PID 1 console ready' not in output):
                     raise ValueError('native disk PID 1 did not complete; see kernel.log')
                 if args.expect_write and b'Yukino init: native block write/read/fullsync passed' not in output:

@@ -42,7 +42,7 @@ include $(PLATFORM_CONFIG)
 LK_XNU_BOOTSTRAP ?= 0
 ifeq ($(LK_XNU_BOOTSTRAP),1)
 ifneq ($(DEVICE),corot)
-$(error The single-CPU XNU hardware bring-up profile is only available for corot)
+$(error The native XNU hardware bring-up profile is only available for corot)
 endif
 ifneq ($(DIAGNOSTIC),ramoops-display)
 $(error XNU hardware bring-up requires the inherited display profile)
@@ -70,6 +70,16 @@ DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-rng-test
 MODULE_SOURCES_RNG := application/entropy/secure_probe.c
 else ifneq ($(LK_RNG_TEST),0)
 $(error LK_RNG_TEST must be 0 or 1)
+endif
+LK_XNU_SMP_TEST ?= 0
+ifeq ($(LK_XNU_SMP_TEST),1)
+ifneq ($(DEVICE),qemu-virt)
+$(error LK_XNU_SMP_TEST is a QEMU-only fixture)
+endif
+DIAGNOSTIC_FLAGS += -DLK_XNU_SMP_TEST
+DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-smp-test
+else ifneq ($(LK_XNU_SMP_TEST),0)
+$(error LK_XNU_SMP_TEST must be 0 or 1)
 endif
 MODULE_SOURCES :=
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
@@ -140,7 +150,7 @@ XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
 xnu-ufs-payload:
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=1 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION)" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:

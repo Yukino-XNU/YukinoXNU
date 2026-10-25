@@ -8,11 +8,11 @@
 #include <lk/xnu.h>
 #include <lk/xnu_payload.h>
 #include <lk/endian.h>
-#ifdef LK_DIAGNOSTIC_RNG
+#if defined(LK_DIAGNOSTIC_RNG) || defined(LK_XNU_SMP_TEST)
 #include <lk/secure_rng.h>
 #include <lk/adt.h>
 #include <lk/xnu_trace.h>
-static void trace_callback(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
+static void __attribute__((unused)) trace_callback(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
 {
     if (stage >= 0x100) {
         char text[] = {(char)stage, 0}; lk_puts(text); return;
@@ -24,7 +24,7 @@ static void trace_callback(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
     }
     lk_puts("\n");
 }
-static int trace_io(const struct lk_fdt *tree, struct lk_memory_range *io)
+static int __attribute__((unused)) trace_io(const struct lk_fdt *tree, struct lk_memory_range *io)
 {
     (void)tree; *io = (struct lk_memory_range){0x08000000, 0x02000000}; return 0;
 }
@@ -33,10 +33,15 @@ static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environmen
 {
     (void)env;
     lk_u32 fid = 0x8200026a, argument = 0x74726e67;
+#ifdef LK_XNU_SMP_TEST
+    (void)fid;(void)argument;
+    return
+#else
     return lk_adt_begin(w, "yukino-entropy") ||
         lk_adt_string(w, "compatible", "mediatek,mt6985-sec-rng") ||
         lk_adt_property(w, "method-fid", &fid, 4) ||
         lk_adt_property(w, "argument", &argument, 4) || lk_adt_end(w) ||
+#endif
         lk_adt_begin(w,"yukino-storage") ||
         lk_adt_string(w,"compatible","qemu,virtio-blk-mmio") ||
         lk_adt_u64_pair(w,"reg",0x0a000000,0x4000) || lk_adt_end(w);
@@ -56,6 +61,7 @@ static struct lk_memu menu;
 /* Test-only QEMU model selection; not a production hardware inventory path.
  * The runner explicitly requests either 512M or 16G and checks this marker. */
 static int high_ram_fixture;
+static lk_u64 fixture_ram_size;
 static int map_collision_fixture;
 static int model(const struct lk_fdt_event *e, void *unused)
 {
@@ -68,8 +74,9 @@ static int model(const struct lk_fdt_event *e, void *unused)
         memory = *a == *b;
     } else if (memory && e->type == LK_FDT_PROPERTY && e->size == 16 &&
                e->name[0]=='r' && e->name[1]=='e' && e->name[2]=='g' && !e->name[3]) {
+        fixture_ram_size=(lk_u64)lk_read_be32(e->value+8)<<32|lk_read_be32(e->value+12);
         high_ram_fixture = lk_read_be32(e->value)==0 && lk_read_be32(e->value+4)==0x40000000 &&
-                           lk_read_be32(e->value+8)==4 && lk_read_be32(e->value+12)==0;
+                           (fixture_ram_size==12ULL*1024*1024*1024 || fixture_ram_size==16ULL*1024*1024*1024);
         map_collision_fixture = lk_read_be32(e->value)==0 && lk_read_be32(e->value+4)==0x40000000 &&
                                 lk_read_be32(e->value+8)==0 && lk_read_be32(e->value+12)==0x40000000;
     }
@@ -93,6 +100,10 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->describe = firmware_tree;
     profile->single_cpu = 1;
     profile->trace_io = trace_io;
+#endif
+#ifdef LK_XNU_SMP_TEST
+    profile->single_cpu=0;profile->psci_method=LK_PSCI_HVC;profile->sparse_memory=1;
+    profile->describe=firmware_tree;
 #endif
 }
 static _Noreturn void blocked(const char *reason)
@@ -124,11 +135,21 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     map.reserved_count = 2;
     lk_u64 actual_ram = (map_collision_fixture ? 1024ULL : 512ULL) * 1024 * 1024;
     if (high_ram_fixture) {
-        actual_ram = 16ULL * 1024 * 1024 * 1024;
+        actual_ram = fixture_ram_size;
+#ifdef LK_XNU_SMP_TEST
+        /* A stale 16G FDT ceiling must be clamped to the selected 12G/16G
+         * hardware-inventory fixture before publishing any usable range. */
+        map.banks[0].size=16ULL*1024*1024*1024;
+        map.reserved[map.reserved_count++]=(struct lk_memory_range){0x48000000,32*1024*1024};
+        map.reserved[map.reserved_count++]=(struct lk_memory_range){0x80000000,32*1024*1024};
+        map.reserved[map.reserved_count++]=(struct lk_memory_range){0x240000000,32*1024*1024};
+        lk_puts("YukinoXNU: QEMU full-RAM fixture, three excluded memory holes\n");
+#else
         /* Match the first usable captured corot range, including its end gap. */
         map.banks[1] = (struct lk_memory_range){0x140000000, 0xffffe000}; map.bank_count = 2;
         map.reserved[map.reserved_count++] = map.banks[0];
         lk_puts("YukinoXNU: QEMU high-RAM fixture, XNU window above 4 GiB\n");
+#endif
     }
 #ifdef LK_DIAGNOSTIC_RNG
     map.reserved[map.reserved_count++] = (struct lk_memory_range){0x5e000000, 4096};
@@ -145,6 +166,10 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     config.conduit = LK_PSCI_SMC;
     struct lk_secure_rng_config rng = {0x8200026a, 0x74726e67};
     if (lk_secure_rng_configure(&rng)) blocked("firmware fixture configuration");
+#endif
+#ifdef LK_XNU_SMP_TEST
+    config.count=8;config.conduit=LK_PSCI_HVC;
+    for(unsigned i=0;i<8;++i)config.affinity[i]=i;
 #endif
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
     unsigned char seed[LK_ENTROPY_SEED_SIZE];

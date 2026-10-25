@@ -54,6 +54,8 @@ struct lk_xnu_profile {
     int (*resources)(const struct lk_fdt *, struct lk_xnu_io *);
     /* LK still confirms every other CPU OFF before a single-CPU handoff. */
     int single_cpu;
+    int psci_method; /* LK_PSCI_SMC/HVC; transport is a platform property. */
+    int sparse_memory; /* Export checked usable extents across reserved holes. */
     int (*describe)(struct lk_adt_writer *, const struct lk_xnu_environment *);
     int (*trace_io)(const struct lk_fdt *, struct lk_memory_range *);
 };

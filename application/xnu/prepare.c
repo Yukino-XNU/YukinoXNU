@@ -36,9 +36,10 @@ static int platform_compatible(struct lk_adt_writer *w, const char *primary)
 
 static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
                   const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env,
-                  lk_u64 dram_base, const char *command)
+                  lk_u64 dram_base, const char *command, const struct lk_memory_map *map)
 {
     struct lk_adt_writer w;
+    lk_u32 method=profile->psci_method ? (lk_u32)profile->psci_method:LK_PSCI_SMC;
     if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
         lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", profile->model) ||
         platform_compatible(&w, profile->compatible) ||
@@ -46,6 +47,7 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         lk_adt_string(&w, "firmware-version", "YukinoXNU") ||
         lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||
         lk_adt_property(&w, "dram-size", &env->actual_ram, sizeof(env->actual_ram)) ||
+        lk_adt_property(&w, "psci-method", &method, sizeof(method)) ||
         (env->random_seed && lk_adt_property(&w, "random-seed", env->random_seed, 64)) ||
         lk_adt_begin(&w, "memory-map")) return -1;
     for (lk_u32 i = 0; i < image->count; ++i) {
@@ -62,6 +64,22 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         lk_adt_end(&w) || lk_adt_end(&w) || lk_adt_begin(&w, "memory") ||
         lk_adt_string(&w, "device_type", "memory") ||
         lk_adt_u64_pair(&w, "reg", boot->physical_base, boot->memory_size) || lk_adt_end(&w)) return -1;
+    if(profile->sparse_memory){
+        static unsigned char extents[LK_MEMORY_MAX_USABLE*16];
+        lk_u32 count=0;
+        lk_u64 limit=boot->physical_base+boot->memory_size;
+        for(lk_u32 i=0;i<map->usable_count;++i){
+            lk_u64 begin=map->usable[i].base,end=begin+map->usable[i].size;
+            if(begin<boot->physical_base)begin=boot->physical_base;
+            if(end>limit)end=limit;
+            begin=(begin+LK_XNU_PAGE_SIZE-1)&~(LK_XNU_PAGE_SIZE-1);
+            end&=~(LK_XNU_PAGE_SIZE-1);
+            if(begin>=end)continue;
+            put64(extents+count*16,begin);put64(extents+count*16+8,end-begin);++count;
+        }
+        if(!count || lk_adt_begin(&w,"yukino-memory") ||
+           lk_adt_property(&w,"usable-ranges",extents,count*16) || lk_adt_end(&w))return -1;
+    }
     if (env->smp && env->smp->requested && env->smp->requested <= LK_SMP_MAX_CPUS) {
         if (lk_adt_begin(&w, "cpus")) return -1;
         for (lk_u32 i = 0; i < env->smp->requested; ++i) {
@@ -71,10 +89,12 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
             if (i >= 10) name[at++] = '1';
             name[at++] = '0' + i % 10; name[at] = 0;
             unsigned char affinity[8], midr[8];
+            lk_u32 core=i,die=0;
             put64(affinity, lk_smp_cpus[i].target); put64(midr, lk_smp_cpus[i].midr);
             if (lk_adt_begin(&w, name) || lk_adt_string(&w, "device_type", "cpu") ||
                 lk_adt_string(&w, "compatible", "arm,armv8") ||
                 lk_adt_property(&w, "reg", affinity, 8) || lk_adt_property(&w, "midr", midr, 8) ||
+                lk_adt_property(&w,"cluster-core-id",&core,4) || lk_adt_property(&w,"die-cluster-id",&die,4) ||
                 lk_adt_property(&w, "timebase-frequency", &env->counter_frequency, 4) ||
                 lk_adt_string(&w, "state", lk_smp_cpus[i].target == env->boot_affinity ? "running" : "halted") ||
                 lk_adt_end(&w)) return -1;
@@ -143,17 +163,30 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         if (!one) { blocked(boot, LK_XNU_UNSUPPORTED, "XNU bring-up requires cpus=1"); return; }
     }
     lk_u64 tail = LK_XNU_METADATA_SIZE + ((payload.ramdisk_size + LK_XNU_PAGE_SIZE - 1) & ~(LK_XNU_PAGE_SIZE - 1));
+    if(!env || !env->actual_ram){blocked(boot,LK_XNU_HANDOFF_MISSING,"Hardware RAM size unavailable");return;}
+    lk_u64 dram_base=map->banks[0].base;
+    for(lk_u32 i=1;i<map->bank_count;++i)if(map->banks[i].base<dram_base)dram_base=map->banks[i].base;
+    if(env->actual_ram>~(lk_u64)0-dram_base){blocked(boot,LK_XNU_INVALID,"Hardware RAM size overflow");return;}
+    lk_u64 hardware_end=dram_base+env->actual_ram;
     lk_u64 base, window = 0;
     lk_u64 minimum_window = (image.size + tail + 16 * 1024 * 1024 + LK_XNU_BASE_ALIGN - 1) & ~(LK_XNU_BASE_ALIGN - 1);
-    if (lk_memory_find(map, minimum_window, LK_XNU_BASE_ALIGN, LK_XNU_BASE_ALIGN, ~(lk_u64)0, &base)) {
+    if (lk_memory_find(map, minimum_window, LK_XNU_BASE_ALIGN, LK_XNU_BASE_ALIGN, hardware_end, &base)) {
         blocked(boot, LK_XNU_NO_MEMORY, "No safe RAM range for XNU and boot data"); return;
     }
-    /* Expose one uninterrupted usable window, never RAM across firmware
-     * carveouts, the old loader, FDT/initrd or display buffers. memSizeActual
-     * separately comes from the hardware inventory, not this ownership map. */
+    /* Default profiles use one contiguous range. Sparse profiles describe
+     * the larger aperture plus explicit usable extents; native pmap retires
+     * its reserved holes. memSizeActual is always the hardware inventory. */
     for (lk_u32 i = 0; i < map->usable_count; ++i)
         if (lk_memory_range_contains(&map->usable[i], &(struct lk_memory_range){base, image.size + tail}))
             window = map->usable[i].base + map->usable[i].size - base;
+    if(profile.sparse_memory){
+        for(lk_u32 i=0;i<map->usable_count;++i){
+            lk_u64 end=map->usable[i].base+map->usable[i].size;
+            if(end>hardware_end)end=hardware_end;
+            if(end>base && end-base>window)window=end-base;
+        }
+    }
+    if(window>hardware_end-base)window=hardware_end-base;
     if (window > ~(lk_u64)0 - image.virtual_base) window = ~(lk_u64)0 - image.virtual_base;
     window &= ~(LK_XNU_BASE_ALIGN - 1);
     if (window < image.size + tail) { blocked(boot, LK_XNU_NO_MEMORY, "XNU virtual memory window overflow"); return; }
@@ -168,11 +201,7 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
         boot->ramdisk = boot->stack_top;
         memcpy((void *)(lk_uptr)boot->ramdisk, payload.ramdisk, payload.ramdisk_size);
     }
-    if (!env || !env->actual_ram) { blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU loaded; hardware RAM size unavailable"); return; }
-    lk_u64 dram_base = map->banks[0].base;
-    for (lk_u32 i = 1; i < map->bank_count; ++i)
-        if (map->banks[i].base < dram_base) dram_base = map->banks[i].base;
-    if (tree(boot, &image, &profile, env, dram_base, payload.command_line)) {
+    if (tree(boot, &image, &profile, env, dram_base, payload.command_line, map)) {
         blocked(boot, LK_XNU_INVALID, "XNU Apple device tree construction failed"); return;
     }
     struct lk_xnu_args_input args_input = {
@@ -185,7 +214,10 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
     }
-    if (env->trace) {
+    /* Sparse RAM apertures can contain the reserved display in their physical
+     * span. Keep bootstrap identity-TTE collision checks intact; the native
+     * vc console takes over after arm_vm_init without a retained LK capsule. */
+    if (env->trace && !profile.sparse_memory) {
         struct lk_xnu_trace_config trace = *env->trace;
         if (!profile.trace_io || profile.trace_io(env->tree, &trace.io) ||
             lk_xnu_trace_build((void *)(lk_uptr)(boot->args + LK_XNU_TRACE_OFFSET), &trace, map,

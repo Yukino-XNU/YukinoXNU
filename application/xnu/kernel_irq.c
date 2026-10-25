@@ -43,9 +43,8 @@ void yukino_gic_init(void)
     if (stage) panic("YukinoXNU: Group1 timer setup failed stage=%d", stage);
 }
 
-void yukino_send_self_ipi(void)
+void yukino_send_ipi(unsigned long long affinity)
 {
-    uint64_t affinity = __builtin_arm_rsr64("MPIDR_EL1");
     unsigned aff0 = affinity & 255;
     if (aff0 >= 16) panic("YukinoXNU: SGI range selector unsupported");
     uint64_t target = (((affinity >> 32) & 255) << 48) |
@@ -55,6 +54,9 @@ void yukino_send_self_ipi(void)
     __builtin_arm_wsr64("ICC_SGI1R_EL1", target);
     __builtin_arm_isb(ISB_SY);
 }
+
+void yukino_send_self_ipi(void)
+{ yukino_send_ipi(__builtin_arm_rsr64("MPIDR_EL1")); }
 
 void yukino_gic_selftest(void)
 {
