@@ -8,7 +8,8 @@ int lk_ufs_uic(const struct lk_dma_io *io,lk_u32 command,lk_u32 argument,lk_u32 
     if(!out)return LK_BLOCK_INVALID;
     memset(out,0,sizeof(*out));out->command=command;out->argument=argument;
     if(!io || !io->read32 || !io->write32 || !io->time_us)return LK_BLOCK_INVALID;
-    if(command!=1 && command!=2 && command!=0x16 && command!=0x18)return LK_BLOCK_UNSUPPORTED;
+    if(command!=1 && command!=2 && command!=3 && command!=4 && command!=0x16 && command!=0x18)return LK_BLOCK_UNSUPPORTED;
+    int power=command==2 && (argument>>16)==0x1571;
     if(io->read32(io->context,0x34)!=1 || io->read32(io->context,0x30)==0xffffffffU || io->read32(io->context,0x58) ||
         io->read32(io->context,0x78))return LK_BLOCK_BUSY;
     /* Never steal another owner's UIC completion. The caller first quiesces IE. */
@@ -16,7 +17,7 @@ int lk_ufs_uic(const struct lk_dma_io *io,lk_u32 command,lk_u32 argument,lk_u32 
     lk_u64 start=io->time_us(io->context);
     while(!(io->read32(io->context,0x30)&8))
         if(io->time_us(io->context)-start>=UIC_TIMEOUT_US)return LK_BLOCK_TIMEOUT;
-    lk_u32 complete=0x400U|(command==0x18 ? 0x20U:0);
+    lk_u32 complete=0x400U|(command==0x18 ? 0x20U:power ? 0x10U:0);
     if(io->read32(io->context,0x20)&0x70884U)return LK_BLOCK_IO;
     io->write32(io->context,0x20,complete);
     io->write32(io->context,0x94,argument);
@@ -42,12 +43,15 @@ int lk_ufs_uic(const struct lk_dma_io *io,lk_u32 command,lk_u32 argument,lk_u32 
             }
         }
         if(fatal){error=LK_BLOCK_IO;break;}
+        if(power && (out->interrupts&0x400) && (io->read32(io->context,0x98)&255)){
+            error=LK_BLOCK_IO;break;
+        }
         if((out->interrupts&complete)==complete)break;
         if(io->time_us(io->context)-start>=UIC_TIMEOUT_US){error=LK_BLOCK_TIMEOUT;break;}
     }
     out->result=io->read32(io->context,0x98)&255;
     out->value=io->read32(io->context,0x9c);
-    if(!error && (out->result || (command==0x18 && ((out->status>>8)&7)!=1)))error=LK_BLOCK_IO;
+    if(!error && (out->result || ((command==0x18 || power) && ((out->status>>8)&7)!=1)))error=LK_BLOCK_IO;
     /* Preserve error bits for the diagnostic path. */
     io->write32(io->context,0x20,out->interrupts&complete);
     return error;

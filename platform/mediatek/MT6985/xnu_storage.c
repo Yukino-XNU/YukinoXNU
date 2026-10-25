@@ -35,3 +35,5 @@ int lk_xnu_platform_ufs_prepare(const struct lk_dma_io *io,lk_u64 (*map)(lk_u64,
     struct lk_dma_io p={.context=(void *)(lk_uptr)pdn,.read32=power_read,.write32=power_write};
     return mt6985_ufs_prepare(io,&a,&p,state,recover);
 }
+int lk_xnu_platform_ufs_power(const struct lk_dma_io *io,struct lk_ufs_power_state *state,unsigned gear)
+{return mt6985_ufs_power(io,state,gear);}

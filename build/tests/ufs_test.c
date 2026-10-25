@@ -23,6 +23,7 @@ struct model {
     int media_enabled,flush_failure,write16_illegal;
     unsigned char pending_sense[18];
     int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished,task_stop_hang;
+    lk_u32 pa[2][256];unsigned power_changes;int power_hang,power_bad_status;
 };
 static struct model *firmware_model;
 int lk_smccc_smc64(lk_u32 fid,lk_u64 command,lk_u64 a,lk_u64 b,struct lk_smc_result *out)
@@ -83,9 +84,16 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
         m->regs[0x98/4]=m->uic_result;
         if(m->uic_fatal){m->regs[0x20/4]|=4;return;}
         unsigned attr=m->regs[0x94/4]>>16;
-        if(n==1)m->regs[0x9c/4]=attr==0xd0a6 ? m->savepower:attr==0xd0a1 ? m->debugclock:0;
-        if(n==2){if(attr==0xd0a6)m->savepower=m->regs[0x9c/4];
-            if(attr==0xd0a1)m->debugclock=m->regs[0x9c/4];}
+        if(n==1 || n==3)m->regs[0x9c/4]=attr>=0x1500 && attr<0x1600 ? m->pa[n==3][attr-0x1500]:
+            attr==0xd0a6 ? m->savepower:attr==0xd0a1 ? m->debugclock:0;
+        if(n==2 || n==4){if(attr==0xd0a6)m->savepower=m->regs[0x9c/4];
+            if(attr==0xd0a1)m->debugclock=m->regs[0x9c/4];
+            if(attr>=0x1500 && attr<0x1600)m->pa[n==4][attr-0x1500]=m->regs[0x9c/4];
+            if(n==2 && attr==0x1571){++m->power_changes;
+                if(!m->power_hang)m->regs[0x20/4]|=0x10;
+                if(m->power_bad_status)m->regs[0x30/4]=0x20f;
+            }
+        }
         if(n==0x16){
             ++m->startups;
             if(m->startup_error_up){
@@ -331,6 +339,8 @@ static void scsi_tests(struct model *m)
     io=fixture(m);assert(!lk_ufs_open_inherited(&h,&io));m->cap16_illegal=1;m->read16_illegal=1;
     assert(!lk_ufs_device_open(&h,2,&dev,&disk) && disk.count==0x200000 && disk.size==4096);
     unsigned char data[4096];assert(!disk.read(disk.context,123,1,data) && data[0]==123);
+    unsigned cached=m->commands;
+    assert(dev.read10 && !disk.read(disk.context,124,1,data) && data[0]==124 && m->commands==cached+1);
     assert(lk_ufs_device_open(&h,1,&dev,&disk)==LK_BLOCK_IO && h.ready && h.sense_key==5 && h.asc==0x25);
 }
 static void write_tests(struct model *m)
@@ -352,7 +362,8 @@ static void write_tests(struct model *m)
     assert(!memcmp(m->stable+17*4096,data,257*4096));
     assert(m->media[16*4096-1]==0xa5 && m->media[528*4096]==0xa5);
     m->write16_illegal=1;assert(!disk.write(disk.context,16,1,data));m->write16_illegal=0;
-    data[0]^=1;assert(!disk.write(disk.context,16,1,data));m->flush_failure=1;
+    before=m->commands;assert(dev.write10);
+    data[0]^=1;assert(!disk.write(disk.context,16,1,data) && m->commands==before+1);m->flush_failure=1;
     assert(disk.flush(disk.context)==LK_BLOCK_IO && h.ready && m->stable[16*4096]==0xa5);
     m->flush_failure=0;assert(!disk.flush(disk.context) && m->stable[16*4096]==data[0]);
     unsigned char forbidden[16]={0x42};before=m->commands;
@@ -361,6 +372,34 @@ static void write_tests(struct model *m)
     assert(disk.write(disk.context,16,1,data)==LK_BLOCK_TIMEOUT && !h.ready && m->commands==before+1);
     assert(disk.write(disk.context,16,1,data) && m->commands==before+1);
     free(data);free(back);
+}
+static struct lk_dma_io power_fixture(struct model *m)
+{
+    struct lk_dma_io io=fixture(m);
+    m->pa[0][0x71]=0x22;m->pa[0][0x87]=5;m->pa[1][0x87]=4;
+    m->pa[0][0x61]=m->pa[0][0x81]=2;
+    return io;
+}
+static void power_tests(struct model *m)
+{
+    struct lk_ufs_power_state state;struct lk_dma_io io=power_fixture(m);
+    assert(!mt6985_ufs_power(&io,&state,3));
+    assert(state.before==0x22 && state.mode==0x11 && state.stage==6 && state.changed &&
+        state.rx_gear==3 && state.tx_gear==3 && state.rx_lanes==2 && state.tx_lanes==2 &&
+        state.hs_series==2 && m->power_changes==2 && m->pa[0][0xd4]==3);
+    assert(m->pa[0][0x52]==0x48 && m->pa[1][0x56]==0x48);
+    io=power_fixture(m);assert(!mt6985_ufs_power(&io,&state,5));
+    assert(state.tx_gear==4 && state.rx_gear==4 && m->pa[0][0xd4]==1);
+    io=power_fixture(m);m->pa[1][0x87]=1;
+    assert(!mt6985_ufs_power(&io,&state,3) && state.tx_gear==1);
+    io=power_fixture(m);m->pa[1][0x87]=0;
+    assert(mt6985_ufs_power(&io,&state,3)==LK_BLOCK_UNSUPPORTED && !state.changed && !m->power_changes);
+    io=power_fixture(m);m->power_hang=1;
+    assert(mt6985_ufs_power(&io,&state,3)==LK_BLOCK_TIMEOUT && state.changed && m->ticks>=500000);
+    io=power_fixture(m);m->power_bad_status=1;
+    assert(mt6985_ufs_power(&io,&state,3)==LK_BLOCK_IO && state.changed);
+    assert(mt6985_ufs_power(&io,&state,0)==LK_BLOCK_INVALID);
+    puts("MT6985 HS negotiation: advertised gear/lane limits, FASTAUTO -> FAST, peer sync, asynchronous power completion and failure guards passed");
 }
 int main(void)
 {
@@ -410,7 +449,7 @@ int main(void)
     m.regs[0x28/4]=1;
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
-    link_tests(&m);scsi_tests(&m);write_tests(&m);
+    link_tests(&m);scsi_tests(&m);write_tests(&m);power_tests(&m);
     free(data);free(m.dma);free(m.device_dma);free(m.media);free(m.stable);
     puts("UFS DMA/ownership, MT6985 cold probe, SCSI response/sense formats, unit attention/readiness retries, request-sense, power activation, bounded writes/cache persistence and read-only default tests passed");
 }

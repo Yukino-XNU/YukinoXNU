@@ -156,9 +156,17 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
     if(count)sync(h,DATA,count,0);
     h->stage=5;wr(h,0x58,1);
     lk_u64 start=h->io.time_us(h->io.context);
+    unsigned polls=0;
     while(rd(h,0x58)&1){
-        if(h->io.time_us(h->io.context)-start>=h->timeout_us){h->ready=0;return LK_BLOCK_TIMEOUT;}
-        if(rd(h,0x20)&FATAL_IS){h->ready=0;return LK_BLOCK_IO;}
+        /* Completion remains checked on every iteration. Slow timer/status
+         * reads are only needed periodically; completion also checks FATAL_IS. */
+        if((++polls&31U)==0){
+            if(h->io.time_us(h->io.context)-start>=h->timeout_us){h->ready=0;return LK_BLOCK_TIMEOUT;}
+            if(rd(h,0x20)&FATAL_IS){h->ready=0;return LK_BLOCK_IO;}
+        }
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
     }
     sync(h,0,32,1);sync(h,RESPONSE,512,1);
     if(count && !data_out)sync(h,DATA,count,1);

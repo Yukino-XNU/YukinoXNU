@@ -17,6 +17,7 @@
 #include <libkern/libkern.h>
 #include <lk/virtio_block.h>
 #include <lk/ufs.h>
+#include <lk/block_cache.h>
 #include <lk/xnu_storage.h>
 #include <arm/caches_internal.h>
 
@@ -27,6 +28,8 @@ int yukino_storage_rootdev(dev_t *);
 
 static struct {
     vm_offset_t regs, allocation;
+    vm_offset_t read_cache_memory;
+    struct lk_block_cache read_cache;
     struct lk_virtio_block virtio;
     struct lk_ufs_host ufs;
     struct lk_ufs_device_info ufs_info;
@@ -80,12 +83,21 @@ static void coherent_sync(void *context, lk_u32 offset, lk_u32 size, int cpu)
 }
 static void ufs_sync(void *context, lk_u32 offset, lk_u32 size, int cpu)
 {
-    (void)context; (void)cpu;
-    /* VMAPPLE inherits __ARM_COHERENT_IO__: flush_dcache64 is only a DSB.
-     * Physical UFS needs actual PoC maintenance. The generic ARM64 worker
-     * uses DC CIVAC on the CPU's mapped VA, followed by DSB SY. The entire
-     * DMA allocation is driver-owned and has no CPU writes while in flight. */
-    if (size) FlushPoC_DcacheRegion(storage.allocation+offset,size);
+    (void)context;
+    if(offset>LK_UFS_DMA_BYTES || size>LK_UFS_DMA_BYTES-offset)
+        panic("YukinoXNU: UFS cache range outside owned allocation");
+    /* The whole allocation, including partial edge cache lines, is exclusively
+     * owned by this serialized queue. CPU never writes it while DMA runs.
+     * Publish CPU writes with CVAC; after completion discard stale CPU lines
+     * with IVAC. CIVAC after device writes needlessly writes back old data. */
+    uint64_t ctr=__builtin_arm_rsr64("CTR_EL0");
+    uintptr_t line=4ULL<<((ctr>>16)&15),begin=(storage.allocation+offset)&~(line-1);
+    uintptr_t end=storage.allocation+offset+size;
+    for(uintptr_t at=begin;size && at<end;at+=line){
+        if(cpu)__asm__ volatile("dc ivac, %0" :: "r"(at):"memory");
+        else __asm__ volatile("dc cvac, %0" :: "r"(at):"memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 static int partition_read(void *context,lk_u64 lba,lk_u32 count,void *out)
 {
@@ -248,6 +260,17 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
         if(!error)error=lk_ufs_nop(&storage.ufs);
         if(!error && link.restarted)error=lk_ufs_device_init(&storage.ufs);
         if(!error)error=lk_ufs_read_device_info(&storage.ufs,&storage.ufs_info);
+        int gear=3;
+        PE_parse_boot_argn("yukino-ufs-gear",&gear,sizeof(gear));
+        if(gear<0 || gear>5)return EINVAL;
+        if(!error && !attempt && gear){
+            struct lk_ufs_power_state power;
+            error=lk_xnu_platform_ufs_power(io,&power,(unsigned)gear);
+            printf("YukinoXNU: UFS power status=%d stage=%u mode=0x%x->0x%x RX=G%ux%u TX=G%ux%u HS-series=%u\n",
+                error,power.stage,power.before,power.mode,power.rx_gear,power.rx_lanes,
+                power.tx_gear,power.tx_lanes,power.hs_series);
+            if(error==LK_BLOCK_UNSUPPORTED && !power.changed)error=0;
+        }
         if(!error){
             printf("YukinoXNU: UFS device spec=0x%x manufacturer=0x%x LUs=%u enabled=0x%x\n",
                 storage.ufs_info.spec_version,storage.ufs_info.manufacturer,
@@ -421,6 +444,14 @@ static int initialize(void)
     if (virtio) error=native_error(lk_virtio_block_open(&storage.virtio,&io,&storage.disk));
     else error=initialize_ufs(node,compatible,reg,&io);
     if (error) return error;
+    int read_cache=1;
+    PE_parse_boot_argn("yukino-read-cache",&read_cache,sizeof(read_cache));
+    if(!virtio && read_cache && kmem_alloc(kernel_map,&storage.read_cache_memory,LK_BLOCK_CACHE_BYTES,
+            KMA_DATA|KMA_PERMANENT,VM_KERN_MEMORY_IOKIT)==KERN_SUCCESS){
+        error=lk_block_cache_open(&storage.read_cache,&storage.disk,(void *)storage.read_cache_memory,LK_BLOCK_CACHE_BYTES);
+        if(error)return native_error(error);
+        printf("YukinoXNU: UFS adaptive read cache 1024 KiB, synchronous writes\n");
+    }
     storage.bmajor=bdevsw_add(-1,&bops);
     if (storage.bmajor<0) return ENXIO;
     storage.cmajor=cdevsw_add_with_bdev(-1,&cops,storage.bmajor);

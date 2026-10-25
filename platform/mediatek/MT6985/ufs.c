@@ -170,3 +170,61 @@ int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     if((s->probe_after>>28)!=2 || (rd(io,0x30)&0xf)!=0xf)return LK_BLOCK_IO;
     s->stage=9;return 0;
 }
+
+/* Native adaptation of ufs_mtk_pre_pwr_change / adjust_sync_length and
+ * ufshcd_change_power_mode from the pinned corot-t-oss source above.
+ * Negotiate only advertised capabilities. G1 FASTAUTO establishes HS-B
+ * before the target FAST gear, including the MTK sync-length workaround. */
+static int power_attr(const struct lk_dma_io *io,struct lk_ufs_power_state *s,
+                       unsigned command,unsigned attr,lk_u32 *value)
+{
+    int error=lk_ufs_uic(io,command,attr<<16,command==2 || command==4 ? *value:0,&s->uic);
+    if(!error && (command==1 || command==3))*value=s->uic.value;
+    return error;
+}
+static int power_set(const struct lk_dma_io *io,struct lk_ufs_power_state *s,unsigned attr,lk_u32 value)
+{s->changed=1;return power_attr(io,s,2,attr,&value);}
+int mt6985_ufs_power(const struct lk_dma_io *io,struct lk_ufs_power_state *s,unsigned limit)
+{
+    if(!s || !limit || limit>5)return LK_BLOCK_INVALID;
+    memset(s,0,sizeof(*s));s->stage=1;int error;
+    lk_u32 rx=0,tx=0,rl=0,tl=0;
+    if((error=power_attr(io,s,1,0x1571,&s->before)) ||
+       (error=power_attr(io,s,1,0x1587,&rx)) || (error=power_attr(io,s,3,0x1587,&tx)) ||
+       (error=power_attr(io,s,1,0x1581,&rl)) || (error=power_attr(io,s,1,0x1561,&tl)))return error;
+    if(!rx || !tx)return LK_BLOCK_UNSUPPORTED;
+    if(rx>5 || tx>5 || !rl || rl>2 || !tl || tl>2)return LK_BLOCK_UNSUPPORTED;
+    unsigned gear=rx<tx ? rx:tx;if(gear>limit)gear=limit;
+    s->rx_gear=s->tx_gear=gear;s->rx_lanes=rl;s->tx_lanes=tl;s->hs_series=2;
+    s->stage=2;
+    const unsigned sync_attrs[]={0x1552,0x1554,0x1556,0x15d0,0x15d6};
+    for(unsigned i=0;i<gear;++i)for(unsigned peer=0;peer<2;++peer){
+        lk_u32 value=0;
+        if((error=power_attr(io,s,peer ? 3:1,sync_attrs[i],&value)))return error;
+        if(value<0x48){value=0x48;s->changed=1;
+            if((error=power_attr(io,s,peer ? 4:2,sync_attrs[i],&value)))return error;}
+    }
+    s->stage=3;
+    if((error=power_set(io,s,0x1569,1)) || (error=power_set(io,s,0x1568,1)) ||
+       (error=power_set(io,s,0x1584,1)) || (error=power_set(io,s,0x1583,1)) ||
+       (error=power_set(io,s,0x1560,tl)) || (error=power_set(io,s,0x1580,rl)) ||
+       (error=power_set(io,s,0x156a,2)) || (error=power_set(io,s,0x15d4,3)) ||
+       (error=power_set(io,s,0x1571,0x44)))return error;
+    s->stage=4;
+    if((error=power_set(io,s,0x1583,gear)) || (error=power_set(io,s,0x1568,gear)) ||
+       (error=power_set(io,s,0x15d4,gear>=4 ? 1:3)))return error;
+    const lk_u32 timeouts[]={8191,65535,32767};
+    for(unsigned i=0;i<6;++i)if((error=power_set(io,s,0x15b0+i,timeouts[i%3])))return error;
+    for(unsigned i=0;i<3;++i)if((error=power_set(io,s,0xd041+i,timeouts[i])))return error;
+    if((error=power_set(io,s,0x1571,0x11)))return error;
+    s->stage=5;
+    if((error=power_attr(io,s,1,0x1571,&s->mode)) ||
+       (error=power_attr(io,s,1,0x1583,&s->rx_gear)) ||
+       (error=power_attr(io,s,1,0x1568,&s->tx_gear)) ||
+       (error=power_attr(io,s,1,0x1580,&s->rx_lanes)) ||
+       (error=power_attr(io,s,1,0x1560,&s->tx_lanes)) ||
+       (error=power_attr(io,s,1,0x156a,&s->hs_series)))return error;
+    if(s->mode!=0x11 || s->rx_gear!=gear || s->tx_gear!=gear ||
+       s->rx_lanes!=rl || s->tx_lanes!=tl || s->hs_series!=2)return LK_BLOCK_IO;
+    s->stage=6;return 0;
+}

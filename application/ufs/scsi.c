@@ -60,12 +60,16 @@ static int read_blocks(void *context,lk_u64 lba,lk_u32 count,void *out)
         unsigned char cdb[16]={0x88};
         for(unsigned i=0;i<8;++i)cdb[2+i]=(unsigned char)(lba>>(56-i*8));
         for(unsigned i=0;i<4;++i)cdb[10+i]=(unsigned char)(n>>(24-i*8));
-        int error=execute(d->host,d->lun,cdb,16,p,n*d->block_size,0);
-        if(error && illegal_command(d->host) && lba<=0xffffffffU && n<=0xffff && n-1<=0xffffffffU-lba){
+        int fits10=lba<=0xffffffffU && n<=0xffff && n-1<=0xffffffffU-lba;
+        int error;
+        if(d->read10 && fits10)error=LK_BLOCK_UNSUPPORTED;
+        else error=execute(d->host,d->lun,cdb,16,p,n*d->block_size,0);
+        if((d->read10 || (error && illegal_command(d->host))) && fits10){
             unsigned char read10[10]={0x28};
             for(unsigned i=0;i<4;++i)read10[2+i]=(unsigned char)(lba>>(24-i*8));
             read10[7]=(unsigned char)(n>>8);read10[8]=(unsigned char)n;
             error=execute(d->host,d->lun,read10,10,p,n*d->block_size,0);
+            if(!error)d->read10=1;
         }
         if(error)return error;
         lba+=n;count-=n;p+=n*d->block_size;
@@ -109,12 +113,16 @@ static int write_blocks(void *context,lk_u64 lba,lk_u32 count,const void *input)
         unsigned char cdb[16]={0x8a};
         for(unsigned i=0;i<8;++i)cdb[2+i]=(unsigned char)(lba>>(56-i*8));
         for(unsigned i=0;i<4;++i)cdb[10+i]=(unsigned char)(n>>(24-i*8));
-        int error=execute(d->host,d->lun,cdb,16,(void *)data,n*d->block_size,1);
-        if(error && illegal_command(d->host) && lba<=0xffffffffU && n<=0xffff && n-1<=0xffffffffU-lba){
+        int fits10=lba<=0xffffffffU && n<=0xffff && n-1<=0xffffffffU-lba;
+        int error;
+        if(d->write10 && fits10)error=LK_BLOCK_UNSUPPORTED;
+        else error=execute(d->host,d->lun,cdb,16,(void *)data,n*d->block_size,1);
+        if((d->write10 || (error && illegal_command(d->host))) && fits10){
             unsigned char c10[10]={0x2a};
             for(unsigned i=0;i<4;++i)c10[2+i]=(unsigned char)(lba>>(24-i*8));
             c10[7]=(unsigned char)(n>>8);c10[8]=(unsigned char)n;
             error=execute(d->host,d->lun,c10,10,(void *)data,n*d->block_size,1);
+            if(!error)d->write10=1;
         }
         if(error)return error; /* never retry an ambiguous transport completion */
         lba+=n;count-=n;data+=n*d->block_size;

@@ -15,7 +15,8 @@ struct lk_ufs_host {
     lk_u32 response_word1, response_word2, retries, transferred;
     int ready;
 };
-struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size; unsigned char lun; lk_u64 write_first, write_count; };
+struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size;
+    unsigned char lun, read10, write10; lk_u64 write_first, write_count; };
 /* Inspect inherited state without writing registers or issuing any UPIUs. */
 int lk_ufs_snapshot(const struct lk_dma_io *, struct lk_ufs_snapshot *);
 /* Caller must first validate its SoC's queue mode / DMA addressing policy. */
@@ -31,7 +32,8 @@ int lk_ufs_device_open(struct lk_ufs_host *, unsigned char, struct lk_ufs_device
 
 struct lk_ufs_uic_result { lk_u32 command, argument, result, value, interrupts, status, errors[5]; };
 /* Bounded, polled link management only. No HCI/device reset or media access.
- * Allowed commands: DME_GET/SET, LINK_STARTUP and HIBERNATE_EXIT. */
+ * Allowed commands: DME/PEER_GET/SET, LINK_STARTUP and HIBERNATE_EXIT.
+ * PA_PWRMODE SET additionally waits for the asynchronous power completion. */
 int lk_ufs_uic(const struct lk_dma_io *, lk_u32, lk_u32, lk_u32, struct lk_ufs_uic_result *);
 int lk_ufs_nop(struct lk_ufs_host *);
 
@@ -59,3 +61,9 @@ void lk_ufs_decode_sense(struct lk_ufs_host *,const unsigned char *,unsigned);
 
 /* START STOP UNIT, ACTIVE power condition, UFS device WLUN only; no data-out. */
 int lk_ufs_device_activate(struct lk_ufs_host *);
+
+struct lk_ufs_power_state {
+    lk_u32 before, mode, rx_gear, tx_gear, rx_lanes, tx_lanes, hs_series;
+    lk_u32 stage, changed;
+    struct lk_ufs_uic_result uic;
+};
