@@ -23,18 +23,21 @@ def main():
     p.add_argument('--disk', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--read-only', action='store_true')
+    p.add_argument('--snapshot', action='store_true', help='QEMU temporary overlay for large immutable root images')
     p.add_argument('--high-ram', action='store_true')
     p.add_argument('--expect-write', action='store_true', help='require test PID 1 write/read/fullsync marker')
     p.add_argument('--observe', action='store_true', help='capture an unfinished Apple userland boot; does not declare success')
     p.add_argument('--seconds', type=int, default=45)
     args = p.parse_args()
+    if args.snapshot and args.read_only:
+        p.error('--snapshot and --read-only are mutually exclusive')
     if ',' in str(args.disk.resolve()) or ',' in str(args.output.resolve()):
         p.error('QEMU disk/output paths cannot contain commas')
     if args.disk.is_symlink() or not stat.S_ISREG(args.disk.stat().st_mode):
         p.error('--disk must be a regular image file')
     args.output.mkdir(parents=True, exist_ok=True)
     disk = args.disk.resolve()
-    if not args.read_only:
+    if not args.read_only and not args.snapshot:
         disk = args.output.resolve()/'working-root.hfs'
         if disk.exists() or disk.is_symlink():
             p.error('working root already exists; choose a new output directory')
@@ -45,6 +48,7 @@ def main():
     env['TMPDIR'] = str(args.output.resolve())
     report = {'passed': False, 'hardware_tested': False, 'apple_launchd_started': False,
               'input_disk_modified': False, 'working_disk': str(disk), 'read_only': args.read_only,
+              'temporary_snapshot': args.snapshot,
               'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest(),
               'requested_cpus': args.cpus, 'ram': args.ram or ('16G' if args.high_ram else '512M')}
     command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization='+('on,secure=on' if args.firmware else 'off'), '-cpu', 'max',
@@ -53,6 +57,8 @@ def main():
                '-global', 'virtio-mmio.force-legacy=false',
                '-drive', f'file={disk},if=none,id=iosroot,format=raw,readonly={"on" if args.read_only else "off"}',
                '-device', 'virtio-blk-device,drive=iosroot']
+    if args.snapshot:
+        command += ['-snapshot']
     if args.firmware:
         command += ['-bios', str(args.firmware.resolve()), '-device',
                     f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
@@ -63,7 +69,8 @@ def main():
     with (args.output/'kernel.log').open('wb') as log, subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
         try:
-            deadline = time.monotonic()+args.seconds
+            started = time.monotonic()
+            deadline = started+args.seconds
             confirmed = False
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
@@ -91,7 +98,14 @@ def main():
                                                 b'(system) <Notice>: created' in output)
             report['shared_cache_parts_attempted'] = len(set(re.findall(
                 rb"map\([^\r\n]*:'(dyld_shared_cache_arm64[^']*)'\)", output)))
+            mapped = re.search(rb'launchd shared cache mapped files=(\d+)', output)
+            if mapped:
+                report['shared_cache_parts_mapped'] = int(mapped[1])
             report['kernel_panicked'] = b'panic(cpu' in output
+            report['guest_rebooted'] = b'MACH Reboot' in output
+            report['observed_seconds'] = round(time.monotonic()-started, 3)
+            report['apple_early_boot_complete'] = b'Early boot complete. Continuing system boot.' in output
+            report['journal_flush_errors'] = len(re.findall(rb'flushing fs disk buffer returned', output))
             report['smp_online_verified'] = f'XNU SMP online={args.cpus}/{args.cpus}'.encode() in output
             report['scheduler_all_cpus_verified'] = f'XNU scheduler visited={args.cpus}/{args.cpus}'.encode() in output
             ram = re.search(rb'RAM usable=(\d+) MiB span=(\d+) MiB ranges=(\d+)', output)

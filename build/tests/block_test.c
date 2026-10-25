@@ -11,6 +11,8 @@ static int reads;
 static unsigned media_sector=4096;
 static int read_media(void *unused, lk_u64 lba, lk_u32 count, void *out)
 { (void)unused; ++reads; if (lba>=128 || count>128-lba) return LK_BLOCK_IO; memcpy(out,media+lba*media_sector,count*media_sector); return 0; }
+static int write_media(void *unused,lk_u64 lba,lk_u32 count,const void *input)
+{(void)unused;if(lba>=128 || count>128-lba)return LK_BLOCK_IO;memcpy(media+lba*media_sector,input,count*media_sector);return 0;}
 static void le32(unsigned char *p,lk_u32 v) { for(unsigned i=0;i<4;++i)p[i]=v>>(8*i); }
 static void le64(unsigned char *p,lk_u64 v) { for(unsigned i=0;i<8;++i)p[i]=v>>(8*i); }
 static void seal(void)
@@ -101,6 +103,13 @@ static void test_gpt(void)
     assert(!memcmp(data,media+4090,sizeof(data)) && reads==3);
     reads=0;assert(!lk_block_read_bytes(&d,0,8192,data,scratch,sizeof(scratch)) && reads==1);
     assert(lk_block_read_bytes(&d,sizeof(media)-1,2,data,scratch,sizeof(scratch))==LK_BLOCK_INVALID);
+    assert(lk_block_write_bytes(&d,512,512,data,scratch,sizeof(scratch))==LK_BLOCK_READ_ONLY);
+    d.write=write_media;memset(media,0xa5,sizeof(media));memset(data,0x3c,sizeof(data));
+    assert(!lk_block_write_bytes(&d,512,512,data,scratch,sizeof(scratch)));
+    for(unsigned i=0;i<4096;++i)assert(media[i]==(i>=512 && i<1024 ? 0x3c:0xa5));
+    assert(!lk_block_write_bytes(&d,4090,sizeof(data),data,scratch,sizeof(scratch)));
+    assert(!memcmp(media+4090,data,sizeof(data)) && media[4089]==0xa5 && media[13090]==0xa5);
+    assert(lk_block_write_bytes(&d,sizeof(media)-1,2,data,scratch,sizeof(scratch))==LK_BLOCK_INVALID);
 }
 
 struct model {

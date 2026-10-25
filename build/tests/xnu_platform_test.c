@@ -31,6 +31,13 @@ static void platform_handoff(const struct lk_fdt *tree)
            lk_read_le64((const unsigned char *)value + 8) == 0x2300);
     assert(!lk_adt_lookup(data, size, "/yukino-storage", "read-only", &value, &length));
     assert(length == 4 && lk_read_le32(value) == 1);
+    env.root_partition = "userdata";
+    assert(!lk_adt_init(&w,data,sizeof(data)) && !lk_adt_begin(&w,"device-tree"));
+    assert(!mt6985_xnu_describe(&w,&env) && !lk_adt_end(&w) && !lk_adt_finish(&w,&size));
+    assert(!lk_adt_lookup(data,size,"/yukino-storage","root-partition",&value,&length));
+    assert(length==9 && !memcmp(value,"userdata",9));
+    assert(!lk_adt_lookup(data,size,"/yukino-storage","read-only",&value,&length));
+    assert(length==4 && lk_read_le32(value)==0);
     env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
     env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
     puts("Captured FDT -> XNU firmware entropy/display/storage ADT and missing-input refusal passed; no MMIO");

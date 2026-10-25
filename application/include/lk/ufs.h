@@ -15,15 +15,18 @@ struct lk_ufs_host {
     lk_u32 response_word1, response_word2, retries, transferred;
     int ready;
 };
-struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size; unsigned char lun; };
+struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size; unsigned char lun; lk_u64 write_first, write_count; };
 /* Inspect inherited state without writing registers or issuing any UPIUs. */
 int lk_ufs_snapshot(const struct lk_dma_io *, struct lk_ufs_snapshot *);
 /* Caller must first validate its SoC's queue mode / DMA addressing policy. */
 int lk_ufs_open_inherited(struct lk_ufs_host *, const struct lk_dma_io *);
-/* Only TUR, INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ(10/16).
- * No data-out, write, UNMAP, FORMAT, RPMB or vendor commands are implemented. */
+/* Read command interface: TUR, INQUIRY, REQUEST SENSE, CAPACITY and READ. */
 int lk_ufs_scsi_read(struct lk_ufs_host *, unsigned char, const unsigned char *, unsigned,
                      void *, lk_u32);
+/* Write transport is restricted to WRITE(10/16) and synchronous cache flush.
+ * Use the bounded block callbacks, enabled only after GPT root selection. */
+int lk_ufs_scsi_write(struct lk_ufs_host *,unsigned char,const unsigned char *,unsigned,const void *,lk_u32);
+int lk_ufs_device_enable_writes(struct lk_ufs_device *,struct lk_block *,lk_u64,lk_u64);
 int lk_ufs_device_open(struct lk_ufs_host *, unsigned char, struct lk_ufs_device *, struct lk_block *);
 
 struct lk_ufs_uic_result { lk_u32 command, argument, result, value, interrupts, status, errors[5]; };

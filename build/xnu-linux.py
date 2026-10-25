@@ -60,6 +60,7 @@ def bootstrap_sources():
         ROOT / "application/arch/arm64/smccc.S",
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
+        ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
         ROOT / "application/xnu/kernel_trace.c", ROOT / "application/xnu/kernel_trace_vectors.S", ROOT / "application/include/lk/xnu_trace.h",
         ROOT / "application/include/lk/xnu_trace_asm.h",
         ROOT / "application/include/lk/secure_rng.h", ROOT / "application/include/lk/smccc.h",

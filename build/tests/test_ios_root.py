@@ -23,6 +23,8 @@ def module(name, filename):
 
 hfs = module('hfs_image', 'mk-hfs-root.py')
 fetch = module('ios_fetch', 'fetch-ios.py')
+identity = module('ios_identity', 'ios-identity.py')
+ios_root = module('ios_root', 'prepare-ios-root.py')
 
 
 class FirmwareTests(unittest.TestCase):
@@ -50,6 +52,15 @@ class FirmwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsafe'):
             fetch.select_components(self.manifest, self.pin)
 
+    def test_boot_identity_matches_pinned_manifest(self):
+        path = self.work/'BuildManifest.plist'
+        path.write_bytes(plistlib.dumps(self.manifest))
+        header, digest = identity.identity(path, self.pin)
+        self.assertEqual(digest, hashlib.sha384(path.read_bytes()).hexdigest())
+        self.assertIn('NOT an authenticated', header)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            identity.identity(path, {**self.pin, 'build': 'wrong'})
+
     def test_extract_verify_reuse_and_tamper_refusal(self):
         archive = self.work/'fixture.zip'
         target = self.work/'extracted'
@@ -68,6 +79,50 @@ class FirmwareTests(unittest.TestCase):
 
 
 class HfsTests(unittest.TestCase):
+    def test_preboot_firmware_copy_has_independent_source(self):
+        work = ROOT/'out/tests/ios-assemble'
+        if work.exists():
+            shutil.rmtree(work)
+        points = {role: work/role for role in ('OS', 'SystemOS', 'AppOS')}
+        for point in points.values():
+            (point/'root').mkdir(parents=True)
+        for name in ('sbin/launchd', 'usr/lib/dyld', 'usr/standalone/firmware/test.bin',
+                     'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64'):
+            path = points['OS']/'root'/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture')
+        ios_root.WORK.mkdir(parents=True, exist_ok=True)
+        digest = 'ab'*48
+        items, _, _ = ios_root.assemble(points, digest)
+        nodes = {item[4]: item for item in items}
+        original = nodes['/usr/standalone/firmware/test.bin']
+        duplicate = nodes['/private/preboot/'+digest.upper()+'/usr/standalone/firmware/test.bin']
+        self.assertEqual(duplicate[0], 2)
+        self.assertEqual(duplicate[5], original[5])
+        self.assertEqual(len(nodes), len(items))
+
+    def test_journaled_image_metadata_and_payload(self):
+        if not (hfs.TOOLS/'hfs-image').exists():
+            self.skipTest('run build/bootstrap-ios-tools.py first')
+        work = ROOT/'out/tests/hfs-journaled'
+        if work.exists():
+            shutil.rmtree(work)
+        tree = work/'tree'
+        tree.mkdir(parents=True)
+        (tree/'hello').write_bytes(b'journaled root payload')
+        items, data = hfs.entries(tree, True)
+        image = work/'root.hfs'
+        hfs.create_items(items, data, image, 64, journaled=True)
+        with image.open('rb') as stream:
+            stream.seek(1024)
+            header = stream.read(512)
+        self.assertEqual(header[:2], b'HX')
+        self.assertTrue(struct.unpack_from('>I', header, 4)[0] & 0x2000)
+        self.assertGreater(struct.unpack_from('>I', header, 12)[0], 0)
+        self.assertEqual(subprocess.check_output([str(hfs.TOOLS/'hfsplus'), str(image), 'cat', '/hello']),
+                         b'journaled root payload')
+        self.assertTrue(json.loads(image.with_name(image.name+'.json').read_text())['journaled'])
+
     def test_filename_normalization_and_bounds(self):
         self.assertEqual(hfs.hfs_name('é😀:name'), 'e\u0301😀:name')
         self.assertEqual(hfs.hfs_name('a\u0315\u0300'), 'a\u0300\u0315')

@@ -35,7 +35,7 @@ static struct {
     lk_u64 partition_first;
     struct lk_block disk;
     uint32_t sector;
-    int bmajor, cmajor, initialized, error;
+    int bmajor, cmajor, initialized, error, root_rw;
     dev_t device;
     unsigned char scratch[8192];
 } storage;
@@ -91,6 +91,18 @@ static int partition_read(void *context,lk_u64 lba,lk_u32 count,void *out)
     (void)context;
     if (lba>storage.disk.count || count>storage.disk.count-lba) return LK_BLOCK_INVALID;
     return storage.source.read(storage.source.context,storage.partition_first+lba,count,out);
+}
+static int partition_write(void *context,lk_u64 lba,lk_u32 count,const void *input)
+{
+    (void)context;
+    if(!storage.source.write)return LK_BLOCK_READ_ONLY;
+    if(lba>storage.disk.count || count>storage.disk.count-lba)return LK_BLOCK_INVALID;
+    return storage.source.write(storage.source.context,storage.partition_first+lba,count,input);
+}
+static int partition_flush(void *context)
+{
+    (void)context;
+    return storage.source.flush ? storage.source.flush(storage.source.context):LK_BLOCK_READ_ONLY;
 }
 static lk_u64 platform_map(lk_u64 address,lk_u64 size)
 { return ml_io_map(address,size); }
@@ -189,15 +201,32 @@ static int scan_ufs(const struct lk_dma_io *io,unsigned *available)
         storage.disk=(struct lk_block){NULL,partition.count,disk.size,partition_read,NULL,NULL};
     }
     if (!wanted[0]) printf("YukinoXNU: UFS probe complete; no root partition selected\n");
-    return matches==1 ? 0:LK_BLOCK_NOT_FOUND;
+    if(matches!=1)return LK_BLOCK_NOT_FOUND;
+    if(storage.root_rw){
+        int error=lk_ufs_device_enable_writes(storage.source.context,&storage.source,
+            storage.partition_first,storage.disk.count);
+        if(error)return error;
+        storage.disk.write=partition_write;storage.disk.flush=partition_flush;
+        printf("YukinoXNU: UFS write window armed for GPT partition=%s only\n",wanted);
+    }
+    return 0;
 }
 static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg[2],struct lk_dma_io *io)
 {
     uint32_t mode=0,read_only=0;
     const void *value; unsigned size;
-    /* A physical UFS backend has no write callback, regardless of boot args. */
+    /* Writes require both a compiled device partition identity and an explicit
+     * root-rw boot profile; only the verified GPT interval can be armed. */
     if (SecureDTGetProperty(node,"read-only",&value,&size)!=kSuccess || size!=4) return EINVAL;
-    memcpy(&read_only,value,4); if (read_only!=1) return EROFS;
+    memcpy(&read_only,value,4);if(read_only>1)return EINVAL;
+    int writable=0;char wanted[64]={0};
+    PE_parse_boot_argn("yukino-root-rw",&writable,sizeof(writable));
+    if(writable==1){
+        PE_parse_boot_argn("yukino-root-partition",wanted,sizeof(wanted));
+        if(read_only || !wanted[0] || SecureDTGetProperty(node,"root-partition",&value,&size)!=kSuccess ||
+           size!=strlen(wanted)+1 || memcmp(value,wanted,size))return EROFS;
+        storage.root_rw=1;
+    }
     int error=lk_xnu_platform_ufs(compatible,reg[0],reg[1],io,&mode);
     struct lk_ufs_snapshot status;
     lk_ufs_snapshot(io,&status);
@@ -258,10 +287,8 @@ static void strategy(buf_t bp)
         error=lk_block_read_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     } else if (!storage.disk.write) {
         error=LK_BLOCK_READ_ONLY;
-    } else if (offset%storage.disk.size || count%storage.disk.size) {
-        error=LK_BLOCK_INVALID;
     } else {
-        error=storage.disk.write(storage.disk.context,offset/storage.disk.size,count/storage.disk.size,pointer);
+        error=lk_block_write_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     }
     lck_mtx_unlock(&storage_lock);
     buf_unmap(bp);
@@ -288,6 +315,19 @@ static int ioctl_disk(__unused dev_t dev, u_long cmd, caddr_t data, __unused int
     case DKIOCGETMAXBLOCKCOUNTWRITE: *large=0x100000/storage.sector; return 0;
     case DKIOCGETMAXSEGMENTCOUNTREAD:
     case DKIOCGETMAXSEGMENTCOUNTWRITE: *large=1; return 0;
+    case DKIOCGETFEATURES: *small=0; return 0; /* full flush; no FUA/UNMAP claim */
+    case DKIOCSYNCHRONIZE: {
+        const dk_synchronize_t *request=(const void *)data;
+        uint64_t capacity=storage.disk.count*storage.disk.size;
+        if((request->options & ~DK_SYNCHRONIZE_OPTION_BARRIER) ||
+           request->offset>capacity || request->length>capacity-request->offset)return EINVAL;
+        /* Full persistence is stronger than a range/barrier-only request. */
+        if(!storage.disk.flush)return ENOTSUP;
+        lck_mtx_lock(&storage_lock);
+        int error=storage.disk.flush(storage.disk.context);
+        lck_mtx_unlock(&storage_lock);
+        return native_error(error);
+    }
     case DKIOCSYNCHRONIZECACHE: {
         if (!storage.disk.flush) return ENOTSUP;
         lck_mtx_lock(&storage_lock);

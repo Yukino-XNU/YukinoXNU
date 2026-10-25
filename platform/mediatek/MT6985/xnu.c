@@ -60,10 +60,11 @@ int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
             registers[i * 16 + j] = banks[i].base >> (j * 8);
             registers[i * 16 + 8 + j] = banks[i].size >> (j * 8);
         }
-    lk_u32 read_only=1;
+    lk_u32 read_only=env->root_partition ? 0:1;
     return lk_adt_property(w, "display-reg", registers, sizeof(registers)) || lk_adt_end(w) ||
         lk_adt_begin(w,"yukino-storage") || lk_adt_string(w,"compatible","mediatek,mt6985-ufshci") ||
         lk_adt_u64_pair(w,"reg",ufs.base,ufs.size) ||
+        (env->root_partition && lk_adt_string(w,"root-partition",env->root_partition)) ||
         lk_adt_property(w,"read-only",&read_only,sizeof(read_only)) || lk_adt_end(w);
 }
 #endif

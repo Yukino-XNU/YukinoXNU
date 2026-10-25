@@ -10,7 +10,7 @@
 #include <platform/ufs.h>
 
 struct model {
-    unsigned char *dma,*device_dma;
+    unsigned char *dma,*device_dma,*media,*stable;
     lk_u64 physical,ticks;
     lk_u32 regs[0x2300/4],ao[0x1000/4],pdn[0x1000/4];
     lk_u32 savepower,debugclock;
@@ -19,7 +19,8 @@ struct model {
     int uic_hang,uic_result,uic_fatal,uic_no_async,uic_line_reset,refclk_hang,firmware_fail,reset_hang,device_stuck;
     unsigned writes,commands,unit_attention,waiting,busy;
     int target_response,descriptor_sense,no_autosense,malformed_sense,cap16_illegal,read16_illegal,permanent_busy,needs_start;
-    unsigned power_commands;
+    unsigned power_commands,media_writes,flushes;
+    int media_enabled,flush_failure,write16_illegal;
     unsigned char pending_sense[18];
     int hang,bad_tag,short_read,ocs,missing_sync,missing_acquire,unpublished,task_stop_hang;
 };
@@ -113,8 +114,9 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     assert(lk_read_le32(tr+8)==15);
     unsigned char *cmd=pointer(m,lk_read_le64(tr+16),512);
     lk_u32 expected=cmd[0]==1 ? lk_read_be32(cmd+12):0,dw=lk_read_le32(tr);
-    assert(dw==((1U<<28)|(1U<<24)|(expected ? 2U<<25:0)));
-    assert((cmd[0]==0 || cmd[0]==1 || cmd[0]==0x16) && cmd[1]==(expected ? 0x40:0) && cmd[3]==0);
+    int writing=cmd[16]==0x8a || cmd[16]==0x2a;
+    assert(dw==((1U<<28)|(1U<<24)|(expected ? (writing ? 1U:2U)<<25:0)));
+    assert((cmd[0]==0 || cmd[0]==1 || cmd[0]==0x16) && cmd[1]==(expected ? (writing ? 0x20:0x40):0) && cmd[3]==0);
     unsigned char *rsp=cmd+((lk_read_le32(tr+24)>>16)*4);
     assert((lk_read_le32(tr+24)&0xffff)*4==512);
     rsp[0]=0x21;rsp[2]=cmd[2];rsp[3]=m->bad_tag ? 1:cmd[3];
@@ -148,7 +150,7 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
         scsi_condition(m,rsp,2,4,2);
     }else if(cmd[16]!=3 && m->waiting){
         --m->waiting;scsi_condition(m,rsp,2,4,1);
-    }else if((cmd[16]==0x9e && m->cap16_illegal) || (cmd[16]==0x88 && m->read16_illegal)){
+    }else if((cmd[16]==0x9e && m->cap16_illegal) || (cmd[16]==0x88 && m->read16_illegal) || (cmd[16]==0x8a && m->write16_illegal)){
         scsi_condition(m,rsp,5,0x20,0);
     }else if(expected){
         unsigned entries=lk_read_le32(tr+28)&0xffff;
@@ -159,7 +161,7 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
             unsigned char *e=prdt+i*16;unsigned count=lk_read_le32(e+12)+1;
             assert(count && count<=0x40000);
             unsigned char *data=pointer(m,lk_read_le64(e),count);
-            assert(cmd[16]==0x9e || cmd[16]==0x88 || cmd[16]==0x25 || cmd[16]==0x28 || cmd[16]==3);
+            assert(cmd[16]==0x9e || cmd[16]==0x88 || cmd[16]==0x25 || cmd[16]==0x28 || cmd[16]==3 || writing);
             if(cmd[16]==3){assert(expected==18);memcpy(data,m->pending_sense,18);
                 if(m->descriptor_sense){rsp[1]|=0x20;be32(rsp+12,10);}
             }else if(cmd[16]==0x25){assert(expected==8);be32(data,0x1fffff);be32(data+4,4096);
@@ -168,13 +170,24 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
                 /* >4 GiB LUN, physical sector 4096. */
                 memset(data,0,count);be32(data+4,0x1fffff);be32(data+8,4096);
             }else{
-                lk_u64 lba=cmd[16]==0x28 ? lk_read_be32(cmd+18):(lk_u64)lk_read_be32(cmd+18)<<32|lk_read_be32(cmd+22);
-                assert(expected==(cmd[16]==0x28 ? ((unsigned)cmd[23]<<8|cmd[24]):lk_read_be32(cmd+26))*4096);
-                for(unsigned j=0;j<count;++j)data[j]=(unsigned char)(lba+total+j);
+                lk_u64 lba=(cmd[16]==0x28 || cmd[16]==0x2a) ? lk_read_be32(cmd+18):(lk_u64)lk_read_be32(cmd+18)<<32|lk_read_be32(cmd+22);
+                assert(expected==((cmd[16]==0x28 || cmd[16]==0x2a) ? ((unsigned)cmd[23]<<8|cmd[24]):lk_read_be32(cmd+26))*4096);
+                if(m->media_enabled){
+                    assert(lba*4096+total+count<=4*1024*1024);
+                    if(writing){memcpy(m->media+lba*4096+total,data,count);++m->media_writes;}
+                    else memcpy(data,m->media+lba*4096+total,count);
+                }else{
+                    assert(!writing);
+                    for(unsigned j=0;j<count;++j)data[j]=(unsigned char)(lba+total+j);
+                }
             }
             total+=count;
         }
         assert(total==expected);
+    }else if(cmd[16]==0x35){
+        assert(m->media_enabled);++m->flushes;
+        if(m->flush_failure)scsi_condition(m,rsp,4,0x44,0);
+        else memcpy(m->stable,m->media,4*1024*1024);
     }else assert(cmd[16]==0);
     if(m->short_read)rsp[1]|=0x20;
     m->regs[0x58/4]=0;m->regs[0x20/4]|=1;
@@ -192,7 +205,8 @@ static void sync_dma(void *context,lk_u32 off,lk_u32 n,int cpu)
 }
 static struct lk_dma_io fixture(struct model *m)
 {
-    unsigned char *dma=m->dma,*device_dma=m->device_dma;memset(m,0,sizeof(*m));
+    unsigned char *dma=m->dma,*device_dma=m->device_dma,*media=m->media,*stable=m->stable;memset(m,0,sizeof(*m));
+    m->media=media;m->stable=stable;
     m->dma=dma;m->device_dma=device_dma;memset(device_dma,0,LK_UFS_DMA_BYTES);m->physical=0x140000000ULL;
     m->regs[0]=1U<<24;m->regs[8/4]=0x400;m->regs[0x34/4]=1;m->regs[0x30/4]=0x10f;m->regs[0x60/4]=1;
     m->regs[0x2240/4]=0x360000;m->regs[0x22c8/4]=0x20000001;
@@ -319,10 +333,40 @@ static void scsi_tests(struct model *m)
     unsigned char data[4096];assert(!disk.read(disk.context,123,1,data) && data[0]==123);
     assert(lk_ufs_device_open(&h,1,&dev,&disk)==LK_BLOCK_IO && h.ready && h.sense_key==5 && h.asc==0x25);
 }
+static void write_tests(struct model *m)
+{
+    struct lk_dma_io io=fixture(m);struct lk_ufs_host h;struct lk_ufs_device dev;struct lk_block disk;
+    assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_device_open(&h,2,&dev,&disk));
+    m->media_enabled=1;memset(m->media,0xa5,4*1024*1024);memset(m->stable,0xa5,4*1024*1024);
+    assert(!disk.write && !disk.flush);
+    assert(lk_ufs_device_enable_writes(&dev,&disk,0,512)==LK_BLOCK_INVALID);
+    assert(!lk_ufs_device_enable_writes(&dev,&disk,16,512));
+    unsigned char *data=malloc(257*4096),*back=malloc(257*4096);assert(data && back);
+    for(unsigned i=0;i<257*4096;++i)data[i]=(unsigned char)(i*37);
+    unsigned before=m->commands;
+    assert(disk.write(disk.context,15,1,data)==LK_BLOCK_INVALID && m->commands==before);
+    assert(disk.write(disk.context,527,2,data)==LK_BLOCK_INVALID && m->commands==before);
+    assert(!disk.write(disk.context,17,257,data) && m->commands==before+2);
+    assert(!disk.read(disk.context,17,257,back) && !memcmp(data,back,257*4096));
+    assert(m->stable[17*4096+1]==0xa5 && !disk.flush(disk.context));
+    assert(!memcmp(m->stable+17*4096,data,257*4096));
+    assert(m->media[16*4096-1]==0xa5 && m->media[528*4096]==0xa5);
+    m->write16_illegal=1;assert(!disk.write(disk.context,16,1,data));m->write16_illegal=0;
+    data[0]^=1;assert(!disk.write(disk.context,16,1,data));m->flush_failure=1;
+    assert(disk.flush(disk.context)==LK_BLOCK_IO && h.ready && m->stable[16*4096]==0xa5);
+    m->flush_failure=0;assert(!disk.flush(disk.context) && m->stable[16*4096]==data[0]);
+    unsigned char forbidden[16]={0x42};before=m->commands;
+    assert(lk_ufs_scsi_write(&h,2,forbidden,16,data,4096)==LK_BLOCK_READ_ONLY && before==m->commands);
+    m->hang=1;h.timeout_us=2000;before=m->commands;
+    assert(disk.write(disk.context,16,1,data)==LK_BLOCK_TIMEOUT && !h.ready && m->commands==before+1);
+    assert(disk.write(disk.context,16,1,data) && m->commands==before+1);
+    free(data);free(back);
+}
 int main(void)
 {
     struct model m={.dma=aligned_alloc(4096,LK_UFS_DMA_BYTES),
-        .device_dma=aligned_alloc(4096,LK_UFS_DMA_BYTES)};assert(m.dma && m.device_dma);
+        .device_dma=aligned_alloc(4096,LK_UFS_DMA_BYTES),
+        .media=malloc(4*1024*1024),.stable=malloc(4*1024*1024)};assert(m.dma && m.device_dma);
     struct lk_dma_io io=fixture(&m);struct lk_ufs_host host;struct lk_ufs_device device;struct lk_block disk;
     struct lk_ufs_snapshot snapshot;assert(!lk_ufs_snapshot(&io,&snapshot) && !m.writes);
     assert(!lk_ufs_open_inherited(&host,&io));
@@ -366,7 +410,7 @@ int main(void)
     m.regs[0x28/4]=1;
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
-    link_tests(&m);scsi_tests(&m);
-    free(data);free(m.dma);free(m.device_dma);
-    puts("UFS DMA/ownership, MT6985 cold probe, SCSI response/sense formats, unit attention/readiness retries, request-sense, power activation and read-only tests passed");
+    link_tests(&m);scsi_tests(&m);write_tests(&m);
+    free(data);free(m.dma);free(m.device_dma);free(m.media);free(m.stable);
+    puts("UFS DMA/ownership, MT6985 cold probe, SCSI response/sense formats, unit attention/readiness retries, request-sense, power activation, bounded writes/cache persistence and read-only default tests passed");
 }

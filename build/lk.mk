@@ -103,6 +103,9 @@ TARGET_FLAGS := --target=aarch64-none-elf
 else
 $(error Unsupported TOOLCHAIN: $(TOOLCHAIN))
 endif
+ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
+TARGET_FLAGS += -DLK_XNU_ROOT_PARTITION='"$(XNU_UFS_ROOT_PARTITION)"'
+endif
 XNU_BUNDLE ?=
 BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
 OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(BUNDLE_SUFFIX)$(DEBUG_SUFFIX)
@@ -150,7 +153,7 @@ XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
 xnu-ufs-payload:
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION)" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:

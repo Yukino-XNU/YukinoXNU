@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import struct
@@ -17,6 +18,9 @@ WORK = ROOT/'out/ios-root'
 spec = importlib.util.spec_from_file_location('hfsroot', ROOT/'build/mk-hfs-root.py')
 hfs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hfs)
+spec = importlib.util.spec_from_file_location('ios_identity', ROOT/'build/ios-identity.py')
+ios_identity = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ios_identity)
 
 
 def digest(path):
@@ -106,7 +110,7 @@ def bootstrap_check(points):
     return result
 
 
-def assemble(mounts):
+def assemble(mounts, boot_identity):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -142,6 +146,7 @@ def assemble(mounts):
     for name, uid, gid, mode in (
             ('/dev', 0, 0, 0o755), ('/private/var/run', 0, 0, 0o755),
             ('/private/var/tmp', 0, 0, 0o1777),
+            ('/private/var/keybags', 0, 0, 0o700),
             ('/private/var/db/diagnostics', 272, 272, 0o751),
             ('/private/var/db/diagnostics/timesync', 272, 272, 0o755),
             ('/private/var/db/uuidtext', 272, 272, 0o755)):
@@ -151,6 +156,21 @@ def assemble(mounts):
     for name in ('diagnostics', 'diagnostics/timesync', 'uuidtext'):
         name = '/private/var/db/'+name+'/.migrated'
         nodes[name] = (2, 272, 272, 0o644, name, str(empty), hfs.HFS_EPOCH)
+    # No content protection/SEP on this experimental HFS root. MobileKeyBag's
+    # no-crypto path still requires a plain plist container; it holds no keys.
+    bag = WORK/'systembag.kb'
+    bag.write_bytes(plistlib.dumps({'KeyBagKeys': b'YukinoXNU unprotected test bag'}))
+    name = '/private/var/keybags/systembag.kb'
+    nodes[name] = (2, 0, 0, 0o600, name, str(bag), hfs.HFS_EPOCH)
+
+    # /sbin/mount binds the selected preboot firmware subtree over the OS
+    # directory. Keep an independent copy rather than a self-referential link.
+    firmware = '/usr/standalone/firmware'
+    prefix = '/private/preboot/'+boot_identity.upper()
+    for name, item in list(nodes.items()):
+        if name == firmware or name.startswith(firmware+'/'):
+            target = prefix+name
+            nodes[target] = (*item[:4], target, *item[5:])
 
     for name in list(nodes):
         parent = Path(name).parent.as_posix()
@@ -179,6 +199,7 @@ def main():
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
     directory = ROOT/'ipsw/extracted'/pin['build']
     report = json.loads((directory/'components.json').read_text())
+    boot_identity = ios_identity.verify(directory/'BuildManifest.plist', pin)
     # Parallel invocations must not reuse or tear down each other's FUSE mounts.
     with (WORK/'.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -197,8 +218,9 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points)
+            items, data, aliases = assemble(points, boot_identity)
             provenance = {'firmware': pin, 'components': report['components'],
+                          'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,
                           'apple_binaries_modified': False,
                           'metadata_limits': ['hardlinks expanded', 'no extended attributes or file flags'],
@@ -207,7 +229,7 @@ def main():
             (WORK/'plan.json').write_text(json.dumps(plan, indent=2)+'\n')
             print('Verified root plan: %d entries, %.2f GiB of file data' % (len(items), data/1024**3), flush=True)
             if not args.plan_only:
-                hfs.create_items(items, data, args.output, args.size_mib, provenance)
+                hfs.create_items(items, data, args.output, args.size_mib, provenance, journaled=True)
         finally:
             for point in reversed(mounted):
                 subprocess.run(['fusermount3', '-u', str(point)], check=True)

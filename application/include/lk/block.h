@@ -15,6 +15,8 @@ struct lk_block {
     int (*flush)(void *);
 };
 /* Scratch must hold one logical block; partial writes are deliberately absent. */
+/* Caller serializes read/modify/write and provides separate scratch/input. */
+int lk_block_write_bytes(const struct lk_block *,lk_u64,lk_u32,const void *,void *,lk_u32);
 int lk_block_read_bytes(const struct lk_block *, lk_u64, lk_u32, void *, void *, lk_u32);
 struct lk_gpt_partition { lk_u64 first, count; unsigned char guid[16]; };
 struct lk_gpt_check {

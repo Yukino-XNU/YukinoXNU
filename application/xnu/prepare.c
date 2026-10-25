@@ -4,6 +4,7 @@
 #include <lk/adt.h>
 #include <lk/memory.h>
 #include <lk/xnu_trace.h>
+#include <lk/ios_identity.h>
 
 _Static_assert(sizeof(struct lk_xnu_boot_args) <= LK_XNU_ADT_OFFSET, "boot_args before ADT");
 _Static_assert(LK_XNU_TRACE_OFFSET >= sizeof(struct lk_xnu_boot_args) &&
@@ -34,6 +35,19 @@ static int platform_compatible(struct lk_adt_writer *w, const char *primary)
     return lk_adt_property(w, "compatible", names, n + sizeof(generic));
 }
 
+static int ios_mode(const char *command)
+{
+    const char wanted[]="yukino-ios-userland=1";
+    while(*command){
+        while(*command==' ')++command;
+        const char *word=command;while(*command && *command!=' ')++command;
+        if((lk_u64)(command-word)==sizeof(wanted)-1){
+            unsigned i=0;while(i<sizeof(wanted)-1 && word[i]==wanted[i])++i;
+            if(i==sizeof(wanted)-1)return 1;
+        }
+    }
+    return 0;
+}
 static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
                   const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env,
                   lk_u64 dram_base, const char *command, const struct lk_memory_map *map)
@@ -48,8 +62,15 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||
         lk_adt_property(&w, "dram-size", &env->actual_ram, sizeof(env->actual_ram)) ||
         lk_adt_property(&w, "psci-method", &method, sizeof(method)) ||
-        (env->random_seed && lk_adt_property(&w, "random-seed", env->random_seed, 64)) ||
-        lk_adt_begin(&w, "memory-map")) return -1;
+        (env->random_seed && lk_adt_property(&w, "random-seed", env->random_seed, 64))) return -1;
+    if(ios_mode(command)){
+        lk_u32 scale=3;
+        if(lk_adt_property(&w,"boot-manifest-hash",lk_ios_boot_manifest,sizeof(lk_ios_boot_manifest)) ||
+           lk_adt_string(&w,"crypto-hash-method","sha2-384") ||
+           lk_adt_string(&w,"system-firmware-version","YukinoXNU") ||
+           lk_adt_property(&w,"display-scale",&scale,sizeof(scale)))return -1;
+    }
+    if(lk_adt_begin(&w,"memory-map"))return -1;
     for (lk_u32 i = 0; i < image->count; ++i) {
         char key[24] = "Kernel-";
         lk_u32 j = 0;
@@ -64,6 +85,11 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
         lk_adt_end(&w) || lk_adt_end(&w) || lk_adt_begin(&w, "memory") ||
         lk_adt_string(&w, "device_type", "memory") ||
         lk_adt_u64_pair(&w, "reg", boot->physical_base, boot->memory_size) || lk_adt_end(&w)) return -1;
+    if(ios_mode(command)){
+        lk_u32 no_effaceable=1;
+        if(lk_adt_begin(&w,"defaults") ||
+           lk_adt_property(&w,"no-effaceable-storage",&no_effaceable,4) || lk_adt_end(&w))return -1;
+    }
     if(profile->sparse_memory){
         static unsigned char extents[LK_MEMORY_MAX_USABLE*16];
         lk_u32 count=0;

@@ -81,6 +81,18 @@ static int allowed(const unsigned char *c,unsigned n,lk_u32 size)
     default: return 0;
     }
 }
+static int allowed_write(const unsigned char *c,unsigned n,lk_u32 size)
+{
+    if(!c || !n)return 0;
+    if(c[0]==0x2a)return n==10 && size && !c[1];
+    if(c[0]==0x8a)return n==16 && size && !c[1];
+    if((c[0]==0x35 && n==10) || (c[0]==0x91 && n==16)){
+        if(size)return 0;
+        for(unsigned i=1;i<n;++i)if(c[i])return 0;
+        return 1; /* IMMED is deliberately forbidden: wait for persistence. */
+    }
+    return 0;
+}
 /* Native adaptation of Linux scsi_normalize_sense(), MiCode corot-t-oss
  * cb2ab59a621b, drivers/scsi/scsi_common.c (GPL-2.0).
  * Do not infer NO SENSE from an absent or truncated CHECK CONDITION payload. */
@@ -106,11 +118,11 @@ void lk_ufs_decode_sense(struct lk_ufs_host *h,const unsigned char *data,unsigne
     h->sense_valid=1;
 }
 static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
-                     void *out,lk_u32 count,int management,const unsigned char *query)
+                     void *out,lk_u32 count,int management,const unsigned char *query,int data_out)
 {
     int query_command=management>=2 && management<=4;
     if(!h || !h->ready || (lun>7 && !(management==5 && lun==0xd0)) || count>MAX_IO || (count && !out))return LK_BLOCK_INVALID;
-    if(!management && !allowed(cdb,cdb_len,count))return LK_BLOCK_READ_ONLY;
+    if(!management && !(data_out ? allowed_write(cdb,cdb_len,count):allowed(cdb,cdb_len,count)))return LK_BLOCK_READ_ONLY;
     h->ocs=15;h->scsi_status=0;h->response=h->query_status=0;
     h->response_code=0;h->response_word1=h->response_word2=h->transferred=0;
     h->opcode=cdb_len ? cdb[0]:0;h->lun=lun;
@@ -118,7 +130,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
     unsigned char *mem=h->io.memory,*req=mem+UCD,*rsp=mem+RESPONSE;
     if(rd(h,0x58) || rd(h,0x78)){h->ready=0;return LK_BLOCK_BUSY;}
     memset(mem,0,32);memset(req,0,1024+4*16);
-    req[0]=management==1 ? 0:query_command ? 0x16:1;req[1]=count ? 0x40:0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
+    req[0]=management==1 ? 0:query_command ? 0x16:1;req[1]=count ? (data_out ? 0x20:0x40):0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
     for(unsigned i=0;i<4;++i)req[12+i]=(unsigned char)(count>>(24-i*8));
     if(cdb_len)memcpy(req+16,cdb,cdb_len);
     if(query_command){
@@ -127,7 +139,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         req[12]=management==2 ? 6:5;req[13]=1;
         if(query){memcpy(req+12,query,8);req[5]=1;}
     }
-    le32(mem,(UTP_CMD_TYPE_UFS_STORAGE<<28)|UTP_REQ_DESC_INT_CMD|(count ? UTP_DEVICE_TO_HOST:0));le32(mem+8,0xf);
+    le32(mem,(UTP_CMD_TYPE_UFS_STORAGE<<28)|UTP_REQ_DESC_INT_CMD|(count ? (data_out ? UTP_HOST_TO_DEVICE:UTP_DEVICE_TO_HOST):0));le32(mem+8,0xf);
     le32(mem+16,(lk_u32)(h->io.physical+UCD));le32(mem+20,(h->io.physical+UCD)>>32);
     le32(mem+24,(512U/4U)<<16 | (512U/4U));
     lk_u32 entries=(count+0x3ffffU)/0x40000U;
@@ -138,6 +150,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         lk_u32 len=count-i*0x40000U;if(len>0x40000U)len=0x40000U;
         le32(entry,(lk_u32)address);le32(entry+4,address>>32);le32(entry+12,len-1);
     }
+    if(data_out && count)memcpy(mem+DATA,out,count);
     sync(h,0,32,0);
     sync(h,UCD,1024+entries*16,0);
     if(count)sync(h,DATA,count,0);
@@ -148,7 +161,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         if(rd(h,0x20)&FATAL_IS){h->ready=0;return LK_BLOCK_IO;}
     }
     sync(h,0,32,1);sync(h,RESPONSE,512,1);
-    if(count)sync(h,DATA,count,1);
+    if(count && !data_out)sync(h,DATA,count,1);
     h->stage=6;
     h->ocs=lk_read_le32(mem+8)&0xff;h->scsi_status=rsp[7];h->response=lk_read_le32(rsp);
     h->response_code=rsp[6];h->response_word1=lk_read_be32(rsp+4);
@@ -185,7 +198,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         if(!cdb_len || (cdb[0]!=3 && cdb[0]!=0x12))return LK_BLOCK_IO;
         received-=residual;
     }
-    if(received)memcpy(out,mem+DATA,received);
+    if(received && !data_out)memcpy(out,mem+DATA,received);
     h->transferred=received;
     h->stage=7;return 0;
 }
@@ -193,19 +206,19 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
 int lk_ufs_scsi_read(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,unsigned cdb_len,
                      void *out,lk_u32 count)
 {
-    return transfer(h,lun,cdb,cdb_len,out,count,0,0);
+    return transfer(h,lun,cdb,cdb_len,out,count,0,0,0);
 }
 int lk_ufs_nop(struct lk_ufs_host *h)
 {
-    return transfer(h,0,0,0,0,0,1,0);
+    return transfer(h,0,0,0,0,0,1,0,0);
 }
 
 int lk_ufs_device_init(struct lk_ufs_host *h)
 {
-    int error=transfer(h,0,0,0,0,0,2,0);if(error)return error;
+    int error=transfer(h,0,0,0,0,0,2,0,0);if(error)return error;
     lk_u64 start=h->io.time_us(h->io.context);
     do {
-        error=transfer(h,0,0,0,0,0,3,0);
+        error=transfer(h,0,0,0,0,0,3,0,0);
         if(error || !h->response)return error;
         lk_u64 pause=h->io.time_us(h->io.context);
         while(h->io.time_us(h->io.context)-pause<500){}
@@ -220,7 +233,7 @@ int lk_ufs_read_descriptor(struct lk_ufs_host *h,unsigned id,unsigned index,
     if(!h || !out || !size || *size<2 || *size>255 || index>255 ||
        (id!=0 && id!=2 && id!=4 && id!=7 && id!=8 && id!=9))return LK_BLOCK_INVALID;
     unsigned char query[8]={1,(unsigned char)id,(unsigned char)index,0,0,0,0,(unsigned char)*size};
-    int error=transfer(h,0,0,0,0,0,4,query);if(error)return error;
+    int error=transfer(h,0,0,0,0,0,4,query,0);if(error)return error;
     const unsigned char *rsp=h->io.memory+RESPONSE;
     unsigned length=(unsigned)rsp[18]<<8|rsp[19];
     unsigned segment=(unsigned)rsp[10]<<8|rsp[11];
@@ -252,8 +265,12 @@ int lk_ufs_device_activate(struct lk_ufs_host *h)
     if(!h || !h->ready)return LK_BLOCK_INVALID;
     const unsigned char active[6]={0x1b,0,0,0,0x10,0};
     for(unsigned attempt=0;attempt<8;++attempt){
-        int error=transfer(h,0xd0,active,6,0,0,5,0);
+        int error=transfer(h,0xd0,active,6,0,0,5,0,0);
         if(!error || !h->ready || !h->sense_valid || h->sense_key!=6)return error;
     }
     return LK_BLOCK_TIMEOUT;
 }
+
+int lk_ufs_scsi_write(struct lk_ufs_host *h,unsigned char lun,const unsigned char *cdb,
+                       unsigned n,const void *input,lk_u32 count)
+{return transfer(h,lun,cdb,n,(void *)input,count,0,0,1);}

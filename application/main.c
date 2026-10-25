@@ -435,6 +435,9 @@ static _Noreturn void main_continue(void)
 #endif
         const struct lk_xnu_environment env = {
             .actual_ram = hardware.dram_status ? 0 : hardware.dram.bytes,
+#ifdef LK_XNU_ROOT_PARTITION
+            .root_partition=LK_XNU_ROOT_PARTITION,
+#endif
             .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp_result,
             .counter_frequency = counter_frequency, .tree = &boot_tree,
             .random_seed = seed_status ? 0 : seed,

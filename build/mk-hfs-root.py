@@ -77,7 +77,7 @@ def manifest_write(path, items):
             output.write(name); output.write(source)
 
 
-def create_items(items, data, output, size_mib=None, provenance=None):
+def create_items(items, data, output, size_mib=None, provenance=None, journaled=False):
     minimum = data+max(32*1024*1024, data//5)+len(items)*2048
     size = size_mib*1024*1024 if size_mib else (minimum+1024**2-1)//1024**2*1024**2
     if size < minimum or size % 4096:
@@ -91,7 +91,8 @@ def create_items(items, data, output, size_mib=None, provenance=None):
     manifest_write(manifest, items)
     with work.open('xb') as stream:
         stream.truncate(size)
-    subprocess.run([str(TOOLS/'mkfs.hfsplus'), '-s', '-v', 'YukinoRoot', '-U', '0', '-G', '0', '-M', '0755', str(work)], check=True)
+    options = ['-s', '-J', '8M'] if journaled else ['-s']
+    subprocess.run([str(TOOLS/'mkfs.hfsplus'), *options, '-v', 'YukinoRoot', '-U', '0', '-G', '0', '-M', '0755', str(work)], check=True)
     subprocess.run([str(TOOLS/'hfs-image'), str(work), str(manifest)], check=True)
     # Fail closed: never publish an image with a bad catalog/allocation bitmap.
     subprocess.run([str(TOOLS/'fsck.hfsplus'), '-f', '-n', str(work)], check=True)
@@ -101,7 +102,7 @@ def create_items(items, data, output, size_mib=None, provenance=None):
         for block in iter(lambda: stream.read(8*1024*1024), b''):
             h.update(block)
     output.with_name(output.name+'.json').write_text(json.dumps({
-        'filesystem': 'HFSX', 'entries': len(items),
+        'filesystem': 'HFSX', 'journaled': journaled, 'entries': len(items),
         'data_bytes': data, 'image_bytes': size, 'sha256': h.hexdigest(),
         'provenance': provenance, 'host_privileges_required': False,
         'hardlinks': 'copied as separate files', 'extended_attributes_copied': False,
