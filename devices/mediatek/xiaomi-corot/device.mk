@@ -8,3 +8,5 @@ DEVICE_SOURCES := devices/mediatek/xiaomi-corot/memory_map.c devices/mediatek/xi
 
 # Explicit destructive HFS-root test profile only; normal/probe builds ignore it.
 XNU_UFS_ROOT_PARTITION := userdata
+# Xiaomi display specification: 1220 x 2712, 446 pixels per inch.
+DISPLAY_DPI := 446
