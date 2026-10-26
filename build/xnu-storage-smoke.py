@@ -27,6 +27,8 @@ def main():
     p.add_argument('--snapshot', action='store_true', help='QEMU temporary overlay for large immutable root images')
     p.add_argument('--high-ram', action='store_true')
     p.add_argument('--expect-write', action='store_true', help='require test PID 1 write/read/fullsync marker')
+    p.add_argument('--expect-system-action', choices=('reset','off'),
+                   help='require QEMU-confirmed PSCI action from explicit native reset selftest')
     p.add_argument('--observe', action='store_true', help='capture an unfinished Apple userland boot; does not declare success')
     p.add_argument('--seconds', type=int, default=45)
     p.add_argument('--framebuffer', action='store_true', help='capture the GUI fixture RAM canvas through QMP')
@@ -78,7 +80,7 @@ def main():
         gdb_path=args.output.resolve()/'gdb.sock'
         gdb_path.unlink(missing_ok=True)
         command += ['-gdb',f'unix:{gdb_path},server=on,wait=off']
-    if args.framebuffer:
+    if args.framebuffer or args.expect_system_action:
         qmp_path.unlink(missing_ok=True)
         command += ['-qmp',f'unix:{qmp_path},server=on,wait=off']
     output = bytearray()
@@ -92,11 +94,13 @@ def main():
             wire=None
             qmp_socket=None
             captures=0
+            events=[]
             next_capture=started+15
             def qmp(name,arguments=None):
                 wire.write((json.dumps({'execute':name,'arguments':arguments or {}})+'\n').encode())
                 while True:
                     reply=json.loads(wire.readline())
+                    if 'event' in reply:events.append(reply)
                     if 'error' in reply:raise ValueError(reply['error'])
                     if 'return' in reply:return reply['return']
             while time.monotonic() < deadline:
@@ -111,14 +115,14 @@ def main():
                     raise ValueError('guest console exceeded diagnostic limit')
                 if not confirmed and b'Volume +/-: select | Power: boot\r\n' in output:
                     proc.stdin.write(b'\r'); proc.stdin.flush(); confirmed = True
-                if args.framebuffer and confirmed:
+                if (args.framebuffer or args.expect_system_action) and confirmed:
                     if wire is None:
                         qmp_socket=socket.socket(socket.AF_UNIX)
                         qmp_socket.settimeout(5);qmp_socket.connect(str(qmp_path))
                         wire=qmp_socket.makefile('rwb',buffering=0)
                         if 'QMP' not in json.loads(wire.readline()):raise ValueError('missing QMP greeting')
                         qmp('qmp_capabilities')
-                    if time.monotonic()>=next_capture:
+                    if args.framebuffer and time.monotonic()>=next_capture:
                         qmp('stop')
                         dump=args.output.resolve()/('frame-%02d.bgra'%captures)
                         qmp('pmemsave',{'val':0x5d002000,'size':1220*2712*4,'filename':str(dump)})
@@ -163,7 +167,25 @@ def main():
                 capacity = int(args.ram[:-1])*1024
                 if not ram or not capacity-512 < report['usable_ram_mib'] <= report['ram_span_mib'] <= capacity:
                     raise ValueError('full RAM/capacity clamp checks failed; see kernel.log')
-            if args.observe:
+            if args.expect_system_action:
+                if proc.poll() is not None and wire is not None:
+                    while True:
+                        line=wire.readline()
+                        if not line:break
+                        event=json.loads(line)
+                        if 'event' in event:events.append(event)
+                action=args.expect_system_action
+                expected='guest-reset' if action=='reset' else 'guest-shutdown'
+                report['qmp_events']=events
+                report['qemu_returncode']=proc.poll()
+                report['firmware_system_action']=action
+                report['firmware_system_action_verified']=(proc.poll()==0 and not report['kernel_panicked'] and
+                    f'PSCI system {action} requested'.encode() in output and
+                    any(e.get('event')=='SHUTDOWN' and e.get('data',{}).get('reason')==expected for e in events))
+                if not report['firmware_system_action_verified']:
+                    raise ValueError('native PSCI system action did not reach QEMU; see kernel.log')
+                report['passed']=True
+            elif args.observe:
                 report['observation_only'] = True
                 print('Captured native block-root/userland diagnostics; see kernel.log')
             else:

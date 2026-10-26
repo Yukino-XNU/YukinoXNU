@@ -37,14 +37,14 @@ OSDefineMetaClassAndStructors(YukinoCPU, IOCPU);
 static YukinoCPU *cpus[MAX_CPUS];
 static uint32_t registered;
 
-static int32_t cpu_on(uint64_t affinity,uint64_t entry,uint64_t context)
+static int32_t psci(uint32_t function,uint64_t affinity,uint64_t entry,uint64_t context)
 {
     DTEntry chosen;const void *value;unsigned size;uint32_t method=0;
     if(SecureDTLookupEntry(NULL,"/chosen",&chosen)!=kSuccess ||
        SecureDTGetProperty(chosen,"psci-method",&value,&size)!=kSuccess || size!=4)
         panic("YukinoXNU: PSCI conduit missing");
     memcpy(&method,value,4);
-    register uint64_t x0 __asm__("x0")=0xc4000003;
+    register uint64_t x0 __asm__("x0")=function;
     register uint64_t x1 __asm__("x1")=affinity;
     register uint64_t x2 __asm__("x2")=entry;
     register uint64_t x3 __asm__("x3")=context;
@@ -56,6 +56,10 @@ static int32_t cpu_on(uint64_t affinity,uint64_t entry,uint64_t context)
 #undef PSCI_CALL
     return (int32_t)x0;
 }
+static int32_t cpu_on(uint64_t affinity,uint64_t entry,uint64_t context)
+{return psci(0xc4000003,affinity,entry,context);}
+extern "C" int yukino_psci_system(int poweroff)
+{return psci(poweroff ? 0x84000008:0x84000009,0,0,0);}
 
 bool YukinoCPU::start(IOService *provider)
 {

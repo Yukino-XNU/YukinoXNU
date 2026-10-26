@@ -2,6 +2,10 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
+#include <kern/thread.h>
+extern "C" int yukino_psci_system(int);
 
 class YukinoPlatformExpert : public IODTPlatformExpert {
     OSDeclareDefaultStructors(YukinoPlatformExpert);
@@ -10,6 +14,8 @@ public:
     void processTopLevel(IORegistryEntry *root) APPLE_KEXT_OVERRIDE;
     const char *deleteList(void) APPLE_KEXT_OVERRIDE;
     const char *excludeList(void) APPLE_KEXT_OVERRIDE;
+    int haltRestart(unsigned int type) APPLE_KEXT_OVERRIDE;
+    static void restartTest(void *,wait_result_t);
 };
 
 OSDefineMetaClassAndStructors(YukinoPlatformExpert, IODTPlatformExpert);
@@ -19,7 +25,43 @@ bool YukinoPlatformExpert::start(IOService *provider)
     if (!IODTPlatformExpert::start(provider)) return false;
     registerService();
     IOLog("YukinoXNU: native ADT platform registered\n");
+    /* Explicit QEMU RAM-canvas fixture only. Never arm a physical-phone
+     * restart from a test argument, and never install a pretend reset hook. */
+    int test=0;DTEntry node;const void *value;unsigned length;
+    if(PE_parse_boot_argn("yukino-restart-selftest",&test,sizeof(test)) && (test==1 || test==2) &&
+       SecureDTLookupEntry(NULL,"/yukino-framebuffer",&node)==kSuccess &&
+       SecureDTGetProperty(node,"compatible",&value,&length)==kSuccess &&
+       length==sizeof("yukino,ram-framebuffer") && !memcmp(value,"yukino,ram-framebuffer",length)){
+        thread_t thread;
+        if(kernel_thread_start(restartTest,(void *)(uintptr_t)test,&thread)!=KERN_SUCCESS)
+            panic("YukinoXNU: reset test thread unavailable");
+        thread_deallocate(thread);
+    }
     return true;
+}
+
+void YukinoPlatformExpert::restartTest(void *arg,wait_result_t)
+{
+    IOSleep(5000);
+    unsigned type=(uintptr_t)arg==2 ? kPEHaltCPU:kPERestartCPU;
+    IOLog("YukinoXNU: native PEHaltRestart selftest request type=%u\n",type);
+    int error=PEHaltRestart(type);
+    panic("YukinoXNU: reset selftest unexpectedly returned %d",error);
+}
+
+int YukinoPlatformExpert::haltRestart(unsigned int type)
+{
+    switch(type){
+    case kPEHaltCPU:case kPEUPSDelayHaltCPU:
+    case kPERestartCPU:case kPEPanicRestartCPU:case kPEPanicRestartCPUNoCallouts:{
+        int off=type==kPEHaltCPU || type==kPEUPSDelayHaltCPU;
+        IOLog("YukinoXNU: PSCI system %s requested type=%u\n",off ? "off":"reset",type);
+        int error=yukino_psci_system(off);
+        IOLog("YukinoXNU: PSCI system call returned %d; firmware did not complete %s\n",error,off ? "off":"reset");
+        return -1;
+    }
+    default:return IODTPlatformExpert::haltRestart(type);
+    }
 }
 
 const char *YukinoPlatformExpert::deleteList(void) { return "()"; }
