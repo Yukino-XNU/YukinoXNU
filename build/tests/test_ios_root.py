@@ -66,6 +66,16 @@ class FirmwareTests(unittest.TestCase):
         with mock.patch.object(identity,'identity_values',return_value=(b'',0x8015,0x5357454554000001)):
             self.assertEqual(identity.platform_uuid(None,None),'A9683613-3704-53F2-95D0-98A8FB574E78')
 
+    def test_local_development_identity_is_stable_and_not_global_mac(self):
+        serial,wifi,bluetooth=identity.development_metadata(0x123456789)
+        self.assertEqual((serial,wifi,bluetooth),identity.development_metadata(0x123456789))
+        self.assertEqual(serial,'YKN123456789')
+        self.assertNotEqual(wifi,bluetooth)
+        self.assertNotEqual(wifi,identity.development_metadata(0x123456788)[1])
+        for value in (wifi,bluetooth):
+            self.assertEqual(len(value),6)
+            self.assertEqual(value[0]&3,2)
+
     def test_product_metadata_filters_hardware_and_placeholders(self):
         def node(props, children=()):
             out = struct.pack('<II', len(props), len(children))

@@ -54,11 +54,13 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
                   lk_u64 dram_base, const char *command, const struct lk_memory_map *map)
 {
     struct lk_adt_writer w;
+    int development=ios_mode(command) && argument(command,"yukino-desktop=1");
     lk_u32 method=profile->psci_method ? (lk_u32)profile->psci_method:LK_PSCI_SMC;
     if (lk_adt_init(&w, (void *)(lk_uptr)boot->adt, LK_ADT_MAX_SIZE) ||
         lk_adt_begin(&w, "device-tree") || lk_adt_string(&w, "model", ios_mode(command) ? lk_ios_product:profile->model) ||
         platform_compatible(&w, ios_mode(command) ? lk_ios_board:profile->compatible) ||
         (ios_mode(command) && lk_adt_string(&w,"target-type",lk_ios_target)) ||
+        (development && lk_adt_string(&w,"serial-number",lk_ios_development_serial)) ||
         lk_adt_begin(&w, "chosen") || lk_adt_string(&w, "boot-args", command) ||
         lk_adt_string(&w, "firmware-version", "YukinoXNU") ||
         lk_adt_property(&w, "dram-base", &dram_base, sizeof(dram_base)) ||
@@ -77,8 +79,13 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
     }
     /* Explicit local development desktop profile, matching ios-sweet's
      * native development-device path. No authenticated production identity. */
-    if(ios_mode(command) && argument(command,"yukino-desktop=1")){
+    if(development){
         lk_u32 development=0,security=1;
+        /* MobileGestalt uses these identity inputs when hashing a local app
+         * installation ID. Without them it waits for absent Apple radios.
+         * No network service, hardware capability or real MAC is published. */
+        if(lk_adt_property(&w,"mac-address-wifi0",lk_ios_development_wifi,6) ||
+           lk_adt_property(&w,"mac-address-bluetooth0",lk_ios_development_bluetooth,6))return -1;
         if(lk_adt_property(&w,"certificate-production-status",&development,4) ||
            lk_adt_property(&w,"effective-production-status-ap",&development,4) ||
            lk_adt_property(&w,"certificate-security-mode",&security,4) ||

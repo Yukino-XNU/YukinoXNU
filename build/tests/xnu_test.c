@@ -187,6 +187,17 @@ static void loading(void)
             if(i)assert(found);
             else {lk_u32 flag;assert(!found && size==4);memcpy(&flag,value,4);assert(flag==(j>=2));}
         }
+        const char *local[]={"mac-address-wifi0","mac-address-bluetooth0"};
+        for(unsigned j=0;j<2;++j){
+            int found=lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
+                "/chosen",local[j],&value,&size);
+            if(i)assert(found);
+            else assert(!found && size==6 && (((const unsigned char *)value)[0]&3)==2);
+        }
+        int serial=lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
+            "/","serial-number",&value,&size);
+        if(i)assert(serial);
+        else assert(!serial && size==13 && !memcmp(value,"YKN",3));
     }
     free(arena);
 }

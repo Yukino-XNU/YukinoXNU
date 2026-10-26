@@ -112,6 +112,16 @@ def platform_uuid(manifest, pin):
     return str(uuid.UUID(bytes=hashlib.sha1(data).digest()[:16], version=5)).upper()
 
 
+def development_metadata(local_id):
+    """Stable local identity inputs; these do not describe working radios."""
+    seed=struct.pack('<Q',local_id)
+    def address(role):
+        value=bytearray(hashlib.sha256(b'YukinoXNU development '+role+seed).digest()[:6])
+        value[0]=(value[0]&0xfc)|2  # locally administered, unicast
+        return bytes(value)
+    return 'YKN%09X' % (local_id & 0xfffffffff),address(b'wifi'),address(b'bluetooth')
+
+
 def identity(manifest, pin, product=None):
     digest, chip, local_id = identity_values(manifest, pin)
     lines = ['#pragma once',
@@ -129,6 +139,12 @@ def identity(manifest, pin, product=None):
         'static const unsigned lk_ios_chip_id = 0x%xU;' % chip,
         '/* Local development identity, not a hardware ECID. */',
         'static const unsigned long long lk_ios_development_id = 0x%xULL;' % local_id]
+    serial,wifi,bluetooth=development_metadata(local_id)
+    lines += ['/* Development-only identity metadata, not radio resources or Apple credentials. */',
+              'static const char lk_ios_development_serial[] = '+json.dumps(serial)+';']
+    for role,value in [('wifi',wifi),('bluetooth',bluetooth)]:
+        lines.append('static const unsigned char lk_ios_development_'+role+'[6] = {'+
+                     ', '.join('0x%02x' % b for b in value)+'};')
     if product:
         lines += ['/* UI facts from the matching DeviceTree; no Apple hardware resources. */',
                   'static const struct { char name[32]; unsigned char data[128]; unsigned size; }',
