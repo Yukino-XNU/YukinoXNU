@@ -62,6 +62,16 @@ int main(void)
     event[0]=0x80;event[2]=2;event[8]=0x10;p16(event+10,1000);p16(event+12,2000);
     event[16]=0x70;p16(event+18,12000);p16(event+20,27000);seal(event,8);seal(event+8,18);
     assert(lk_goodix_poll(&g,&out)==1 && out.mask==0x82 && out.x[1]==1000 && out.y[7]==27000 && ack==1);
+    /* Stock parser takes the high nibble for ID; low finger flags may be
+     * nonzero. Old code rejected these otherwise valid physical frames. */
+    for(unsigned flag=0;flag<16;++flag){
+        if((flag&13)==1)continue;
+        event[8]=0x10|flag;seal(event+8,18);
+        assert(lk_goodix_poll(&g,&out)==1 && out.mask==0x82 && out.x[1]==1000);
+    }
+    /* Pen/hover is not a finger; validate its full payload and release. */
+    event[8]=0x13;seal(event+8,18);assert(lk_goodix_poll(&g,&out)==1 && !out.mask);
+    event[8]=0x10;seal(event+8,18);assert(lk_goodix_poll(&g,&out)==1 && out.mask==0x82);
     struct lk_touch_frame saved=out;
     event[8]=0xa0;seal(event+8,18);assert(lk_goodix_poll(&g,&out)<0 && !memcmp(&saved,&out,sizeof(out)));
     event[8]=0x10;p16(event+10,12201);seal(event+8,18);assert(lk_goodix_poll(&g,&out)<0);
@@ -69,7 +79,18 @@ int main(void)
     event[2]=2;seal(event,8);
     event[16]=0x10;seal(event+8,18);assert(lk_goodix_poll(&g,&out)<0 && !memcmp(&saved,&out,sizeof(out)));
     event[2]=0;seal(event,8);assert(lk_goodix_poll(&g,&out)==1 && !out.mask);
+    event[0]=0x40;event[2]=1;seal(event,8);
+    assert(lk_goodix_poll(&g,&out)==-4 && g.request==1 && !out.mask);
+    unsigned ack_before=ack;event[6]^=1;
+    assert(lk_goodix_poll(&g,&out)<0 && ack==ack_before && g.header[0]==0x40);
     event[0]=0;assert(!lk_goodix_poll(&g,&out));
+    memset(event,0,sizeof(event));event[0]=0x88;event[2]=10;
+    for(unsigned i=0;i<10;++i){event[8+i*8]=(i<<4)|8;p16(event+10+i*8,1200+i);p16(event+12+i*8,2700+i);}
+    seal(event,8);seal(event+8,82);
+    assert(lk_goodix_poll(&g,&out)==1 && out.mask==0x3ff && out.x[9]==1209 && out.y[9]==2709);
+    saved=out;event[89]^=1;
+    assert(lk_goodix_poll(&g,&out)<0 && !memcmp(&saved,&out,sizeof(out)));
+    event[2]=0;seal(event,8);assert(lk_goodix_poll(&g,&out)==1 && !out.mask);
     info[32]=255;seal(info,sizeof(info));assert(lk_goodix_info(&g,info,sizeof(info))<0);
     fail=1;assert(lk_goodix_poll(&g,&out)==-3);fail=0;
     struct fifo model={0};struct lk_spi bus={.context=&model,.read=rd,.write=wr,.time_us=clock_us,
@@ -80,5 +101,5 @@ int main(void)
     for(unsigned i=0;i<sizeof(tx);++i)assert(rx[i]==(unsigned char)(tx[i]^0x5a));
     model.hang=1;assert(lk_mtk_spi_transfer(&bus,tx,rx,9)==-3 && bus.failed && !model.cs);
     unsigned commands=model.starts;assert(lk_mtk_spi_transfer(&bus,tx,rx,9)<0 && model.starts==commands);
-    puts("Touch: wire checksums/IC offsets, full two-contact/release frames, bad IDs/lengths, SPI multi-FIFO CS and timeout ownership passed");
+    puts("Touch: stock finger flags/pen exclusion, ten-contact continuation/release, bad checksums/IDs/lengths, firmware requests, SPI multi-FIFO CS and timeout ownership passed");
 }

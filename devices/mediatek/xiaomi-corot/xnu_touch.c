@@ -13,9 +13,11 @@ static struct {
     struct lk_spi controller;
     struct lk_pmif bus;
     struct lk_goodix chip;
-    lk_u64 esd_time;
-    unsigned stage;
+    lk_u64 esd_time, poll_time;
+    unsigned stage, packets, errors, fallback;
 } touch;
+static struct lk_touch_diagnostics diagnostic;
+#define RECORD(field,value) __atomic_store_n(&diagnostic.field,(value),__ATOMIC_RELAXED)
 static lk_u32 rd(lk_uptr base,lk_u32 offset){return *(volatile lk_u32 *)(base+offset);}
 static void wr(lk_uptr base,lk_u32 offset,lk_u32 value)
 {__asm__ volatile("dmb oshst":::"memory");*(volatile lk_u32 *)(base+offset)=value;__asm__ volatile("dsb osh":::"memory");}
@@ -122,10 +124,12 @@ int yukino_touch_open(void (*delay)(unsigned))
     touch.chip=(struct lk_goodix){.transfer=transfer,.max_x=(lk_u16)touch.bounds[0],.max_y=(lk_u16)touch.bounds[1]};
     if(lk_goodix_open(&touch.chip))goto failed;
     touch.esd_time=time_us(NULL);
-    printf("YukinoXNU: Goodix touch PID=%s SPI6 ready raw=%ux%u event=0x%x prefix=%u\n",
-        touch.chip.product,touch.bounds[0],touch.bounds[1],touch.chip.event_addr,touch.chip.prefix);
+    printf("YukinoXNU: Goodix touch PID=%s SPI6 ready raw=%ux%u event=0x%x prefix=%u config=0x%x\n",
+        touch.chip.product,touch.bounds[0],touch.bounds[1],touch.chip.event_addr,touch.chip.prefix,touch.chip.config_id);
+    RECORD(ready,1);
     return 1;
 failed:
+    RECORD(ready,-1);RECORD(status,-(int)touch.stage);
     printf("YukinoXNU: touch unavailable stage=%u PMIF=%u/0x%x SPI=0x%x\n",touch.stage,touch.bus.stage,touch.bus.status,
            touch.stage>=5 ? rd(touch.spi,0x20):0);
     return -1;
@@ -137,7 +141,43 @@ int yukino_touch_poll(struct lk_touch_frame *frame)
         int error=lk_goodix_feed_esd(&touch.chip);if(error)return error;
         touch.esd_time=now;
     }
-    if(rd(touch.gpio,0x200)&(1U<<touch.pins[1]))return 0;
-    return lk_goodix_poll(&touch.chip,frame);
+    unsigned high=(rd(touch.gpio,0x200)&(1U<<touch.pins[1]))!=0;
+    RECORD(irq,high);
+    /* IRQ is a latency hint, never the sole proof that no packet exists.
+     * The controller's checked ready flag is authoritative. Read at least
+     * every 32ms, including when a handoff leaves the interrupt pad high. */
+    if(high && now-touch.poll_time<32000)return 0;
+    touch.poll_time=now;
+    __atomic_add_fetch(&diagnostic.polls,1,__ATOMIC_RELAXED);
+    int status=lk_goodix_poll(&touch.chip,frame);
+    if(touch.chip.header[0]){
+        __atomic_add_fetch(&diagnostic.packets,1,__ATOMIC_RELAXED);
+        const unsigned char *h=touch.chip.header,*p=touch.chip.point;
+        RECORD(flags,h[0]);RECORD(point,p[0]);RECORD(request,touch.chip.request);
+        RECORD(x,p[2]|((unsigned)p[3]<<8));RECORD(y,p[4]|((unsigned)p[5]<<8));
+    }
+    if(status==1)__atomic_add_fetch(&diagnostic.frames,1,__ATOMIC_RELAXED);
+    if(status<0)__atomic_add_fetch(&diagnostic.rejected,1,__ATOMIC_RELAXED);
+    if(status)RECORD(status,status);
+    if(touch.chip.header[0] && touch.packets<3){
+        ++touch.packets;
+        const unsigned char *h=touch.chip.header,*p=touch.chip.point;
+        printf("YukinoXNU: touch packet IRQ=%u flags=0x%x count=%u point=0x%x xy=%u,%u status=%d request=%u\n",
+            high,h[0],h[2]&15,p[0],p[2]|((unsigned)p[3]<<8),p[4]|((unsigned)p[5]<<8),status,touch.chip.request);
+    }
+    if(status==1 && high && !touch.fallback){touch.fallback=1;printf("YukinoXNU: touch IRQ high; checked SPI polling active\n");}
+    if(status<0 && touch.errors<3){
+        ++touch.errors;
+        printf("YukinoXNU: touch packet rejected error=%d flags=0x%x point=0x%x request=%u\n",
+            status,touch.chip.header[0],touch.chip.point[0],touch.chip.request);
+    }
+    return touch.controller.failed ? -3:status;
 }
 void yukino_touch_bounds(lk_u32 *x,lk_u32 *y){*x=touch.bounds[0];*y=touch.bounds[1];}
+void yukino_touch_diagnostics(struct lk_touch_diagnostics *out)
+{
+#define COPY(field) out->field=__atomic_load_n(&diagnostic.field,__ATOMIC_RELAXED)
+    COPY(ready);COPY(status);COPY(irq);COPY(polls);COPY(packets);COPY(frames);COPY(rejected);
+    COPY(flags);COPY(point);COPY(x);COPY(y);COPY(request);
+#undef COPY
+}

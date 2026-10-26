@@ -5,9 +5,11 @@ struct lk_touch_frame {lk_u32 mask;lk_u16 x[LK_TOUCH_CONTACTS],y[LK_TOUCH_CONTAC
 struct lk_goodix {
     void *context;
     int (*transfer)(void *,const unsigned char *,unsigned char *,lk_u32);
-    lk_u32 event_addr, command_addr, esd_addr;
+    lk_u32 event_addr, command_addr, esd_addr, config_id;
     lk_u16 max_x,max_y;
-    unsigned prefix, errors;
+    unsigned prefix;
+    /* Last packet evidence, including failures; not a synthetic input event. */
+    unsigned char header[8], point[8], request;
     char product[9];
 };
 int lk_goodix_open(struct lk_goodix *);

@@ -62,6 +62,8 @@ SOFTWARE.
 extern "C" {
 #include <lk/xnu_console.h>
 #include <lk/fb_blit.h>
+#include <lk/xnu_touch.h>
+extern unsigned char iso_font[256*16];
 }
 
 #if defined(YUKINO_EXPERIMENTAL_CLANG)
@@ -128,6 +130,7 @@ public:
 	bool          fConsolePaused;
 	uint8_t       fPending[YUKINO_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
 	bool          fDirty;
+	bool          fTouchDebug;
 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
 	bool          fPowerOff;      /* RequestPowerChange(0) */
 	uint32_t      fFadeStep;      /* fade-out steps done while off */
@@ -137,6 +140,7 @@ public:
 	void removeClient(IOMobileFramebufferUserClient *client);
 	void swap(const uint8_t *rec);
 	void present(const uint8_t *rec);
+	bool touchOverlay(void);
 };
 
 OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
@@ -179,6 +183,9 @@ AppleCLCD::start(IOService *provider)
         memcpy(&fDpi,dpi->getBytesNoCopy(),4);
         if(!fDpi || fDpi>1000)return false;
         fLogicalW=fWidth;fLogicalH=fHeight;
+	int touchDebug=0;
+	PE_parse_boot_argn("yukino-touch-debug",&touchDebug,sizeof(touchDebug));
+	fTouchDebug=touchDebug==1;
 	fLock = IOLockAlloc();
 	fClients = OSArray::withCapacity(4);
 	fSurface = yukino_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, YUKINO_FB_FORMAT_BGRA);
@@ -252,6 +259,8 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
         if(flush){memcpy(rec,fb->fPending,sizeof(rec));fb->fDirty=false;}
         IOLockUnlock(fb->fLock);
         if(flush)fb->present(rec);
+        else if(fb->fConsolePaused && (count%fb->fFlushTicks)==0 && fb->touchOverlay())
+            (void)yukino_console_present();
 
 	sender->setTimeoutUS(YUKINO_FB_VSYNC_US);
 }
@@ -331,6 +340,7 @@ AppleCLCD::present(const uint8_t *rec)
             }
             surface->release();
         }
+        if(changed)touchOverlay();
         if(changed){
             yukino_console_set_graphics(1);
             if(yukino_console_present()){
@@ -339,6 +349,33 @@ AppleCLCD::present(const uint8_t *rec)
             IOLockLock(fLock);fCompleted=get32(rec,0x50);IOLockWakeup(fLock,&fCompleted,false);IOLockUnlock(fLock);
             if(!fConsolePaused){fConsolePaused=true;IOLog("YukinoXNU: first iOS display frame presented\n");}
         }
+}
+
+/* Debug-only, native framebuffer workloop owns these writes. No MMIO, HID
+ * lock or SPI transaction runs here. Reuse XNU's existing 8x16 vc font.
+ * Redraw after compositing so the evidence survives the Hello screen. */
+bool AppleCLCD::touchOverlay(void)
+{
+    if(!fTouchDebug || fWidth<64 || fHeight<96)return false;
+    struct lk_touch_diagnostics d;
+    yukino_touch_diagnostics(&d);
+    lk_u32 clients,events;yukino_hid_touch_diagnostics(&clients,&events);
+    char text[2][128];
+    snprintf(text[0],sizeof(text[0]),"TOUCH ready=%d irq=%u poll=%u rx=%u ok=%u err=%u",d.ready,d.irq,d.polls,d.packets,d.frames,d.rejected);
+    snprintf(text[1],sizeof(text[1]),"f=%02x p=%02x xy=%u,%u req=%u st=%d HID=%u/%u",d.flags,d.point,d.x,d.y,d.request,d.status,clients,events);
+    unsigned columns=(fWidth-32)/16;
+    for(unsigned line=0;line<2;++line){
+        size_t length=strlen(text[line]);
+        for(unsigned gy=0;gy<32;++gy){
+            volatile uint32_t *row=(volatile uint32_t *)(fPixels+(uint64_t)(fHeight-96+line*32+gy)*fRowBytes);
+            for(unsigned col=0;col<columns;++col){
+                unsigned ch=col<length ? (unsigned char)text[line][col]:' ';
+                unsigned bits=iso_font[ch*16+gy/2];
+                for(unsigned gx=0;gx<16;++gx)row[16+col*16+gx]=(bits&(1U<<(gx/2))) ? 0x00ffffff:0;
+            }
+        }
+    }
+    return true;
 }
 
 bool

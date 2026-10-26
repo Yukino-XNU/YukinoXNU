@@ -386,6 +386,7 @@ public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	void touch(int finger, bool down, int x, int y);
 	void frame(const struct lk_touch_frame &,UInt32,UInt32);
+	void diagnostics(lk_u32 *clients,lk_u32 *events);
 	void free(void) APPLE_KEXT_OVERRIDE;
 	static void pollFired(OSObject *,IOTimerEventSource *);
 protected:
@@ -400,6 +401,7 @@ private:
 	int fHardware;
 	unsigned fErrors;
 	bool fFirstFrame;
+	lk_u32 fSent;
 	IOFixed fX[YUKINO_TOUCH_FINGERS];
 	IOFixed fY[YUKINO_TOUCH_FINGERS];
 };
@@ -507,10 +509,17 @@ void YukinoHIDTouch::pollFired(OSObject *owner,IOTimerEventSource *sender)
     struct lk_touch_frame report;
     int status=yukino_touch_poll(&report);
     if(status<0){
-        if(++self->fErrors>=8){
+        /* Linux keeps servicing subsequent packets after a bad checksum or
+         * an unsupported firmware request. An uncertain bus/ACK operation
+         * still ends ownership; never retry that transaction. */
+        if(status==-2 || status==-3){
             struct lk_touch_frame released={0};self->frame(released,1,1);
-            IOLog("YukinoXNU HID: touch stopped after transport/protocol error %d\n",status);
+            IOLog("YukinoXNU HID: touch stopped after transport error %d\n",status);
             return;
+        }
+        if(self->fErrors<8 && ++self->fErrors==8){
+            struct lk_touch_frame released={0};self->frame(released,1,1);
+            IOLog("YukinoXNU HID: invalid touch packets dropped; polling continues\n");
         }
     }else{
         self->fErrors=0;
@@ -520,7 +529,7 @@ void YukinoHIDTouch::pollFired(OSObject *owner,IOTimerEventSource *sender)
             if(report.mask && !self->fFirstFrame){self->fFirstFrame=true;IOLog("YukinoXNU HID: first physical touch frame received\n");}
         }
     }
-    sender->setTimeoutMS(8);
+    sender->setTimeoutMS(status<0 ? 32:8);
 }
 
 void YukinoHIDTouch::touch(int finger,bool down,int x,int y)
@@ -591,6 +600,18 @@ void YukinoHIDTouch::frame(const struct lk_touch_frame &report,UInt32 max_x,UInt
     collection->setIntegerValue(kIOHIDEventFieldDigitizerButtonMask,report.mask ? 1:0);
     IOLockUnlock(fLock);
     dispatchEvent(collection);collection->release();
+    __atomic_add_fetch(&fSent,1,__ATOMIC_RELAXED);
+}
+
+void YukinoHIDTouch::diagnostics(lk_u32 *clients,lk_u32 *events)
+{
+    IOLockLock(_clientLock);*clients=_clients->getCount();IOLockUnlock(_clientLock);
+    *events=__atomic_load_n(&fSent,__ATOMIC_RELAXED);
+}
+extern "C" void yukino_hid_touch_diagnostics(lk_u32 *clients,lk_u32 *events)
+{
+    *clients=*events=0;
+    if(gYukinoTouch)gYukinoTouch->diagnostics(clients,events);
 }
 
 /* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */

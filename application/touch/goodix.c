@@ -43,7 +43,7 @@ int lk_goodix_info(struct lk_goodix *g,const unsigned char *p,lk_u32 size)
     lk_u32 command=le32(p+at),event=le32(p+at+44),esd=le32(p+at+110);
     if(command<0x10000 || command>0xfffff || event<0x10000 || event>0xfffff ||
        le16(p+at+48)!=8 || le16(p+at+50)!=8 || (esd && (esd<0x10000 || esd>0xfffff)))return -1;
-    g->command_addr=command;g->event_addr=event;g->esd_addr=esd;return 0;
+    g->command_addr=command;g->event_addr=event;g->esd_addr=esd;g->config_id=le32(p+6);return 0;
 }
 int lk_goodix_open(struct lk_goodix *g)
 {
@@ -66,11 +66,19 @@ int lk_goodix_frame(struct lk_goodix *g,const unsigned char *p,lk_u32 size,struc
 {
     if(!g || !p || !out || size<8 || checksum(p,8) || !(p[0]&0x80))return -1;
     unsigned count=p[2]&15;
-    if(count>10 || size<8+count*8+2 || (count && checksum(p+8,count*8+2)))return -1;
+    if(count>10 || size<8+count*8+2)return -1;
     struct lk_touch_frame frame={0};
+    /* Stock distinguishes pen/hover (types 1/3), not "nonzero = invalid".
+     * Other low-nibble finger flags are consumed by goodix_parse_finger.
+     * Pen has a two-point checksum; release fingers without inventing a pen. */
+    if(count && (p[8]&13)==1){
+        if(size<26 || checksum(p+8,18))return -1;
+        *out=frame;return 1;
+    }
+    if(count && checksum(p+8,count*8+2))return -1;
     for(unsigned i=0;i<count;++i){
         const unsigned char *point=p+8+i*8;unsigned id=point[0]>>4;
-        if(id>=10 || (frame.mask&(1U<<id)) || (point[0]&15)!=0)return -1;
+        if(id>=10 || (frame.mask&(1U<<id)))return -1;
         unsigned x=le16(point+2),y=le16(point+4);
         if(x>g->max_x || y>g->max_y)return -1;
         frame.mask|=1U<<id;frame.x[id]=(lk_u16)x;frame.y[id]=(lk_u16)y;
@@ -80,8 +88,11 @@ int lk_goodix_frame(struct lk_goodix *g,const unsigned char *p,lk_u32 size,struc
 int lk_goodix_poll(struct lk_goodix *g,struct lk_touch_frame *out)
 {
     if(!g || !out || !g->event_addr)return -1;
+    g->header[0]=0;g->request=0;
     unsigned char data[90]={0};int error=access(g,g->event_addr,data,26,0);
     if(error)return error;
+    for(unsigned i=0;i<8;++i){g->header[i]=data[i];g->point[i]=data[i+8];}
+    g->request=0;
     if(!data[0])return 0;
     if(checksum(data,8))return -1;
     unsigned count=data[2]&15;
@@ -90,7 +101,10 @@ int lk_goodix_poll(struct lk_goodix *g,struct lk_touch_frame *out)
     }
     unsigned char zero=0;
     if(access(g,g->event_addr,&zero,1,1))return -2;
-    if(!(data[0]&0x80))return (data[0]&0x40) ? -4:0;
+    if(!(data[0]&0x80)){
+        if(data[0]&0x40){g->request=data[2];return -4;}
+        return 0;
+    }
     return lk_goodix_frame(g,data,sizeof(data),out);
 }
 int lk_goodix_feed_esd(struct lk_goodix *g)
