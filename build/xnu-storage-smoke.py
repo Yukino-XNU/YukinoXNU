@@ -30,9 +30,13 @@ def main():
     p.add_argument('--observe', action='store_true', help='capture an unfinished Apple userland boot; does not declare success')
     p.add_argument('--seconds', type=int, default=45)
     p.add_argument('--framebuffer', action='store_true', help='capture the GUI fixture RAM canvas through QMP')
+    p.add_argument('--gdb', action='store_true', help='local Unix GDB socket for guest CPU/stack inspection')
+    p.add_argument('--panic-hold', type=int, default=0, help='keep a failed guest available to GDB for up to 300 seconds')
     args = p.parse_args()
     if args.snapshot and args.read_only:
         p.error('--snapshot and --read-only are mutually exclusive')
+    if not 0<=args.panic_hold<=300 or (args.panic_hold and not args.gdb):
+        p.error('--panic-hold requires --gdb and a duration in 0..300')
     if ',' in str(args.disk.resolve()) or ',' in str(args.output.resolve()):
         p.error('QEMU disk/output paths cannot contain commas')
     if args.disk.is_symlink() or not stat.S_ISREG(args.disk.stat().st_mode):
@@ -70,6 +74,10 @@ def main():
     else:
         command += ['-kernel', str(args.image.resolve())]
     qmp_path=args.output.resolve()/'qmp.sock'
+    if args.gdb:
+        gdb_path=args.output.resolve()/'gdb.sock'
+        gdb_path.unlink(missing_ok=True)
+        command += ['-gdb',f'unix:{gdb_path},server=on,wait=off']
     if args.framebuffer:
         qmp_path.unlink(missing_ok=True)
         command += ['-qmp',f'unix:{qmp_path},server=on,wait=off']
@@ -119,6 +127,12 @@ def main():
                 if count>len(beats):
                     beats.append(time.monotonic())
                 if b'MACH Reboot' in output:
+                    if args.panic_hold:
+                        if wire is not None:qmp('stop')
+                        (args.output/'panic-held.json').write_text(json.dumps(
+                            {'gdb_socket':str(gdb_path),'hold_seconds':args.panic_hold})+'\n')
+                        until=time.monotonic()+args.panic_hold
+                        while proc.poll() is None and time.monotonic()<until:time.sleep(.1)
                     break
                 if len(beats)>=2 and not args.observe:
                     break

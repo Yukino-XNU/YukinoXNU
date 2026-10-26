@@ -409,6 +409,7 @@ private:
 	int fHardware;
 	unsigned fErrors;
 	bool fFirstFrame;
+    bool fQemuTest;
 	lk_u32 fSent;
 	IOFixed fX[YUKINO_TOUCH_FINGERS];
 	IOFixed fY[YUKINO_TOUCH_FINGERS];
@@ -417,6 +418,10 @@ OSDefineMetaClassAndStructors(YukinoHIDTouch, IOHIDEventService);
 
 static YukinoHIDButtons *gYukinoButtons;
 static YukinoHIDTouch *gYukinoTouch;
+/* Local debugger fixture only: magic, seq, kind, x/key, y, down, ack, status.
+ * Never polled on a physical phone, even if its boot arguments are mistaken. */
+extern "C" { volatile uint32_t yukino_qemu_input[8]; }
+extern "C" void yukino_hid_key(int,int);
 
 bool
 YukinoHIDButtons::start(IOService *provider)
@@ -518,6 +523,17 @@ YukinoHIDTouch::start(IOService *provider)
 		}
 	}
 	gYukinoTouch = this;
+    int test=0;DTEntry testNode;const void *compat;unsigned compatSize;
+    const char ramDisplay[]="yukino,ram-framebuffer";
+    if(PE_parse_boot_argn("yukino-qemu-input",&test,sizeof(test)) && test==1 &&
+       SecureDTLookupEntry(NULL,"/yukino-framebuffer",&testNode)==kSuccess &&
+       SecureDTGetProperty(testNode,"compatible",&compat,&compatSize)==kSuccess &&
+       compatSize==sizeof(ramDisplay) && !memcmp(compat,ramDisplay,sizeof(ramDisplay))){
+        fQemuTest=true;
+        __atomic_store_n(&yukino_qemu_input[0],0x5951494eU,__ATOMIC_RELEASE);
+        setProperty("YukinoInputBackend","QEMU debugger fixture");
+        IOLog("YukinoXNU HID: QEMU input fixture ready\n");
+    }
 	registerService();
 	fPoll=IOTimerEventSource::timerEventSource(this,&YukinoHIDTouch::pollFired);
 	if(fPoll && _hidWorkLoop->addEventSource(fPoll)==kIOReturnSuccess)fPoll->setTimeoutMS(100);
@@ -540,6 +556,22 @@ static void touch_delay(unsigned ms){IOSleep(ms);}
 void YukinoHIDTouch::pollFired(OSObject *owner,IOTimerEventSource *sender)
 {
     YukinoHIDTouch *self=(YukinoHIDTouch *)owner;
+    if(self->fQemuTest){
+        uint32_t seq=__atomic_load_n(&yukino_qemu_input[1],__ATOMIC_ACQUIRE);
+        if(seq!=__atomic_load_n(&yukino_qemu_input[6],__ATOMIC_RELAXED)){
+            uint32_t kind=yukino_qemu_input[2],x=yukino_qemu_input[3],y=yukino_qemu_input[4];
+            uint32_t down=yukino_qemu_input[5],status=1;
+            struct lk_framebuffer fb;
+            if(down<=1 && kind==1 && !yukino_console_framebuffer(&fb) && x<fb.width && y<fb.height){
+                self->touch(0,down!=0,(int)x,(int)y);status=0;
+            }else if(down<=1 && kind==2 && x<4 && gYukinoButtons){
+                yukino_hid_key((int)x,(int)down);status=0;
+            }
+            yukino_qemu_input[7]=status;
+            __atomic_store_n(&yukino_qemu_input[6],seq,__ATOMIC_RELEASE);
+        }
+        sender->setTimeoutMS(8);return;
+    }
     if(!self->fHardware){
         self->fHardware=yukino_touch_open(touch_delay);
         if(self->fHardware!=1)return;
