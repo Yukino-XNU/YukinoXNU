@@ -513,7 +513,12 @@ out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c appl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-test: out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c application/wifi/mt6639.c application/include/lk/wifi.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/wifi_test out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+	./out/tests/wifi_test
 	./out/tests/power_test
 	./out/tests/xnu_keybag_state_test
 	./out/tests/touch_test
