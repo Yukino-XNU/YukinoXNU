@@ -39,3 +39,19 @@ failed:
     b->failed = 1;
     return -1;
 }
+
+int lk_pmif_write8(struct lk_pmif *b,lk_u32 slave,lk_u32 address,unsigned char value)
+{
+    if(!b || !b->read32 || !b->write32 || !b->ticks || !b->timeout ||
+       (b->channel&3) || b->channel>0xffff-0x28 || slave>15 || address>0xffff || b->failed)return -1;
+    b->stage=20;
+    if(wait_state(b,0))goto failed_write;
+    b->stage=21;
+    if(b->write32(b->context,b->channel+4,value) ||
+       b->write32(b->context,b->channel,(3U<<30)|(1U<<29)|(slave<<24)|address))goto failed_write;
+    b->stage=22;
+    if(wait_state(b,0))goto failed_write;
+    b->stage=0;return 0;
+failed_write:
+    b->failed=1;return -1;
+}

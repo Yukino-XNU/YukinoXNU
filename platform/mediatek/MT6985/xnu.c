@@ -1,6 +1,8 @@
 #include <platform/xnu.h>
 #include <lk/fdt.h>
 #ifdef LK_XNU_BOOTSTRAP
+__attribute__((weak)) int lk_device_xnu_touch(struct lk_adt_writer *w,const struct lk_xnu_environment *env)
+{(void)w;(void)env;return 0;}
 #include <lk/adt.h>
 #include <lk/secure_rng.h>
 #include <platform/display.h>
@@ -65,6 +67,7 @@ int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
         lk_adt_begin(w,"yukino-storage") || lk_adt_string(w,"compatible","mediatek,mt6985-ufshci") ||
         lk_adt_u64_pair(w,"reg",ufs.base,ufs.size) ||
         (env->root_partition && lk_adt_string(w,"root-partition",env->root_partition)) ||
-        lk_adt_property(w,"read-only",&read_only,sizeof(read_only)) || lk_adt_end(w);
+        lk_adt_property(w,"read-only",&read_only,sizeof(read_only)) || lk_adt_end(w) ||
+        lk_device_xnu_touch(w,env);
 }
 #endif

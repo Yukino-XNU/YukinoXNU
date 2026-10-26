@@ -48,6 +48,7 @@ SOFTWARE.
 #include <pexpert/pexpert.h>
 extern "C" {
 #include <lk/xnu_console.h>
+#include <lk/xnu_touch.h>
 #include <pexpert/device_tree.h>
 }
 
@@ -384,6 +385,9 @@ class YukinoHIDTouch : public IOHIDEventService {
 public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	void touch(int finger, bool down, int x, int y);
+	void frame(const struct lk_touch_frame &,UInt32,UInt32);
+	void free(void) APPLE_KEXT_OVERRIDE;
+	static void pollFired(OSObject *,IOTimerEventSource *);
 protected:
 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Digitizer; }
 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Dig_TouchScreen; }
@@ -391,6 +395,11 @@ protected:
 private:
 	IOLock *fLock;
 	bool fDown[YUKINO_TOUCH_FINGERS];
+	bool fEdge[YUKINO_TOUCH_FINGERS];
+	IOTimerEventSource *fPoll;
+	int fHardware;
+	unsigned fErrors;
+	bool fFirstFrame;
 	IOFixed fX[YUKINO_TOUCH_FINGERS];
 	IOFixed fY[YUKINO_TOUCH_FINGERS];
 };
@@ -469,95 +478,119 @@ YukinoHIDTouch::start(IOService *provider)
 	}
 	gYukinoTouch = this;
 	registerService();
+	fPoll=IOTimerEventSource::timerEventSource(this,&YukinoHIDTouch::pollFired);
+	if(fPoll && _hidWorkLoop->addEventSource(fPoll)==kIOReturnSuccess)fPoll->setTimeoutMS(100);
+	else OSSafeReleaseNULL(fPoll);
 	IOLog("YukinoXNU HID: touch registered\n");
 	return true;
 }
 
 void
-YukinoHIDTouch::touch(int finger, bool down, int x, int y)
+YukinoHIDTouch::free(void)
 {
-	uint64_t now = mach_absolute_time();
-	IOHIDEvent *collection;
-	bool any = false;
+    if(gYukinoTouch==this)gYukinoTouch=NULL;
+    if(fPoll){fPoll->cancelTimeout();if(_hidWorkLoop)_hidWorkLoop->removeEventSource(fPoll);}
+    OSSafeReleaseNULL(fPoll);
+    if(fLock){IOLockFree(fLock);fLock=NULL;}
+    IOHIDEventService::free();
+}
 
-	if (finger < 0 || finger >= YUKINO_TOUCH_FINGERS) {
-		return;
-	}
-	struct lk_framebuffer fb;
-	if(yukino_console_framebuffer(&fb))return;
-	int width=(int)fb.width,height=(int)fb.height;
-	x = x < 0 ? 0 : (x > width-1 ? width-1 : x);
-	y = y < 0 ? 0 : (y > height-1 ? height-1 : y);
+static void touch_delay(unsigned ms){IOSleep(ms);}
+void YukinoHIDTouch::pollFired(OSObject *owner,IOTimerEventSource *sender)
+{
+    YukinoHIDTouch *self=(YukinoHIDTouch *)owner;
+    if(!self->fHardware){
+        self->fHardware=yukino_touch_open(touch_delay);
+        if(self->fHardware!=1)return;
+        self->setProperty("YukinoInputBackend","Goodix SPI6");
+    }
+    struct lk_touch_frame report;
+    int status=yukino_touch_poll(&report);
+    if(status<0){
+        if(++self->fErrors>=8){
+            struct lk_touch_frame released={0};self->frame(released,1,1);
+            IOLog("YukinoXNU HID: touch stopped after transport/protocol error %d\n",status);
+            return;
+        }
+    }else{
+        self->fErrors=0;
+        if(status==1){
+            lk_u32 max_x,max_y;yukino_touch_bounds(&max_x,&max_y);
+            self->frame(report,max_x,max_y);
+            if(report.mask && !self->fFirstFrame){self->fFirstFrame=true;IOLog("YukinoXNU HID: first physical touch frame received\n");}
+        }
+    }
+    sender->setTimeoutMS(8);
+}
 
-	IOLockLock(fLock);
-	bool was = fDown[finger];
-	IOFixed nx = (IOFixed)(((int64_t)x << 16) / width);
-	IOFixed ny = (IOFixed)(((int64_t)y << 16) / height);
-	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
-	if (was == down && !moved) {
-		IOLockUnlock(fLock);
-		return;
-	}
+void YukinoHIDTouch::touch(int finger,bool down,int x,int y)
+{
+    struct lk_framebuffer fb;
+    if(finger<0 || finger>=10 || yukino_console_framebuffer(&fb) || fb.width>65535 || fb.height>65535)return;
+    struct lk_touch_frame report={0};
+    IOLockLock(fLock);
+    for(unsigned i=0;i<10;++i){
+        if(fDown[i])report.mask|=1U<<i;
+        report.x[i]=(lk_u16)(((uint64_t)fX[i]*fb.width)>>16);
+        report.y[i]=(lk_u16)(((uint64_t)fY[i]*fb.height)>>16);
+    }
+    IOLockUnlock(fLock);
+    if(down)report.mask|=1U<<finger;else report.mask&=~(1U<<finger);
+    report.x[finger]=(lk_u16)(x<0 ? 0:x>=(int)fb.width ? fb.width-1:(unsigned)x);
+    report.y[finger]=(lk_u16)(y<0 ? 0:y>=(int)fb.height ? fb.height-1:(unsigned)y);
+    frame(report,fb.width,fb.height);
+}
 
-	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);
-	if (!collection) {
-		IOLockUnlock(fLock);
-		return;
-	}
-	collection->setIntegerValue(kIOHIDEventFieldDigitizerCollection, TRUE);
-
-	UInt32 cmask = 0;
-	for (int i = 0; i < YUKINO_TOUCH_FINGERS; i++) {
-		bool d = (i == finger) ? down : fDown[i];
-		if (i != finger && !d) {
-			continue;
-		}
-		IOFixed fx = (i == finger && down) ? nx : fX[i];
-		IOFixed fy = (i == finger && down) ? ny : fY[i];
-		IOHIDEvent *child = IOHIDEvent::digitizerEvent(now, (UInt32)i + 2, kIOHIDDigitizerTransducerTypeFinger,
-		    d, d ? 1 : 0, fx, fy);
-		if (!child) {
-			continue;
-		}
-		UInt32 mask = 0;
-		if (i == finger) {
-			if (was != down) {
-				mask |= kIOHIDDigitizerEventTouch | kIOHIDDigitizerEventRange;
-			}
-			if (moved) {
-				mask |= kIOHIDDigitizerEventPosition;
-			}
-			if (!was && down) {
-				mask |= kIOHIDDigitizerEventIdentity;
-			}
-		}
-		child->setIntegerValue(kIOHIDEventFieldDigitizerIndex, i);
-		child->setIntegerValue(kIOHIDEventFieldDigitizerIdentity, i + 2);
-		child->setIntegerValue(kIOHIDEventFieldDigitizerTouch, d);
-		child->setIntegerValue(kIOHIDEventFieldDigitizerEventMask, mask);
-		collection->appendChild(child);
-		child->release();
-		cmask |= mask;
-		any |= d;
-	}
-	fDown[finger] = down;
-	if (down) {
-		fX[finger] = nx;
-		fY[finger] = ny;
-	}
-	collection->setFixedValue(kIOHIDEventFieldDigitizerX, nx);
-	collection->setFixedValue(kIOHIDEventFieldDigitizerY, ny);
-	collection->setIntegerValue(kIOHIDEventFieldDigitizerRange, any);
-	collection->setIntegerValue(kIOHIDEventFieldDigitizerTouch, any);
-	collection->setIntegerValue(kIOHIDEventFieldDigitizerEventMask, cmask);
-	collection->setIntegerValue(kIOHIDEventFieldDigitizerButtonMask, any ? 1 : 0);
-	IOLockUnlock(fLock);
-
-	if (was != down) {
-		IOLog("YukinoXNU HID: touch %d %s at %d,%d\n", finger, down ? "down" : "up", x, y);
-	}
-	dispatchEvent(collection);
-	collection->release();
+/* One controller packet becomes one complete multi-contact HID collection.
+ * Keep edge identity through release so UIKit can recognize home gestures. */
+void YukinoHIDTouch::frame(const struct lk_touch_frame &report,UInt32 max_x,UInt32 max_y)
+{
+    if(!max_x || !max_y || (report.mask&~0x3ffU))return;
+    struct lk_framebuffer fb;if(yukino_console_framebuffer(&fb))return;
+    IOFixed nx[10],ny[10];bool edge[10],changed=false;
+    IOLockLock(fLock);
+    for(unsigned i=0;i<10;++i){
+        bool down=(report.mask&(1U<<i))!=0;
+        unsigned x=report.x[i]>=max_x ? max_x-1:report.x[i];
+        unsigned y=report.y[i]>=max_y ? max_y-1:report.y[i];
+        nx[i]=down ? (IOFixed)(((uint64_t)x<<16)/max_x):fX[i];
+        ny[i]=down ? (IOFixed)(((uint64_t)y<<16)/max_y):fY[i];
+        edge[i]=fEdge[i];
+        if(!fDown[i] && down){
+            edge[i]=x<(uint64_t)48*max_x/fb.width || x>=(uint64_t)(fb.width-48)*max_x/fb.width ||
+                    y<(uint64_t)48*max_y/fb.height || y>=(uint64_t)(fb.height-48)*max_y/fb.height;
+        }
+        changed|=(down!=fDown[i]) || (down && (nx[i]!=fX[i] || ny[i]!=fY[i]));
+    }
+    if(!changed){IOLockUnlock(fLock);return;}
+    uint64_t now=mach_absolute_time();
+    IOHIDEvent *collection=IOHIDEvent::digitizerEvent(now,0,kIOHIDDigitizerTransducerTypeHand,false,0,0,0);
+    if(!collection){IOLockUnlock(fLock);return;}
+    collection->setIntegerValue(kIOHIDEventFieldDigitizerCollection,TRUE);
+    UInt32 all=0;bool position=false;
+    for(unsigned i=0;i<10;++i){
+        bool down=(report.mask&(1U<<i))!=0;
+        if(!down && !fDown[i])continue;
+        IOHIDEvent *child=IOHIDEvent::digitizerEvent(now,i+2,kIOHIDDigitizerTransducerTypeFinger,down,down ? 1:0,nx[i],ny[i]);
+        if(!child){collection->release();IOLockUnlock(fLock);return;}
+        UInt32 mask=edge[i] ? kIOHIDDigitizerEventFromEdgeTip:0;
+        if(down!=fDown[i])mask|=kIOHIDDigitizerEventTouch|kIOHIDDigitizerEventRange;
+        if(down && (nx[i]!=fX[i] || ny[i]!=fY[i]))mask|=kIOHIDDigitizerEventPosition;
+        if(down && !fDown[i])mask|=kIOHIDDigitizerEventIdentity;
+        child->setIntegerValue(kIOHIDEventFieldDigitizerIndex,i);
+        child->setIntegerValue(kIOHIDEventFieldDigitizerIdentity,i+2);
+        child->setIntegerValue(kIOHIDEventFieldDigitizerTouch,down);
+        child->setIntegerValue(kIOHIDEventFieldDigitizerEventMask,mask);
+        collection->appendChild(child);child->release();all|=mask;
+        if(!position){collection->setFixedValue(kIOHIDEventFieldDigitizerX,nx[i]);collection->setFixedValue(kIOHIDEventFieldDigitizerY,ny[i]);position=true;}
+    }
+    for(unsigned i=0;i<10;++i){fDown[i]=(report.mask&(1U<<i))!=0;fX[i]=nx[i];fY[i]=ny[i];fEdge[i]=edge[i];}
+    collection->setIntegerValue(kIOHIDEventFieldDigitizerRange,report.mask!=0);
+    collection->setIntegerValue(kIOHIDEventFieldDigitizerTouch,report.mask!=0);
+    collection->setIntegerValue(kIOHIDEventFieldDigitizerEventMask,all);
+    collection->setIntegerValue(kIOHIDEventFieldDigitizerButtonMask,report.mask ? 1:0);
+    IOLockUnlock(fLock);
+    dispatchEvent(collection);collection->release();
 }
 
 /* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */

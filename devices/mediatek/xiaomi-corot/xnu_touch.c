@@ -1,0 +1,143 @@
+/* corot native touch adapter. GPIOs, supplies and bus resources arrive in ADT.
+ * Register sequences follow pinned Xiaomi corot-t-oss SPI, pinctrl, clock,
+ * MT6373 regulator and PMIF sources; no controller firmware programming. */
+#include <lk/xnu_touch.h>
+#include <lk/spi.h>
+#include <lk/pmif.h>
+#include <libkern/libkern.h>
+#include <pexpert/device_tree.h>
+extern unsigned long ml_io_map(unsigned long,unsigned long);
+static struct {
+    lk_uptr spi,gpio,irq_io,spi_io,clock,mux,pmif;
+    lk_u32 pins[6],rails[7],bounds[2];
+    struct lk_spi controller;
+    struct lk_pmif bus;
+    struct lk_goodix chip;
+    lk_u64 esd_time;
+    unsigned stage;
+} touch;
+static lk_u32 rd(lk_uptr base,lk_u32 offset){return *(volatile lk_u32 *)(base+offset);}
+static void wr(lk_uptr base,lk_u32 offset,lk_u32 value)
+{__asm__ volatile("dmb oshst":::"memory");*(volatile lk_u32 *)(base+offset)=value;__asm__ volatile("dsb osh":::"memory");}
+static void bits(lk_uptr base,lk_u32 offset,lk_u32 mask,lk_u32 value)
+{wr(base,offset,(rd(base,offset)&~mask)|(value&mask));}
+static lk_u64 time_us(void *context)
+{(void)context;lk_u64 t,h;__asm__ volatile("mrs %0,cntpct_el0":"=r"(t));__asm__ volatile("mrs %0,cntfrq_el0":"=r"(h));return h ? (t/h)*1000000+(t%h)*1000000/h:0;}
+static lk_u32 spi_read(void *context,lk_u32 offset){(void)context;return rd(touch.spi,offset);}
+static void spi_write(void *context,lk_u32 offset,lk_u32 value){(void)context;wr(touch.spi,offset,value);}
+static int transfer(void *context,const unsigned char *tx,unsigned char *rx,lk_u32 size)
+{(void)context;return lk_mtk_spi_transfer(&touch.controller,tx,rx,size);}
+static int pm_read(void *context,lk_u32 offset,lk_u32 *value)
+{(void)context;if(offset>=0x900 || (offset&3))return -1;*value=rd(touch.pmif,offset);return 0;}
+static int pm_write(void *context,lk_u32 offset,lk_u32 value)
+{
+    (void)context;
+    if(offset!=0x880 && offset!=0x884 && offset!=0x8a4)return -1;
+    if(offset==0x884 && value>255)return -1;
+    if(offset==0x8a4 && value!=1)return -1;
+    if(offset==0x880){
+        if((value&0xdf000000U)!=((3U<<30)|(touch.rails[0]<<24)) || (value&0xff0000))return -1;
+        if(value&(1U<<29)){
+            unsigned addr=value&65535;
+            if(addr!=touch.rails[1] && addr!=touch.rails[2] && addr!=touch.rails[4] && addr!=touch.rails[5])return -1;
+        }
+    }
+    wr(touch.pmif,offset,value);return 0;
+}
+static int pm_update(lk_u32 addr,unsigned mask,unsigned value)
+{
+    unsigned char old,verify;unsigned slave=touch.rails[0];
+    if(lk_pmif_read8(&touch.bus,slave,addr,&old))return -1;
+    unsigned char next=(unsigned char)((old&~mask)|(value&mask));
+    if(next!=old && lk_pmif_write8(&touch.bus,slave,addr,next))return -1;
+    return lk_pmif_read8(&touch.bus,slave,addr,&verify) || (verify&mask)!=(next&mask) ? -1:0;
+}
+static int map_reg(DTEntry node,const char *name,lk_uptr *out)
+{
+    const void *p;unsigned n;lk_u64 pair[2];
+    if(SecureDTGetProperty(node,name,&p,&n)!=kSuccess || n!=16)return -1;
+    memcpy(pair,p,16);
+    if(pair[0]>0xffffffff || pair[0]<0x10000000 || pair[1]<0x100 || pair[1]>0x1000 || (pair[0]&4095))return -1;
+    *out=ml_io_map(pair[0],pair[1]);return *out ? 0:-1;
+}
+static int property(DTEntry node,const char *name,void *out,unsigned size)
+{const void *p;unsigned n;if(SecureDTGetProperty(node,name,&p,&n)!=kSuccess || n!=size)return -1;memcpy(out,p,size);return 0;}
+static void mode(unsigned pin,unsigned function)
+{unsigned shift=(pin%8)*4;bits(touch.gpio,0x300+(pin/8)*16,15U<<shift,function<<shift);}
+static void reset_pin(int high)
+{
+    unsigned pin=touch.pins[0],bit=1U<<(pin%32);
+    wr(touch.gpio,0x100+(pin/32)*16+(high ? 4:8),bit);
+    wr(touch.gpio,(pin/32)*16+4,bit);
+}
+int yukino_touch_open(void (*delay)(unsigned))
+{
+    DTEntry node;const void *kind;unsigned length;
+    if(!delay || SecureDTLookupEntry(NULL,"/yukino-touch",&node)!=kSuccess)return 0;
+    if(SecureDTGetProperty(node,"compatible",&kind,&length)!=kSuccess ||
+       length!=sizeof("mediatek,mt6985-goodix-spi") || memcmp(kind,"mediatek,mt6985-goodix-spi",length))return 0;
+    touch.stage=1;
+    if(map_reg(node,"reg",&touch.spi) || map_reg(node,"gpio-reg",&touch.gpio) ||
+       map_reg(node,"irq-iocfg",&touch.irq_io) || map_reg(node,"spi-iocfg",&touch.spi_io) ||
+       map_reg(node,"clock-reg",&touch.clock) || map_reg(node,"mux-reg",&touch.mux) ||
+       map_reg(node,"pmif-reg",&touch.pmif) || property(node,"pins",touch.pins,sizeof(touch.pins)) ||
+       property(node,"rails",touch.rails,sizeof(touch.rails)) || property(node,"raw-bounds",touch.bounds,sizeof(touch.bounds)))goto failed;
+    /* This transport implements the published SPI6_B pin group and MT6373
+     * supply registers. Refuse a different board's wiring before any write. */
+    if(touch.pins[0]!=3 || touch.pins[1]!=8 || touch.pins[2]!=164 || touch.pins[3]!=165 ||
+       touch.pins[4]!=166 || touch.pins[5]!=167 || touch.rails[0]!=5 ||
+       touch.rails[1]!=0x1d23 || touch.rails[2]!=0x1e35 || touch.rails[3]!=4 ||
+       touch.rails[4]!=0x1c23 || touch.rails[5]!=0x1e19 || touch.rails[6]!=13 ||
+       touch.bounds[0]>65535 || touch.bounds[1]>65535 || !touch.bounds[0] || !touch.bounds[1])goto failed;
+    touch.stage=2;
+    if(!(rd(touch.pmif,0)&1) || !(rd(touch.pmif,0x3b8)&1))goto failed;
+    touch.bus=(struct lk_pmif){.read32=pm_read,.write32=pm_write,.ticks=time_us,.timeout=5000,.channel=0x880};
+    unsigned char id;
+    if(lk_pmif_read8(&touch.bus,touch.rails[0],0xb,&id) || id!=0x73)goto failed;
+    touch.stage=3;
+    mode(touch.pins[0],0);reset_pin(0);mode(touch.pins[1],0);
+    wr(touch.gpio,8,1U<<touch.pins[1]); /* interrupt input */
+    wr(touch.irq_io,0x64,1U<<10);wr(touch.irq_io,0xc4,1U<<6);
+    wr(touch.irq_io,0x78,1U<<10);wr(touch.irq_io,0x88,1U<<10);
+    if(pm_update(touch.rails[2],15,touch.rails[3]) || pm_update(touch.rails[1],3,1))goto failed;
+    delay(3);
+    if(pm_update(touch.rails[5],15,touch.rails[6]) || pm_update(touch.rails[4],3,1))goto failed;
+    delay(15);
+    touch.stage=4;
+    /* Fixed 26 MHz source avoids assumptions about inherited PLL rate. */
+    wr(touch.mux,0x78,0x8700);wr(touch.mux,4,1U<<25);
+    wr(touch.clock,0x28,1U<<18);
+    delay(1);
+    if((rd(touch.mux,0x70)&0x8700) || (rd(touch.clock,0x10)&(1U<<18)))goto failed;
+    for(unsigned i=2;i<6;++i)mode(touch.pins[i],2);
+    wr(touch.spi_io,0x44,(1U<<7)|(1U<<8)|(1U<<9)|(1U<<10));
+    wr(touch.spi_io,0x94,(1U<<5)|(1U<<6));
+    wr(touch.spi_io,0x58,0x780);wr(touch.spi_io,0x68,0x780);
+    bits(touch.spi_io,0,0x3f000,0x9000); /* two groups: 4 mA */
+    touch.controller=(struct lk_spi){.read=spi_read,.write=spi_write,.time_us=time_us,
+        .source_hz=26000000,.speed_hz=6000000,.timeout_us=5000,.pad=1};
+    if(lk_mtk_spi_init(&touch.controller))goto failed;
+    delay(2);reset_pin(1);delay(100);
+    touch.stage=5;
+    touch.chip=(struct lk_goodix){.transfer=transfer,.max_x=(lk_u16)touch.bounds[0],.max_y=(lk_u16)touch.bounds[1]};
+    if(lk_goodix_open(&touch.chip))goto failed;
+    touch.esd_time=time_us(NULL);
+    printf("YukinoXNU: Goodix touch PID=%s SPI6 ready raw=%ux%u event=0x%x prefix=%u\n",
+        touch.chip.product,touch.bounds[0],touch.bounds[1],touch.chip.event_addr,touch.chip.prefix);
+    return 1;
+failed:
+    printf("YukinoXNU: touch unavailable stage=%u PMIF=%u/0x%x SPI=0x%x\n",touch.stage,touch.bus.stage,touch.bus.status,
+           touch.stage>=5 ? rd(touch.spi,0x20):0);
+    return -1;
+}
+int yukino_touch_poll(struct lk_touch_frame *frame)
+{
+    lk_u64 now=time_us(NULL);
+    if(now-touch.esd_time>=1500000){
+        int error=lk_goodix_feed_esd(&touch.chip);if(error)return error;
+        touch.esd_time=now;
+    }
+    if(rd(touch.gpio,0x200)&(1U<<touch.pins[1]))return 0;
+    return lk_goodix_poll(&touch.chip,frame);
+}
+void yukino_touch_bounds(lk_u32 *x,lk_u32 *y){*x=touch.bounds[0];*y=touch.bounds[1];}

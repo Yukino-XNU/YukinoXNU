@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-struct model { lk_u64 time; lk_u32 state, command, writes, clears, mode; };
+struct model { lk_u64 time; lk_u32 state, command, writes, clears, mode, data; };
 static lk_u64 ticks(void *context) { return ++((struct model *)context)->time; }
 static int read32(void *context, lk_u32 offset, lk_u32 *value)
 {
@@ -15,10 +15,12 @@ static int write32(void *context, lk_u32 offset, lk_u32 value)
 {
     struct model *m = context;
     ++m->writes;
+    if(offset==0x884){assert(!m->state);m->data=value;return 0;}
     if (offset == 0x880) {
-        assert(m->state == 0 && !(value & (1U << 29)));
+        assert(m->state == 0);
         m->command = value;
         if (m->mode == 6) return -1;
+        if(value&(1U<<29)){m->state=m->mode==8 ? 2:0;return 0;}
         m->state = m->mode == 2 ? 2 : 6;
     } else {
         assert(offset == 0x8a4 && value == 1 && m->state == 6);
@@ -48,5 +50,13 @@ int main(void)
         assert(lk_pmif_read8(&b, 4, 0x10000, &value));
         assert(lk_pmif_read8(&b, 4, 0x1e, NULL));
     }
-    puts("PMIF: read-only encoding, handshake, timeouts, MMIO faults, foreign data and poisoned state passed");
+    for(unsigned hang=0;hang<2;++hang){
+        struct model m={.mode=hang ? 8:0};
+        struct lk_pmif b={.context=&m,.read32=read32,.write32=write32,.ticks=ticks,.timeout=20,.channel=0x880};
+        int result=lk_pmif_write8(&b,5,0x1d23,1);
+        assert(m.command==0xe5001d23 && m.data==1 && !m.clears);
+        if(hang){unsigned writes=m.writes;assert(result && b.failed && lk_pmif_write8(&b,5,0x1d23,1) && writes==m.writes);}
+        else assert(!result && !b.failed);
+    }
+    puts("PMIF: read/write encoding, handshake, timeouts, MMIO faults, foreign data and poisoned state passed");
 }

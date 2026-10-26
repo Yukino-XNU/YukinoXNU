@@ -62,6 +62,10 @@ def bootstrap_sources():
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
         ROOT / "application/xnu/kernel_sample.c",
         ROOT / "application/xnu/kernel_task_sample.c",
+        ROOT / "application/spi/mediatek.c", ROOT / "application/touch/goodix.c",
+        ROOT / "application/spmi/pmif.c", ROOT / "devices/mediatek/xiaomi-corot/xnu_touch.c",
+        ROOT / "application/include/lk/spi.h", ROOT / "application/include/lk/goodix.h",
+        ROOT / "application/include/lk/pmif.h", ROOT / "application/include/lk/xnu_touch.h",
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
         ROOT / "application/xnu/kernel_surface.cpp", ROOT / "application/xnu/kernel_framebuffer.cpp",
@@ -265,6 +269,7 @@ def prepare_source():
                       else source / "bsd/dev/yukino_storage.c" if path.name == "kernel_storage.c"
                       else source / "bsd/dev/yukino_sample.c" if path.name == "kernel_sample.c"
                       else source / "osfmk/kern/yukino_task_sample.c" if path.name == "kernel_task_sample.c"
+                      else destination / "corot_touch.c" if path.name == "xnu_touch.c"
                       else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c")
                       else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
                       else destination / "smccc.s" if path.suffix == ".S"

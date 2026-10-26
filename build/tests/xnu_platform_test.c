@@ -14,7 +14,7 @@ static void platform_handoff(const struct lk_fdt *tree)
     struct lk_framebuffer fb = {.base = 0xfe612000, .size = 4880ULL * 2712,
         .width = 1220, .height = 2712, .stride = 4880, .format = LK_PIXEL_ARGB8888};
     struct lk_xnu_environment env = {.tree = tree, .framebuffer = &fb, .random_seed = seed};
-    unsigned char data[2048]; struct lk_adt_writer w; lk_u32 size, length; const void *value;
+    unsigned char data[4096]; struct lk_adt_writer w; lk_u32 size, length; const void *value;
     assert(!lk_adt_init(&w, data, sizeof(data)) && !lk_adt_begin(&w, "device-tree"));
     assert(!mt6985_xnu_describe(&w, &env) && !lk_adt_end(&w) && !lk_adt_finish(&w, &size));
     assert(!lk_adt_lookup(data, size, "/yukino-entropy", "method-fid", &value, &length));
@@ -38,6 +38,12 @@ static void platform_handoff(const struct lk_fdt *tree)
     assert(length==9 && !memcmp(value,"userdata",9));
     assert(!lk_adt_lookup(data,size,"/yukino-storage","read-only",&value,&length));
     assert(length==4 && lk_read_le32(value)==0);
+    assert(!lk_adt_lookup(data,size,"/yukino-touch","reg",&value,&length));
+    assert(length==16 && lk_read_le64(value)==0x11016000 && lk_read_le64((const unsigned char *)value+8)==0x100);
+    assert(!lk_adt_lookup(data,size,"/yukino-touch","pins",&value,&length));
+    assert(length==24 && lk_read_le32(value)==3 && lk_read_le32((const unsigned char *)value+4)==8);
+    assert(!lk_adt_lookup(data,size,"/yukino-touch","raw-bounds",&value,&length));
+    assert(length==8 && lk_read_le32(value)==12200 && lk_read_le32((const unsigned char *)value+4)==27120);
     env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
     env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
     puts("Captured FDT -> XNU firmware entropy/display/storage ADT and missing-input refusal passed; no MMIO");
