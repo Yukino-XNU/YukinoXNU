@@ -44,6 +44,9 @@ def main():
         if disk.exists() or disk.is_symlink():
             p.error('working root already exists; choose a new output directory')
         subprocess.run(['cp', '--reflink=auto', '--sparse=always', '--', str(args.disk.resolve()), str(disk)], check=True)
+        # Frozen inputs are deliberately 0444. The independent working copy
+        # needs owner write permission for HFS journal replay and daemon state.
+        disk.chmod(disk.stat().st_mode | stat.S_IWUSR)
     qemu = ROOT/'build/tools/llvm/usr/bin/qemu-system-aarch64'
     env = os.environ.copy()
     env['LD_LIBRARY_PATH'] = str(qemu.parent.parent/'lib/x86_64-linux-gnu')+':'+env.get('LD_LIBRARY_PATH', '')
