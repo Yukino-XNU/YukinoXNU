@@ -264,6 +264,38 @@ yukino_surface_create_physical(uint64_t phys, uint32_t width, uint32_t height,
 	return s;
 }
 
+/* Shared allocator for client surfaces and the cached default framebuffer.
+ * The latter must never alias the physical scanout or its power-off fade. */
+static IOReturn yukino_surface_storage(YukinoSurface *s)
+{
+    IOBufferMemoryDescriptor *mem=NULL;
+    if((uint64_t)OSAddAtomic64(s->allocSize,(volatile SInt64 *)&yukino_surface_wired)+
+       s->allocSize<=YUKINO_SURFACE_WIRED_MAX)
+        mem=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+            kIODirectionInOut|kIOMemoryKernelUserShared,s->allocSize,page_size);
+    if(!mem){
+        OSAddAtomic64(-(SInt64)s->allocSize,(volatile SInt64 *)&yukino_surface_wired);
+        return kIOReturnNoMemory;
+    }
+    bzero(mem->getBytesNoCopy(),s->allocSize);
+    s->memory=mem;s->mapCache=kIOMapDefaultCache;
+    return yukino_surface_publish(s) ? kIOReturnSuccess:kIOReturnNoResources;
+}
+
+YukinoSurface *yukino_surface_create_buffer(uint32_t width,uint32_t height,
+    uint32_t bytesPerRow,uint32_t pixelFormat)
+{
+    if(!width || !height || width>YUKINO_SURFACE_MAX_DIM || height>YUKINO_SURFACE_MAX_DIM ||
+       bytesPerRow<(uint64_t)width*4 || (uint64_t)bytesPerRow*height>YUKINO_SURFACE_MAX_ALLOC)return NULL;
+    YukinoSurface *s=yukino_surface_alloc();
+    if(!s)return NULL;
+    s->width=width;s->height=height;s->bytesPerRow=bytesPerRow;s->pixelFormat=pixelFormat;
+    s->bytesPerElement=4;s->elementWidth=s->elementHeight=1;
+    s->allocSize=(uint32_t)round_page((uint64_t)bytesPerRow*height);
+    if(yukino_surface_storage(s)!=kIOReturnSuccess){s->release();return NULL;}
+    return s;
+}
+
 mach_port_name_t
 yukino_surface_port_in_task(YukinoSurface *s, task_t task)
 {
@@ -467,10 +499,9 @@ static void
 yukino_surf_log_once(const char *what, uint32_t n)
 {
 	uint32_t bit = (what[0] == 't' ? 48 : 0) + n;
-	if (bit >= 64 || (yukino_surf_logged & (1ULL << bit))) {
+	if (bit >= 64 || (__atomic_fetch_or(&yukino_surf_logged,1ULL<<bit,__ATOMIC_RELAXED)&(1ULL<<bit))) {
 		return;
 	}
-	yukino_surf_logged |= 1ULL << bit;
 	char name[32];
 	proc_selfname(name, sizeof(name));
 	IOLog("YUKINO SURF: %s %s %u\n", name, what, n);
@@ -725,28 +756,11 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 	s->parentID = args->scalarInputCount > 0 ? (uint32_t)args->scalarInput[0] : 0;
 	ret = yukino_surface_layout(s, props);
 	if (ret == kIOReturnSuccess) {
-		IOBufferMemoryDescriptor *mem = NULL;
-		if ((uint64_t)OSAddAtomic64(s->allocSize, (volatile SInt64 *)&yukino_surface_wired) +
-		    s->allocSize <= YUKINO_SURFACE_WIRED_MAX) {
-			mem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
-			    kIODirectionInOut | kIOMemoryKernelUserShared, s->allocSize, page_size);
-		}
-		if (mem == NULL) {
-			OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&yukino_surface_wired);
-			ret = kIOReturnNoMemory;
-		} else {
-			bzero(mem->getBytesNoCopy(), s->allocSize);
-			s->memory = mem;
-			s->mapCache = kIOMapDefaultCache;
-			if (!yukino_surface_publish(s)) {
-				ret = kIOReturnNoResources;
-			}
-		}
+        ret=yukino_surface_storage(s);
 	}
-	if (ret != kIOReturnSuccess || yukino_surface_creates_logged < 64) {
+	if (ret != kIOReturnSuccess || __atomic_fetch_add(&yukino_surface_creates_logged,1,__ATOMIC_RELAXED)<64) {
 		char name[32];
 		proc_selfname(name, sizeof(name));
-		yukino_surface_creates_logged++;
 		IOLog("YUKINO SURF: %s create id %u %ux%u fmt 0x%x bpe %u bpr %u planes %u size %u keys %u -> 0x%x\n",
 		    name, s->id, s->width, s->height, s->pixelFormat, s->bytesPerElement,
 		    s->bytesPerRow, s->planeCount, s->allocSize, props->getCount(), ret);

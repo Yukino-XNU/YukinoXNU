@@ -18,7 +18,10 @@ public:
         }
     }
     void exchange(Surface **slots) {
-        for(unsigned i=0;i<Count;++i){Surface *old=slots[i];slots[i]=held[i];held[i]=old;}
+        for(unsigned i=0;i<Count;++i)exchangeSlot(i,slots);
+    }
+    void exchangeSlot(unsigned i,Surface **slots) {
+        Surface *old=slots[i];slots[i]=held[i];held[i]=old;
     }
     YukinoFrameRefs() = default;
     YukinoFrameRefs(const YukinoFrameRefs &) = delete;

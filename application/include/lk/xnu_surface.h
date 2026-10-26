@@ -27,8 +27,8 @@ SOFTWARE.
  * Built-in IOSurface for YUKINO (see YukinoSurface.cpp).
  *
  * Shared with YukinoFramebuffer.cpp: the framebuffer looks surfaces up by
- * id when a swap names them and publishes the panel memory itself as the
- * default framebuffer surface.
+ * id when a swap names them. The default drawing surface is cached RAM;
+ * the physical scanout is private to the framebuffer driver.
  */
 #ifndef _YUKINO_SURFACE_H
 #define _YUKINO_SURFACE_H
@@ -86,6 +86,8 @@ YukinoSurface *yukino_surface_copy(uint32_t id);
  */
 YukinoSurface *yukino_surface_create_physical(uint64_t phys, uint32_t width,
     uint32_t height, uint32_t bytesPerRow, uint32_t pixelFormat);
+YukinoSurface *yukino_surface_create_buffer(uint32_t width,uint32_t height,
+    uint32_t bytesPerRow,uint32_t pixelFormat);
 
 /* Send right for the surface in task (IOSurfaceLookupFromMachPort). */
 mach_port_name_t yukino_surface_port_in_task(YukinoSurface *surface, task_t task);

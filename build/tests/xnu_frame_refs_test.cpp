@@ -38,6 +38,17 @@ int main()
         assert(drawing[0]->use[1]==1); /* Not reusable until the delayed read ends. */
     }
     assert(!alive);
+    {
+        Frame base;base.adopt(0,new Surface(10));base.adopt(1,new Surface(11));base.exchange(slots);
+    }
+    {
+        Frame overlay;overlay.adopt(1,new Surface(12));overlay.exchangeSlot(1,slots);
+        assert(slots[0]->value==10 && slots[1]->value==12);
+        assert(slots[0]->use[1]==1 && slots[1]->use[1]==1);
+    }
+    {Frame empty;empty.exchange(slots);}
+    assert(!alive);
+    unsigned previous=destroyed;
     std::mutex lock;
     std::atomic<bool> done{false};
     std::thread producer([&]{
@@ -55,6 +66,6 @@ int main()
         }while(!done);
     });
     producer.join();consumer.join();{Frame empty;empty.exchange(slots);}
-    assert(!alive && destroyed==20001);
+    assert(!alive && destroyed==previous+20000);
     puts("Frame references: delayed presentation, superseded frame and 20000 concurrent scene changes passed");
 }
