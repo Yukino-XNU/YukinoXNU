@@ -33,5 +33,9 @@ int main(void)
      * MCPasscodeManager isPasscodeSet does (sls != 3). Old sls=0 failed. */
     assert((0!=3) && !(sls!=3));
     assert(!(ss&1) && (ss&4) && ss==LK_XNU_TEST_AKS_STATE);
+    const unsigned reads[]={0,7,14,17,35,103};
+    const unsigned sensitive[]={2,3,5,6,9,10,11,12,13,15,26,27,42,55,101,102,~0U};
+    for(unsigned i=0;i<sizeof(reads)/sizeof(reads[0]);++i)assert(lk_xnu_test_keybag_public_selector(reads[i]));
+    for(unsigned i=0;i<sizeof(sensitive)/sizeof(sensitive[0]);++i)assert(!lk_xnu_test_keybag_public_selector(sensitive[i]));
     puts("XNU test keybag: bounded DER decode reports no-passcode and unlocked-since-boot consistently");
 }

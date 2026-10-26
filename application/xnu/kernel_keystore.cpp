@@ -33,6 +33,7 @@ SOFTWARE.
 #include <lk/xnu_user_memory.h>
 #include <lk/xnu_keybag_state.h>
 #include <pexpert/pexpert.h>
+#include <sys/proc.h>
 
 class AppleKeyStore : public IOService {
     OSDeclareDefaultStructors(AppleKeyStore);
@@ -53,6 +54,7 @@ bool AppleKeyStore::start(IOService *provider)
 }
 class AppleKeyStoreUserClient : public IOUserClient {
     OSDeclareDefaultStructors(AppleKeyStoreUserClient);
+    bool administrator,audit,state_logged;
 public:
     bool initWithTask(task_t,void *,UInt32,OSDictionary *) APPLE_KEXT_OVERRIDE;
     IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -62,8 +64,15 @@ public:
 OSDefineMetaClassAndStructors(AppleKeyStoreUserClient,IOUserClient);
 bool AppleKeyStoreUserClient::initWithTask(task_t task,void *security,UInt32 type,OSDictionary *props)
 {
-    return !type && task && clientHasPrivilege(security,kIOClientPrivilegeAdministrator)==kIOReturnSuccess &&
-        IOUserClient::initWithTask(task,security,type,props);
+    if(type || !task || !IOUserClient::initWithTask(task,security,type,props))return false;
+    administrator=clientHasPrivilege(task,kIOClientPrivilegeAdministrator)==kIOReturnSuccess;
+    int enabled=0;PE_parse_boot_argn("yukino-aks-audit",&enabled,sizeof(enabled));
+    audit=enabled==1;state_logged=false;
+    if(audit){
+        char name[32]={0};proc_name(proc_selfpid(),name,sizeof(name));
+        IOLog("YukinoXNU: AKS client %s mode=%s\n",name,administrator ? "administrator":"state-only");
+    }
+    return true;
 }
 IOReturn AppleKeyStoreUserClient::clientClose(void)
 {terminate();return kIOReturnSuccess;}
@@ -90,6 +99,7 @@ IOReturn AppleKeyStoreUserClient::externalMethod(uint32_t selector,IOExternalMet
     if(!a || a->asyncWakePort || a->scalarInputCount>8 || a->scalarOutputCount>8 ||
        (a->scalarInputCount && !a->scalarInput) || (a->scalarOutputCount && !a->scalarOutput))
         return kIOReturnBadArgument;
+    if(!administrator && !lk_xnu_test_keybag_public_selector(selector))return kIOReturnNotPrivileged;
     switch(selector){
     case 14: // get system bag; handle zero is the test device bag
     case 7:  // lock state: unlocked since boot
@@ -97,7 +107,15 @@ IOReturn AppleKeyStoreUserClient::externalMethod(uint32_t selector,IOExternalMet
         if(a->scalarOutputCount<1)return kIOReturnNoSpace;
         a->scalarOutput[0]=selector==7 ? LK_XNU_TEST_AKS_STATE:selector==103 ? 1:0;
         a->scalarOutputCount=1;a->structureOutputSize=0;return kIOReturnSuccess;
-    case 17:case 35:return state_out(a);
+    case 17:case 35:{
+        IOReturn result=state_out(a);
+        if(audit && !state_logged){
+            state_logged=true;char name[32]={0};proc_name(proc_selfpid(),name,sizeof(name));
+            IOLog("YukinoXNU: AKS query %s selector=%u result=0x%x ss=%u sls=%u\n",name,selector,result,
+                LK_XNU_TEST_AKS_STATE,LK_XNU_TEST_MKB_NO_PASSCODE);
+        }
+        return result;
+    }
     case 0:case 9:case 12: // open and unlock the unprotected test bag
     case 26:case 27:case 101:case 102:case 55: // volatile assertions/notifications
         a->scalarOutputCount=0;a->structureOutputSize=0;return kIOReturnSuccess;

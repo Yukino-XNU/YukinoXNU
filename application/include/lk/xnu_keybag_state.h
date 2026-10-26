@@ -13,6 +13,18 @@ enum {
     LK_XNU_TEST_MKB_NO_PASSCODE = 3,
 };
 
+/* MobileKeyBag is also queried by mobile services such as SpringBoard.
+ * Opening the connection is not permission to change a bag. */
+static inline int lk_xnu_test_keybag_public_selector(unsigned selector)
+{
+    switch(selector){
+    case 0: /* connection handshake */
+    case 7:case 14:case 17:case 35:case 103: /* read-only state/handle */
+        return 1;
+    default:return 0;
+    }
+}
+
 static inline unsigned lk_xnu_test_keybag_state(unsigned char *out,unsigned capacity)
 {
     static const struct {const char *key;unsigned char value;} fields[]={
