@@ -60,6 +60,8 @@ def bootstrap_sources():
     return storage + [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
         ROOT / "application/arch/arm64/smccc.S",
         ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
+        ROOT / "application/xnu/kernel_sample.c",
+        ROOT / "application/xnu/kernel_task_sample.c",
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
         ROOT / "application/xnu/kernel_surface.cpp", ROOT / "application/xnu/kernel_framebuffer.cpp",
@@ -261,6 +263,8 @@ def prepare_source():
                       else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
                       else source / "osfmk/arm64/yukino_display.c" if path.name == "xnu_console.c"
                       else source / "bsd/dev/yukino_storage.c" if path.name == "kernel_storage.c"
+                      else source / "bsd/dev/yukino_sample.c" if path.name == "kernel_sample.c"
+                      else source / "osfmk/kern/yukino_task_sample.c" if path.name == "kernel_task_sample.c"
                       else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c")
                       else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
                       else destination / "smccc.s" if path.suffix == ".S"
