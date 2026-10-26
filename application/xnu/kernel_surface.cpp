@@ -57,6 +57,7 @@ SOFTWARE.
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <lk/xnu_user_memory.h>
 #include <IOKit/system.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -709,6 +710,8 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 		if (len == 0 || len > YUKINO_SURFACE_MAX_PROPS) {
 			return kIOReturnBadArgument;
 		}
+		YukinoUserMemory input(args->structureInputDescriptor, kIODirectionOut);
+		if (input.status() != kIOReturnSuccess) return input.status();
 		copy = (char *)IOMallocData(len);
 		if (copy == NULL) {
 			return kIOReturnNoMemory;
@@ -850,6 +853,8 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
            (args->scalarInputCount && !args->scalarInput) || (args->scalarOutputCount && !args->scalarOutput) ||
            args->structureOutputSize>YUKINO_SURFACE_MAX_PROPS ||
            (args->structureOutputDescriptor && args->structureOutputDescriptor->getLength()>YUKINO_SURFACE_MAX_PROPS))return kIOReturnBadArgument;
+        YukinoUserMemory output(args->structureOutputDescriptor, kIODirectionIn);
+        if (output.status() != kIOReturnSuccess) return output.status();
         uint64_t arg0 = args->scalarInputCount > 0 ? args->scalarInput[0] : 0;
 
 	switch (selector) {

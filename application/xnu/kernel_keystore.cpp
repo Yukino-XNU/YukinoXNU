@@ -30,6 +30,7 @@ SOFTWARE.
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <lk/xnu_user_memory.h>
 #include <pexpert/pexpert.h>
 
 class AppleKeyStore : public IOService {
@@ -79,6 +80,9 @@ static IOReturn state_out(IOExternalMethodArguments *a)
     data[1]=(uint8_t)(n-2);
     if(a->structureOutputDescriptor){
         if(a->structureOutputDescriptor->getLength()<n)return kIOReturnNoSpace;
+        if(a->structureOutputDescriptor->getLength()>4096)return kIOReturnBadArgument;
+        YukinoUserMemory output(a->structureOutputDescriptor,kIODirectionIn);
+        if(output.status()!=kIOReturnSuccess)return output.status();
         if(a->structureOutputDescriptor->writeBytes(0,data,n)!=n)return kIOReturnVMError;
         a->structureOutputDescriptorSize=n;
     }else{

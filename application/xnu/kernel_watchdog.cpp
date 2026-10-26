@@ -29,6 +29,7 @@ SOFTWARE.
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <lk/xnu_user_memory.h>
 #include <libkern/c++/OSCollectionIterator.h>
 #include <pexpert/pexpert.h>
 
@@ -106,6 +107,8 @@ IOReturn IOWatchdogUserClient::externalMethod(uint32_t selector,IOExternalMethod
     if(a->structureOutputDescriptor){
         IOByteCount len=a->structureOutputDescriptor->getLength();
         if(len>4096)return kIOReturnBadArgument;
+        YukinoUserMemory output(a->structureOutputDescriptor,kIODirectionIn);
+        if(output.status()!=kIOReturnSuccess)return output.status();
         static const uint8_t zero[128]={0};
         for(IOByteCount offset=0;offset<len;offset+=sizeof(zero)){
             IOByteCount n=len-offset;if(n>sizeof(zero))n=sizeof(zero);
