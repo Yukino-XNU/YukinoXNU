@@ -349,11 +349,13 @@ IOReturn
 AppleCLCD::swap(const uint8_t *rec)
 {
     YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> frame;
-    uint32_t mask=get32(rec,0x104);
-    if(mask&~((1U<<YUKINO_FB_LAYERS)-1))return kIOReturnBadArgument;
+    /* Upper mask bits carry transaction flags on the pinned userland.
+     * An enabled slot with id0 is an empty layer, not a missing resource. */
+    uint32_t mask=get32(rec,0x104)&((1U<<YUKINO_FB_LAYERS)-1);
     for(unsigned i=0;i<YUKINO_FB_LAYERS;++i){
-        if(!(mask&(1U<<i)))continue;
-        frame.adopt(i,yukino_surface_copy(get32(rec,0x54+4*i)));
+        uint32_t id=get32(rec,0x54+4*i);
+        if(!(mask&(1U<<i)) || !id)continue;
+        frame.adopt(i,yukino_surface_copy(id));
         if(!frame[i])return kIOReturnNotFound;
     }
 	IOLockLock(fLock);
@@ -370,7 +372,7 @@ AppleCLCD::swap(const uint8_t *rec)
 void
 AppleCLCD::present(const uint8_t *rec,const YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> &frame)
 {
-        uint32_t mask=get32(rec,0x104);int changed=0;
+        uint32_t mask=get32(rec,0x104)&((1U<<YUKINO_FB_LAYERS)-1);int changed=0;
         struct lk_framebuffer dst={fPixels,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,LK_PIXEL_XRGB8888};
         for(uint32_t layer=0;layer<YUKINO_FB_LAYERS;++layer){
             uint32_t id=get32(rec,0x54+4*layer);
