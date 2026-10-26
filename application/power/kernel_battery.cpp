@@ -3,6 +3,8 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSNumber.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
 extern "C" {
 #include <lk/xnu_power.h>
 }
@@ -14,6 +16,34 @@ class AppleSmartBattery:public IOPMPowerSource {
     IOWorkLoop *loop;
     IOTimerEventSource *timer;
     unsigned errors;
+    static bool testRequested(void) {
+        int enabled=0;DTEntry node;const void *value;unsigned length;
+        return PE_parse_boot_argn("yukino-battery-selftest",&enabled,sizeof(enabled)) && enabled==1 &&
+            SecureDTLookupEntry(NULL,"/yukino-framebuffer",&node)==kSuccess &&
+            SecureDTGetProperty(node,"compatible",&value,&length)==kSuccess &&
+            length==sizeof("yukino,ram-framebuffer") && !memcmp(value,"yukino,ram-framebuffer",length);
+    }
+    bool initialized(void) const {
+        return properties && externalConnectedKey && externalChargeCapableKey && batteryInstalledKey &&
+            chargingKey && warnLevelKey && criticalLevelKey && currentCapacityKey && maxCapacityKey &&
+            timeRemainingKey && amperageKey && voltageKey && cycleCountKey;
+    }
+    void testInitialization(void) {
+        if(!initialized() || !getProperty("IOClass"))panic("battery catalogue initialization failed");
+        /* This catalogue instance is never registered as a power source.
+         * Test the same dictionary and notification paths that faulted on the
+         * phone, without accessing or substituting battery hardware. */
+        boolean("YukinoInitTestFlag",true);number("YukinoInitTestNumber",42);
+        setExternalConnected(false);setExternalChargeCapable(false);setBatteryInstalled(false);
+        setIsCharging(false);setAtWarnLevel(false);setAtCriticalLevel(false);
+        setCurrentCapacity(0);setMaxCapacity(100);setTimeRemaining(-1);
+        setAmperage(-7);setVoltage(0);setCycleCount(0);updateStatus();
+        OSNumber *n=OSDynamicCast(OSNumber,getProperty("YukinoInitTestNumber"));
+        if(!n || n->unsigned32BitValue()!=42 || getProperty("YukinoInitTestFlag")!=kOSBooleanTrue ||
+           currentCapacity()!=0 || maxCapacity()!=100 || amperage()!=-7 || isCharging())
+            panic("battery property initialization regression");
+        IOLog("YukinoXNU: battery catalogue init/property selftest PASS (unregistered, no hardware)\n");
+    }
     void number(const char *name,unsigned value) {
         const OSSymbol *key=OSSymbol::withCString(name);OSNumber *n=OSNumber::withNumber(value,32);
         if(key && n)setPSProperty(key,n);
@@ -50,7 +80,17 @@ class AppleSmartBattery:public IOPMPowerSource {
         ((AppleSmartBattery *)owner)->refresh();sender->setTimeoutMS(2000);
     }
 public:
+    bool init(OSDictionary *dictionary) APPLE_KEXT_OVERRIDE {
+        /* IOCatalogue dispatches IOService::init(OSDictionary*). The separate
+         * IOPMPowerSource::init(void) initializes its private property store
+         * and setter keys; inheriting IOService's dictionary overload skips it. */
+        if(!IOPMPowerSource::init())return false;
+        if(dictionary && !getPropertyTable()->merge(dictionary))return false;
+        return initialized();
+    }
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
+        if(!initialized()){IOLog("YukinoXNU: refusing uninitialized battery service\n");return false;}
+        if(testRequested()){testInitialization();return false;}
         if(yukino_power_open()!=0 || !IOPMPowerSource::start(provider))return false;
         loop=IOWorkLoop::workLoop();if(!loop)return false;
         timer=IOTimerEventSource::timerEventSource(this,&AppleSmartBattery::fired);
