@@ -106,6 +106,22 @@ class FirmwareTests(unittest.TestCase):
 
 
 class HfsTests(unittest.TestCase):
+    def test_desktop_profile_is_explicit_and_has_no_credentials(self):
+        nodes={}
+        ios_root.desktop_state(nodes,ROOT/'out/tests/desktop-profile')
+        self.assertEqual(len(nodes),4)
+        for name,item in nodes.items():
+            self.assertTrue(name.startswith('/private/var/mobile/Library/Preferences/'))
+            self.assertEqual(item[:4],(2,501,501,0o600))
+            data=plistlib.loads(Path(item[5]).read_bytes())
+            self.assertNotIn('BKNoWatchdogs',data)
+            if name.endswith('/com.apple.purplebuddy.plist'):
+                self.assertTrue(data['SetupDone'] and data['SetupFinishedAllSteps'])
+                self.assertEqual(data['SetupVersion'],11)
+                self.assertFalse(data['daemonizeNeedsToRun'])
+        with self.assertRaisesRegex(ValueError,'explicit merge'):
+            ios_root.desktop_state(nodes,ROOT/'out/tests/desktop-profile')
+
     def test_gui_restore_keeps_setup_activation_and_apple_binaries(self):
         work = ROOT/'out/tests/gui-restore'
         work.mkdir(parents=True, exist_ok=True)

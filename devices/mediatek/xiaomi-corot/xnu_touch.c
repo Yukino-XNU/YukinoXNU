@@ -3,15 +3,14 @@
  * MT6373 regulator and PMIF sources; no controller firmware programming. */
 #include <lk/xnu_touch.h>
 #include <lk/spi.h>
-#include <lk/pmif.h>
+#include <lk/xnu_pmif.h>
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 extern unsigned long ml_io_map(unsigned long,unsigned long);
 static struct {
-    lk_uptr spi,gpio,irq_io,spi_io,clock,mux,pmif;
+    lk_uptr spi,gpio,irq_io,spi_io,clock,mux;
     lk_u32 pins[6],rails[7],bounds[2];
     struct lk_spi controller;
-    struct lk_pmif bus;
     struct lk_goodix chip;
     lk_u64 esd_time, poll_time;
     unsigned stage, packets, errors, fallback;
@@ -29,30 +28,18 @@ static lk_u32 spi_read(void *context,lk_u32 offset){(void)context;return rd(touc
 static void spi_write(void *context,lk_u32 offset,lk_u32 value){(void)context;wr(touch.spi,offset,value);}
 static int transfer(void *context,const unsigned char *tx,unsigned char *rx,lk_u32 size)
 {(void)context;return lk_mtk_spi_transfer(&touch.controller,tx,rx,size);}
-static int pm_read(void *context,lk_u32 offset,lk_u32 *value)
-{(void)context;if(offset>=0x900 || (offset&3))return -1;*value=rd(touch.pmif,offset);return 0;}
-static int pm_write(void *context,lk_u32 offset,lk_u32 value)
-{
-    (void)context;
-    if(offset!=0x880 && offset!=0x884 && offset!=0x8a4)return -1;
-    if(offset==0x884 && value>255)return -1;
-    if(offset==0x8a4 && value!=1)return -1;
-    if(offset==0x880){
-        if((value&0xdf000000U)!=((3U<<30)|(touch.rails[0]<<24)) || (value&0xff0000))return -1;
-        if(value&(1U<<29)){
-            unsigned addr=value&65535;
-            if(addr!=touch.rails[1] && addr!=touch.rails[2] && addr!=touch.rails[4] && addr!=touch.rails[5])return -1;
-        }
-    }
-    wr(touch.pmif,offset,value);return 0;
-}
 static int pm_update(lk_u32 addr,unsigned mask,unsigned value)
 {
-    unsigned char old,verify;unsigned slave=touch.rails[0];
-    if(lk_pmif_read8(&touch.bus,slave,addr,&old))return -1;
-    unsigned char next=(unsigned char)((old&~mask)|(value&mask));
-    if(next!=old && lk_pmif_write8(&touch.bus,slave,addr,next))return -1;
-    return lk_pmif_read8(&touch.bus,slave,addr,&verify) || (verify&mask)!=(next&mask) ? -1:0;
+    if(addr!=touch.rails[1] && addr!=touch.rails[2] && addr!=touch.rails[4] && addr!=touch.rails[5])return -1;
+    return yukino_pmif_update(touch.rails[0],addr,mask,value);
+}
+static int pm_open(DTEntry node)
+{
+    const void *p;unsigned n;lk_u64 pair[2];
+    if(SecureDTGetProperty(node,"pmif-reg",&p,&n)!=kSuccess || n!=16)return -1;
+    memcpy(pair,p,16);
+    if(pair[0]!=0x1c804000 || pair[1]!=4096)return -1;
+    return yukino_pmif_open(pair[0],pair[1]);
 }
 static int map_reg(DTEntry node,const char *name,lk_uptr *out)
 {
@@ -82,7 +69,7 @@ int yukino_touch_open(void (*delay)(unsigned))
     if(map_reg(node,"reg",&touch.spi) || map_reg(node,"gpio-reg",&touch.gpio) ||
        map_reg(node,"irq-iocfg",&touch.irq_io) || map_reg(node,"spi-iocfg",&touch.spi_io) ||
        map_reg(node,"clock-reg",&touch.clock) || map_reg(node,"mux-reg",&touch.mux) ||
-       map_reg(node,"pmif-reg",&touch.pmif) || property(node,"pins",touch.pins,sizeof(touch.pins)) ||
+       pm_open(node) || property(node,"pins",touch.pins,sizeof(touch.pins)) ||
        property(node,"rails",touch.rails,sizeof(touch.rails)) || property(node,"raw-bounds",touch.bounds,sizeof(touch.bounds)))goto failed;
     /* This transport implements the published SPI6_B pin group and MT6373
      * supply registers. Refuse a different board's wiring before any write. */
@@ -92,10 +79,8 @@ int yukino_touch_open(void (*delay)(unsigned))
        touch.rails[4]!=0x1c23 || touch.rails[5]!=0x1e19 || touch.rails[6]!=13 ||
        touch.bounds[0]>65535 || touch.bounds[1]>65535 || !touch.bounds[0] || !touch.bounds[1])goto failed;
     touch.stage=2;
-    if(!(rd(touch.pmif,0)&1) || !(rd(touch.pmif,0x3b8)&1))goto failed;
-    touch.bus=(struct lk_pmif){.read32=pm_read,.write32=pm_write,.ticks=time_us,.timeout=5000,.channel=0x880};
     unsigned char id;
-    if(lk_pmif_read8(&touch.bus,touch.rails[0],0xb,&id) || id!=0x73)goto failed;
+    if(yukino_pmif_read(touch.rails[0],0xb,&id) || id!=0x73)goto failed;
     touch.stage=3;
     mode(touch.pins[0],0);reset_pin(0);mode(touch.pins[1],0);
     wr(touch.gpio,8,1U<<touch.pins[1]); /* interrupt input */
@@ -130,7 +115,7 @@ int yukino_touch_open(void (*delay)(unsigned))
     return 1;
 failed:
     RECORD(ready,-1);RECORD(status,-(int)touch.stage);
-    printf("YukinoXNU: touch unavailable stage=%u PMIF=%u/0x%x SPI=0x%x\n",touch.stage,touch.bus.stage,touch.bus.status,
+    printf("YukinoXNU: touch unavailable stage=%u SPI=0x%x\n",touch.stage,
            touch.stage>=5 ? rd(touch.spi,0x20):0);
     return -1;
 }

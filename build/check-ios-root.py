@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT/'build/tools/ios-root/bin/hfs-read'
 
 
-def check(image, gui=False, migration=False):
+def check(image, gui=False, migration=False, desktop=False):
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
     manifest = ROOT/'ipsw/extracted'/pin['build']/'BuildManifest.plist'
     boot_hash = hashlib.sha384(manifest.read_bytes()).hexdigest().upper()
@@ -84,12 +84,21 @@ def check(image, gui=False, migration=False):
                 if(data.get('LastSystemVersion')!=pin['build'] or
                    data.get('DMUserDataDisposition')!={'SyntheticDidUpgrade':False,'buildVersion':pin['build']}):
                     raise ValueError('missing same-build migration completion state: '+path)
+    if desktop:
+        spec=importlib.util.spec_from_file_location('ios_root',ROOT/'build/prepare-ios-root.py')
+        ios=importlib.util.module_from_spec(spec);spec.loader.exec_module(ios)
+        nodes={};ios.desktop_state(nodes,ROOT/'out/ios-root/desktop-check')
+        for name,item in nodes.items():
+            metadata(name,stat.S_IFREG | 0o600,(501,501))
+            if plistlib.loads(read(name))!=plistlib.loads(Path(item[5]).read_bytes()):
+                raise ValueError('incorrect development Setup state: '+name)
     final = image.stat()
     if (initial.st_size, initial.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
         raise ValueError('image changed during read-only preflight')
     return {'passed': True, 'read_only': True, 'image': str(image.resolve()),
             'bytes': initial.st_size, 'build': pin['build'], 'gui_restore_state': gui,
             'migration_state_prepared': migration,
+            'development_desktop_state': desktop,
             'checked_paths': checked, 'hardware_tested': False}
 
 
@@ -98,9 +107,10 @@ def main():
     parser.add_argument('image', type=Path)
     parser.add_argument('--gui', action='store_true')
     parser.add_argument('--migration-ready', action='store_true')
+    parser.add_argument('--desktop', action='store_true')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    report = check(args.image, args.gui, args.migration_ready)
+    report = check(args.image, args.gui, args.migration_ready, args.desktop)
     if args.report:
         if args.report.resolve() == args.image.resolve():
             parser.error('report must differ from image')

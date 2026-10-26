@@ -164,6 +164,30 @@ static void loading(void)
     assert(size == 16);
     lk_xnu_prepare(&map, (struct lk_memory_range){0}, &env, &boot);
     assert(boot.status == LK_XNU_NO_KERNEL && !boot.entry);
+    const char *commands[]={"yukino-ios-userland=1 yukino-desktop=1",
+        "yukino-ios-userland=1 yukino-desktop=10",
+        "yukino-ios-userland=1 noyukino-desktop=1","yukino-desktop=1"};
+    for(unsigned i=0;i<4;++i){
+        memset(source,0,96);kernel(source+96);
+        lk_u64 bytes=1120+strlen(commands[i])+1;
+        memcpy(source,"YUKXNU01",8);put32(source+8,1);put32(source+12,96);
+        put64(source+16,bytes);put64(source+24,96);put64(source+32,1024);
+        put64(source+56,1120);put64(source+64,strlen(commands[i])+1);
+        memcpy(source+1120,commands[i],strlen(commands[i])+1);
+        map=(struct lk_memory_map){.banks={{(lk_uptr)arena,extent}},.bank_count=1,
+            .reserved={{(lk_uptr)source,bytes}},.reserved_count=1};
+        assert(!lk_memory_finalize(&map));
+        lk_xnu_prepare(&map,(struct lk_memory_range){(lk_uptr)source,bytes},&env,&boot);
+        assert(boot.status==LK_XNU_HANDOFF_MISSING);
+        const char *properties[]={"certificate-production-status","effective-production-status-ap",
+            "certificate-security-mode","effective-security-mode-sep"};
+        for(unsigned j=0;j<4;++j){
+            int found=lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
+                "/chosen",properties[j],&value,&size);
+            if(i)assert(found);
+            else {lk_u32 flag;assert(!found && size==4);memcpy(&flag,value,4);assert(flag==(j>=2));}
+        }
+    }
     free(arena);
 }
 

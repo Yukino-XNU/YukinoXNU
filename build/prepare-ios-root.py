@@ -161,6 +161,33 @@ def gui_restore(nodes, build, host_uuid):
             nodes[name]=(*item[:5],str(path),item[6])
 
 
+def desktop_state(nodes, work):
+    """Explicit development-only Setup completion; preserve normal GUI roots.
+
+    The matching boot profile advertises a development device, as ios-sweet
+    does. Do not invent activation certificates, MCM container identities or
+    passcode records. mobileactivationd creates its own container/state.
+    """
+    work=Path(work);work.mkdir(parents=True,exist_ok=True)
+    prefs={
+        'com.apple.purplebuddy': {'SetupDone':True,'SetupFinishedAllSteps':True,
+                                 'SetupVersion':11,'daemonizeNeedsToRun':False},
+        'com.apple.purplebuddy.notbackedup': {key:False for key in (
+            'ShouldRunDiagnosticsMiniBuddy','ShouldRunHSA2MiniBuddy',
+            'ShouldRunKeychainSyncMiniBuddy','ShouldRunMesaMiniBuddy',
+            'ShouldRunPaymentMiniBuddy','ShouldRunStandardMiniBuddy','SilentICDPUpgrade')},
+        'com.apple.managedconfiguration.notbackedup': {
+            'LockdownActivationIndicatesCloudConfigurationAvailable':False},
+        'com.apple.springboard': {'MCForceShowCloudConfigurationUI':False},
+    }
+    for name,values in prefs.items():
+        target='/private/var/mobile/Library/Preferences/'+name+'.plist'
+        if target in nodes:raise ValueError('existing desktop preference requires an explicit merge: '+target)
+        path=work/(name+'.plist');path.write_bytes(plistlib.dumps(values,fmt=plistlib.FMT_BINARY))
+        nodes[target]=(2,501,501,0o600,target,str(path),hfs.HFS_EPOCH)
+    return list(nodes)
+
+
 def assemble(mounts, boot_identity, gui=False, build=None, host_uuid=None):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),

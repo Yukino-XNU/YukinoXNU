@@ -46,7 +46,11 @@ static void platform_handoff(const struct lk_fdt *tree)
     assert(length==8 && lk_read_le32(value)==12200 && lk_read_le32((const unsigned char *)value+4)==27120);
     env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
     env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
-    puts("Captured FDT -> XNU firmware entropy/display/storage ADT and missing-input refusal passed; no MMIO");
+    assert(!lk_adt_lookup(data,size,"/yukino-buttons","compatible",&value,&length));
+    assert(length==sizeof("xiaomi,corot-keys") && !memcmp(value,"xiaomi,corot-keys",length));
+    assert(!lk_adt_lookup(data,size,"/yukino-buttons","pmif-reg",&value,&length) && length==16);
+    assert(lk_read_le64(value)==0x1c804000);
+    puts("Captured FDT -> XNU firmware entropy/display/storage/input ADT passed; no MMIO");
 }
 #endif
 

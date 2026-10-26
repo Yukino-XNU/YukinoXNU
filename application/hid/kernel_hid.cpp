@@ -42,6 +42,7 @@ SOFTWARE.
  * every N seconds, to test the event path without input hardware.
  */
 #include <IOKit/IOLib.h>
+#include <kern/clock.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <libkern/c++/OSArray.h>
@@ -49,6 +50,8 @@ SOFTWARE.
 extern "C" {
 #include <lk/xnu_console.h>
 #include <lk/xnu_touch.h>
+#include <lk/xnu_buttons.h>
+#include <lk/buttons.h>
 #include <pexpert/device_tree.h>
 }
 
@@ -361,12 +364,17 @@ class YukinoHIDButtons : public IOHIDEventService {
 	OSDeclareDefaultStructors(YukinoHIDButtons);
 public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+	void free(void) APPLE_KEXT_OVERRIDE;
 	void key(UInt32 usage, bool down);
 protected:
 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Consumer; }
 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Csmr_ConsumerControl; }
 	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 1; }
 private:
+	static void pollFired(OSObject *, IOTimerEventSource *);
+	IOTimerEventSource *fPoll;
+	struct lk_buttons fButtons;
+	int fHardware;
 	static void testFired(OSObject *owner, IOTimerEventSource *sender);
 	IOTimerEventSource *fTest;
 	UInt32 fTestSecs;
@@ -422,6 +430,9 @@ YukinoHIDButtons::start(IOService *provider)
 			fTest->setTimeoutMS(fTestSecs * 1000);
 		}
 	}
+    fPoll=IOTimerEventSource::timerEventSource(this,&YukinoHIDButtons::pollFired);
+    if(!fPoll || _hidWorkLoop->addEventSource(fPoll)!=kIOReturnSuccess)return false;
+    fPoll->setTimeoutMS(1);
 	gYukinoButtons = this;
 	registerService();
 	IOLog("YukinoXNU HID: buttons registered (test every %u s)\n", fTestSecs);
@@ -434,11 +445,39 @@ YukinoHIDButtons::key(UInt32 usage, bool down)
 	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
 
 	if (event) {
-		IOLog("YukinoXNU HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
-		    _clients ? _clients->getCount() : 0);
 		dispatchEvent(event);
 		event->release();
 	}
+}
+
+void YukinoHIDButtons::free(void)
+{
+    if(gYukinoButtons==this)gYukinoButtons=NULL;
+    if(fPoll){fPoll->cancelTimeout();if(_hidWorkLoop)_hidWorkLoop->removeEventSource(fPoll);}
+    if(fTest){fTest->cancelTimeout();if(_hidWorkLoop)_hidWorkLoop->removeEventSource(fTest);}
+    OSSafeReleaseNULL(fPoll);OSSafeReleaseNULL(fTest);
+    IOHIDEventService::free();
+}
+
+void YukinoHIDButtons::pollFired(OSObject *owner,IOTimerEventSource *sender)
+{
+    YukinoHIDButtons *self=(YukinoHIDButtons *)owner;
+    if(!self->fHardware){
+        self->fHardware=yukino_buttons_open();
+        if(self->fHardware!=1)return;
+        self->setProperty("YukinoInputBackend","corot keypad / MT6363");
+        IOLog("YukinoXNU HID: physical button backend ready\n");
+    }
+    unsigned pressed=0;
+    int error=yukino_buttons_sample(&pressed);
+    uint64_t now;clock_get_uptime(&now);
+    uint64_t ns;absolutetime_to_nanoseconds(now,&ns);
+    unsigned changed=lk_buttons_update(&self->fButtons,error ? ~0U:pressed,ns/1000000,30);
+    static const UInt32 usage[]={kHIDUsage_Csmr_Power,kHIDUsage_Csmr_VolumeIncrement,kHIDUsage_Csmr_VolumeDecrement};
+    for(unsigned i=0;i<3;++i)
+        if(changed&(1U<<i))self->key(usage[i],(self->fButtons.stable&(1U<<i))!=0);
+    if(error){IOLog("YukinoXNU HID: button transport stopped; held keys released\n");return;}
+    sender->setTimeoutMS(10);
 }
 
 void

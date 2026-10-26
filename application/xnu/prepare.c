@@ -35,19 +35,20 @@ static int platform_compatible(struct lk_adt_writer *w, const char *primary)
     return lk_adt_property(w, "compatible", names, n + sizeof(generic));
 }
 
-static int ios_mode(const char *command)
+static int argument(const char *command,const char *wanted)
 {
-    const char wanted[]="yukino-ios-userland=1";
+    lk_u64 length=0;while(wanted[length])++length;
     while(*command){
         while(*command==' ')++command;
         const char *word=command;while(*command && *command!=' ')++command;
-        if((lk_u64)(command-word)==sizeof(wanted)-1){
-            unsigned i=0;while(i<sizeof(wanted)-1 && word[i]==wanted[i])++i;
-            if(i==sizeof(wanted)-1)return 1;
+        if((lk_u64)(command-word)==length){
+            unsigned i=0;while(i<length && word[i]==wanted[i])++i;
+            if(i==length)return 1;
         }
     }
     return 0;
 }
+static int ios_mode(const char *command){return argument(command,"yukino-ios-userland=1");}
 static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
                   const struct lk_xnu_profile *profile, const struct lk_xnu_environment *env,
                   lk_u64 dram_base, const char *command, const struct lk_memory_map *map)
@@ -73,6 +74,15 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
            lk_adt_property(&w,"chip-id",&lk_ios_chip_id,4) ||
            lk_adt_property(&w,"unique-chip-id",&lk_ios_development_id,8) ||
            lk_adt_property(&w,"display-scale",&scale,sizeof(scale)))return -1;
+    }
+    /* Explicit local development desktop profile, matching ios-sweet's
+     * native development-device path. No authenticated production identity. */
+    if(ios_mode(command) && argument(command,"yukino-desktop=1")){
+        lk_u32 development=0,security=1;
+        if(lk_adt_property(&w,"certificate-production-status",&development,4) ||
+           lk_adt_property(&w,"effective-production-status-ap",&development,4) ||
+           lk_adt_property(&w,"certificate-security-mode",&security,4) ||
+           lk_adt_property(&w,"effective-security-mode-sep",&security,4))return -1;
     }
     if(lk_adt_begin(&w,"memory-map"))return -1;
     for (lk_u32 i = 0; i < image->count; ++i) {
