@@ -164,6 +164,7 @@ XNU_KERNEL ?= out/xnu/linux/kernel
 XNU_STORAGE_STATS ?= 0
 XNU_TOUCH_DEBUG ?= 0
 XNU_DESKTOP ?= 0
+XNU_UI_DIAGNOSTICS ?= 0
 ifeq ($(XNU_TOUCH_DEBUG),1)
 XNU_TOUCH_FLAGS := yukino-touch-debug=1
 else ifneq ($(XNU_TOUCH_DEBUG),0)
@@ -173,6 +174,11 @@ ifeq ($(XNU_STORAGE_STATS),1)
 XNU_STORAGE_FLAGS := yukino-storage-stats=1
 else ifneq ($(XNU_STORAGE_STATS),0)
 $(error XNU_STORAGE_STATS must be 0 or 1)
+endif
+ifeq ($(XNU_UI_DIAGNOSTICS),1)
+XNU_UI_FLAGS := yukino-crash-log=1
+else ifneq ($(XNU_UI_DIAGNOSTICS),0)
+$(error XNU_UI_DIAGNOSTICS must be 0 or 1)
 endif
 XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
 ifeq ($(XNU_DESKTOP),1)
@@ -185,7 +191,7 @@ endif
 xnu-ufs-payload:
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_DESKTOP_FLAGS)" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:
@@ -485,13 +491,18 @@ out/tests/fb_blit_test: build/tests/fb_blit_test.c application/simplefb/blit.c $
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
+out/tests/xnu_frame_refs_test: build/tests/xnu_frame_refs_test.cpp application/include/lk/xnu_frame_refs.h
+	@mkdir -p $(@D)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -O2 -g -pthread -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
+
 out/tests/xnu_user_memory_test: build/tests/xnu_user_memory_test.cpp build/tests/xnu_memory_headers/IOKit/IOMemoryDescriptor.h application/include/lk/xnu_user_memory.h
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibuild/tests/xnu_memory_headers -Iapplication/include $< -o $@
 
-test: out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+test: out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
 	./out/tests/xnu_keybag_state_test
 	./out/tests/touch_test
+	./out/tests/xnu_frame_refs_test
 	./out/tests/xnu_user_memory_test
 	./out/tests/block_cache_test
 	./out/tests/fb_blit_test

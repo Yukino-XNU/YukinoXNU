@@ -1,12 +1,13 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -820,6 +820,63 @@
+@@ -820,6 +820,72 @@
  	return exception_triage_thread(exception, code, codeCnt, thread);
  }
  
 +#if defined(YUKINO_EXPERIMENTAL_CLANG)
 +#include <vm/vm_shared_region.h>
 +#include <arm/thread.h>
++#include <libsa/string.h>
 +
 +/*
 + * YukinoXNU crash report on the console. The phone has no way to get crash
@@ -16,14 +17,15 @@
 + * header (offset = pc - mh). Called from proc_prepareexit on the exiting
 + * (crashing) thread.
 + */
-+void yukino_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode);
++void yukino_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode, unsigned reason_namespace, uint64_t reason_code);
 +
 +void
-+yukino_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode)
++yukino_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode, unsigned reason_namespace, uint64_t reason_code)
 +{
-+	int enabled=0;static unsigned reports;
-+	if(!PE_parse_boot_argn("yukino-crash-log",&enabled,sizeof(enabled)) || enabled!=1 ||
-+	   __atomic_fetch_add(&reports,1,__ATOMIC_RELAXED)>=64)return;
++	int enabled=0;static unsigned reports,ui_reports;
++	if(!PE_parse_boot_argn("yukino-crash-log",&enabled,sizeof(enabled)) || enabled!=1)return;
++	int ui=!strcmp(name,"SpringBoard") || !strcmp(name,"backboardd");
++	if(__atomic_fetch_add(ui ? &ui_reports:&reports,1,__ATOMIC_RELAXED)>=(ui ? 32U:16U))return;
 +	thread_t thread = current_thread();
 +	task_t task = current_task();
 +	arm_saved_state_t *ss = find_user_regs(thread);
@@ -36,7 +38,14 @@
 +	}
 +	printf("CRASH %s[%d] sig %d code 0x%llx sub 0x%llx slide 0x%llx mh 0x%llx\n",
 +	    name, pid, sig, code, subcode, slide, mh);
-+	if (ss == NULL || !is_saved_state64(ss)) {
++	int valid=ss != NULL && is_saved_state64(ss);
++	if(ui){
++		extern void yukino_ui_crash(const char *,int,int,uint64_t,uint64_t,uint64_t,uint64_t,
++		    uint64_t,uint64_t,uint64_t,unsigned,uint64_t);
++		yukino_ui_crash(name,pid,sig,code,subcode,slide,mh,valid ? get_saved_state_pc(ss):0,
++		    valid ? get_saved_state_lr(ss):0,valid ? (uint64_t)saved_state64(ss)->far:0,reason_namespace,reason_code);
++	}
++	if (!valid) {
 +		return;
 +	}
 +	uint64_t fp = get_saved_state_fp(ss);
@@ -66,15 +75,17 @@
  	exception_type_t        exception,
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -1884,6 +1884,20 @@
+@@ -1884,6 +1884,22 @@
  		subcode = ut->uu_subcode;
  		etype = ut->uu_exception;
  
 +#if defined(YUKINO_EXPERIMENTAL_CLANG)
 +		if (p == current_proc()) {
-+			extern void yukino_crash_log(const char *, int, int, uint64_t, uint64_t);
++			extern void yukino_crash_log(const char *, int, int, uint64_t, uint64_t, unsigned, uint64_t);
 +			yukino_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv),
-+			    ((uint64_t)ut->uu_exception << 32) | (uint32_t)ut->uu_code, ut->uu_subcode);
++			    ((uint64_t)ut->uu_exception << 32) | (uint32_t)ut->uu_code, ut->uu_subcode,
++			    PROC_HAS_EXITREASON(p) ? p->p_exit_reason->osr_namespace:0,
++			    PROC_HAS_EXITREASON(p) ? p->p_exit_reason->osr_code:0);
 +			/* abort_with_payload messages (_objc_fatal, os_crash_fmt, ...) */
 +			if (PROC_HAS_EXITREASON(p)) {
 +				char *desc = exit_reason_get_string_desc(p->p_exit_reason);

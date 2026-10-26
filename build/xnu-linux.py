@@ -73,7 +73,7 @@ def bootstrap_sources():
         ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
         ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
         ROOT / "application/xnu/kernel_surface.cpp", ROOT / "application/xnu/kernel_framebuffer.cpp",
-        ROOT / "application/include/lk/xnu_surface.h", ROOT / "application/include/lk/fb_blit.h",
+        ROOT / "application/include/lk/xnu_surface.h", ROOT / "application/include/lk/xnu_frame_refs.h", ROOT / "application/include/lk/fb_blit.h",
         ROOT / "application/include/lk/xnu_user_memory.h",
         ROOT / "application/include/lk/xnu_keybag_state.h",
         ROOT / "application/simplefb/blit.c",

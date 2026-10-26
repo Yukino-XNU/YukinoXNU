@@ -59,6 +59,7 @@ SOFTWARE.
 #include <IOKit/IOLocks.h>
 #include <lk/xnu_user_memory.h>
 #include <IOKit/system.h>
+extern "C" int copyout_atomic32(uint32_t,user_addr_t);
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -97,7 +98,6 @@ enum {
 
 static IOLock       *yukino_surface_lock;
 static YukinoSurface *yukino_surface_table[YUKINO_SURFACE_MAX_ID];
-static uint32_t      yukino_surface_users[YUKINO_SURFACE_MAX_ID];
 static uint32_t      yukino_surface_next_id = 1;
 static uint32_t      yukino_surface_creates_logged;
 static uint64_t      yukino_surface_wired;       /* bytes of buffer surfaces */
@@ -108,6 +108,13 @@ OSDefineMetaClassAndStructors(YukinoSurface, OSObject);
 void
 YukinoSurface::free()
 {
+    /* Ports and queued frames keep the object alive after its last mapping.
+     * Retire the weak id only at final destruction, before freeing storage. */
+    if(id && id<YUKINO_SURFACE_MAX_ID && yukino_surface_lock){
+        IOLockLock(yukino_surface_lock);
+        if(yukino_surface_table[id]==this)yukino_surface_table[id]=NULL;
+        IOLockUnlock(yukino_surface_lock);
+    }
 	if (OSDynamicCast(IOBufferMemoryDescriptor, memory) != NULL) {
 		OSAddAtomic64(-(SInt64)allocSize, (volatile SInt64 *)&yukino_surface_wired);
 	}
@@ -140,8 +147,9 @@ yukino_surface_seed(YukinoSurface *s)
 }
 
 /*
- * Give the surface an id and a table slot; the table holds one retain and a
- * user count (creators, client mappings, kernel holders). Lock held.
+ * Assign a weak identity slot. Mappings, Mach send rights and pending display
+ * frames each hold actual OSObject references. Lock held. Never reuse an id
+ * merely because its last client mapping closed while a port is still live.
  */
 static bool
 yukino_surface_insert_locked(YukinoSurface *s)
@@ -151,49 +159,12 @@ yukino_surface_insert_locked(YukinoSurface *s)
 		yukino_surface_next_id = id + 1 < YUKINO_SURFACE_MAX_ID ? id + 1 : 1;
 		if (yukino_surface_table[id] == NULL) {
 			s->id = id;
-			s->retain();
 			yukino_surface_table[id] = s;
-			yukino_surface_users[id] = 1;
 			*(uint64_t *)s->state->getBytesNoCopy() = id;   /* registry id */
 			return true;
 		}
 	}
 	return false;
-}
-
-/* Add a user to a surface that may have left the table (port lookups). */
-static bool
-yukino_surface_get(YukinoSurface *s)
-{
-	bool ok = true;
-	IOLockLock(yukino_surface_lock);
-	if (yukino_surface_table[s->id] == s) {
-		yukino_surface_users[s->id]++;
-	} else if (yukino_surface_table[s->id] == NULL) {
-		s->retain();
-		yukino_surface_table[s->id] = s;
-		yukino_surface_users[s->id] = 1;
-	} else {
-		ok = false;
-	}
-	IOLockUnlock(yukino_surface_lock);
-	return ok;
-}
-
-/* Drop a user; the last one removes the surface from the table. */
-static void
-yukino_surface_put(YukinoSurface *s)
-{
-	bool drop = false;
-	IOLockLock(yukino_surface_lock);
-	if (yukino_surface_table[s->id] == s && --yukino_surface_users[s->id] == 0) {
-		yukino_surface_table[s->id] = NULL;
-		drop = true;
-	}
-	IOLockUnlock(yukino_surface_lock);
-	if (drop) {
-		s->release();
-	}
 }
 
 YukinoSurface *
@@ -205,29 +176,31 @@ yukino_surface_copy(uint32_t id)
 	}
 	IOLockLock(yukino_surface_lock);
 	s = yukino_surface_table[id];
-	if (s != NULL) {
-		s->retain();
-	}
+    /* free() retires the weak pointer under this lock. Try-retain refuses an
+     * object already marked dying; never resurrect it with retain(). */
+    if(s != NULL && !s->taggedTryRetain(NULL))s=NULL;
 	IOLockUnlock(yukino_surface_lock);
 	return s;
 }
 
 /* The table lock; the framebuffer may publish a surface before the root starts. */
-static void
+static bool
 yukino_surface_init_lock(void)
 {
 	if (yukino_surface_lock == NULL) {
 		IOLock *lock = IOLockAlloc();
+        if(!lock)return false;
 		if (!OSCompareAndSwapPtr(NULL, lock, &yukino_surface_lock)) {
 			IOLockFree(lock);
 		}
 	}
+    return true;
 }
 
 static YukinoSurface *
 yukino_surface_alloc(void)
 {
-	yukino_surface_init_lock();
+	if(!yukino_surface_init_lock())return NULL;
 	YukinoSurface *s = OSTypeAlloc(YukinoSurface);
 	if (s == NULL || !s->init()) {
 		OSSafeReleaseNULL(s);
@@ -412,7 +385,6 @@ YukinoSurfaceRef::free()
 	OSSafeReleaseNULL(data);
 	OSSafeReleaseNULL(state);
 	if (surface != NULL) {
-		yukino_surface_put(surface);
 		surface->release();
 		surface = NULL;
 	}
@@ -435,7 +407,7 @@ IOCoreSurfaceRoot::start(IOService *provider)
 	if (!PE_parse_boot_argn("yukino-gui",&enabled,sizeof(enabled)) || enabled!=1 || !IOService::start(provider)) {
 		return false;
 	}
-	yukino_surface_init_lock();
+	if(!yukino_surface_init_lock())return false;
 	setProperty(kIOUserClientClassKey, "IOSurfaceRootUserClient");
 	registerService();
 	IOLog("YUKINO SURF: IOCoreSurfaceRoot registered\n");
@@ -538,7 +510,7 @@ IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
 
 /*
  * Count one more create/lookup of s by this client, mapping it into the
- * task the first time. Takes over the caller's user count on s.
+ * task the first time. The mapping owns a strong surface reference.
  *
  * A lookup of a surface this client already has maps nothing and counts
  * nothing (*existing): IOSurface.framework then gets base address -1 in the
@@ -556,7 +528,6 @@ IOSurfaceRootUserClient::addRef(YukinoSurface *s, YukinoSurfaceRef **refOut, boo
 	if (ref != NULL && ref->surface == s) {
 		ref->retain();
 		IOLockUnlock(fLock);
-		yukino_surface_put(s);
 		*refOut = ref;
 		*existing = true;
 		return kIOReturnSuccess;
@@ -566,7 +537,6 @@ IOSurfaceRootUserClient::addRef(YukinoSurface *s, YukinoSurfaceRef **refOut, boo
 	ref = OSTypeAlloc(YukinoSurfaceRef);
 	if (ref == NULL || !ref->init()) {
 		OSSafeReleaseNULL(ref);
-		yukino_surface_put(s);
 		return kIOReturnNoMemory;
 	}
 	s->retain();
@@ -666,7 +636,7 @@ yukino_struct_out(IOExternalMethodArguments *args, const void *buf, uint32_t len
 	return kIOReturnSuccess;
 }
 
-/* Map s for this client and answer with its lock result. Takes s's user count. */
+/* Map s for this client and answer with its lock result. Caller retains s. */
 IOReturn
 IOSurfaceRootUserClient::returnSurface(YukinoSurface *s, IOExternalMethodArguments *args)
 {
@@ -769,7 +739,7 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 		s->release();
 		return ret;
 	}
-	ret = returnSurface(s, args);   /* takes the creator's user count */
+	ret = returnSurface(s, args);   /* maps or reuses the creator's surface */
 	s->release();
 	return ret;
 }
@@ -873,7 +843,7 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		YukinoSurface *s = yukino_surface_copy((uint32_t)arg0);
 		IOReturn ret = kIOReturnNotFound;
 		if (s != NULL) {
-			ret = yukino_surface_get(s) ? returnSurface(s, args) : kIOReturnNotFound;
+			ret = returnSurface(s, args);
 			s->release();
 		}
 		yukino_surf_log_once("sel", selector);
@@ -884,7 +854,7 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
 		YukinoSurface *s = OSDynamicCast(YukinoSurface, obj);
 		if (ret == kIOReturnSuccess) {
-			ret = (s != NULL && yukino_surface_get(s)) ? returnSurface(s, args) : kIOReturnBadArgument;
+			ret = s != NULL ? returnSurface(s, args) : kIOReturnBadArgument;
 		}
 		OSSafeReleaseNULL(obj);
 		yukino_surf_log_once("sel", selector);
@@ -920,7 +890,7 @@ yukino_surface_seed_out(YukinoSurface *s, void *seedOut, bool bump)
 {
 	uint32_t seed = bump ? OSIncrementAtomic((volatile SInt32 *)yukino_surface_seed(s)) + 1 :
 	    *yukino_surface_seed(s);
-	if (seedOut != NULL && copyout(&seed, (user_addr_t)seedOut, sizeof(seed)) != 0) {
+	if (seedOut != NULL && copyout_atomic32(seed, (user_addr_t)seedOut) != 0) {
 		return kIOReturnBadArgument;
 	}
 	return kIOReturnSuccess;
@@ -978,7 +948,7 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
 	IOLockLock(fLock);
 	YukinoSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, &index);
 	if (ref != NULL && --ref->count == 0) {
-		fRefs->removeObject(index);     /* unmaps and drops the user count */
+		fRefs->removeObject(index);     /* unmaps and drops the mapping reference */
 	}
 	IOLockUnlock(fLock);
 	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;

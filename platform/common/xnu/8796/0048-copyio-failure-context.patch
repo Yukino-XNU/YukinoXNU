@@ -1,0 +1,60 @@
+--- a/osfmk/arm64/copyio.c
++++ b/osfmk/arm64/copyio.c
+@@ -29,6 +29,9 @@
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
+ #include <kern/thread.h>
++#if defined(YUKINO_EXPERIMENTAL_CLANG)
++#include <kern/backtrace.h>
++#endif
+ #include <kern/zalloc_internal.h>
+ #include <sys/errno.h>
+ #include <vm/pmap.h>
+@@ -111,6 +114,27 @@
+  */
+ const int copysize_limit_panic = (64 * 1024 * 1024);
+ 
++#if defined(YUKINO_EXPERIMENTAL_CLANG)
++/* Failure-only diagnostics: keep the original validation and panic intact.
++ * Raw addresses avoid %p permutation; a bounded kernel backtrace identifies
++ * the adapter that supplied the invalid kernel buffer, even after vc yields. */
++static void __attribute__((noinline))
++yukino_copyio_bad_range(user_addr_t user, uintptr_t kernel, vm_size_t bytes,
++    copyio_flags_t flags)
++{
++    uintptr_t trace[12];
++    unsigned count=backtrace(trace,12,NULL,NULL);
++    printf("YukinoXNU: COPYIO user=0x%llx kernel=0x%llx bytes=%llu flags=0x%x\n",
++        (uint64_t)user,(uint64_t)kernel,(uint64_t)bytes,(unsigned)flags);
++    printf("YukinoXNU: COPYIO kva=0x%llx..0x%llx physmap=0x%llx..0x%llx\n",
++        (uint64_t)VM_MIN_KERNEL_ADDRESS,(uint64_t)VM_MAX_KERNEL_ADDRESS,
++        (uint64_t)physmap_base,(uint64_t)physmap_end);
++    for(unsigned i=0;i<count;++i)
++        printf("YukinoXNU: COPYIO bt%u=0x%llx\n",i,(uint64_t)trace[i]);
++}
++#endif
++
++
+ static inline bool
+ is_kernel_to_kernel_copy()
+ {
+@@ -151,6 +175,9 @@
+ 
+ 	if ((flags & COPYIO_VALIDATE_USER_ONLY) == 0) {
+ 		if (__improbable(os_add_overflow(kernel_addr, nbytes, &kernel_addr_last))) {
++#if defined(YUKINO_EXPERIMENTAL_CLANG)
++            yukino_copyio_bad_range(user_addr,kernel_addr,nbytes,flags);
++#endif
+ 			panic("%s(%p, %p, %lu) - kaddr not in kernel", __func__,
+ 			    (void *)user_addr, (void *)kernel_addr, nbytes);
+ 		}
+@@ -161,6 +188,9 @@
+ 		    (VM_KERNEL_STRIP_UPTR(kernel_addr_last) <= physmap_end);
+ 
+ 		if (__improbable(!(in_kva || in_physmap))) {
++#if defined(YUKINO_EXPERIMENTAL_CLANG)
++            yukino_copyio_bad_range(user_addr,kernel_addr,nbytes,flags);
++#endif
+ 			panic("%s(%p, %p, %lu) - kaddr not in kernel", __func__,
+ 			    (void *)user_addr, (void *)kernel_addr, nbytes);
+ 		}

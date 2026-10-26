@@ -58,6 +58,7 @@ SOFTWARE.
  * graphics frame and resumes for a kernel panic.
  */
 #include "lk/xnu_surface.h"
+#include <lk/xnu_frame_refs.h>
 
 extern "C" {
 #include <lk/xnu_console.h>
@@ -78,6 +79,25 @@ extern unsigned char iso_font[256*16];
 #include <pexpert/pexpert.h>
 #include <kern/clock.h>
 #include <sys/proc.h>
+
+/* Last UI-session failure remains visible after a respring in diagnostic
+ * builds. Formatting is outside the short shared lock; no device/file I/O
+ * runs on the crashing thread. Background daemon loops cannot overwrite it. */
+static IOLock *uiCrashLock;
+static char uiCrashText[4][112];
+static unsigned uiCrashCount;
+extern "C" void yukino_ui_crash(const char *name,int pid,int sig,uint64_t exception,
+    uint64_t subcode,uint64_t slide,uint64_t mh,uint64_t pc,uint64_t lr,uint64_t far,
+    unsigned reason_namespace,uint64_t reason_code)
+{
+    if(!uiCrashLock || (strcmp(name,"SpringBoard") && strcmp(name,"backboardd")))return;
+    char lines[4][112];
+    snprintf(lines[0],sizeof(lines[0]),"UI CRASH %s pid=%d sig=%d reason=%u/0x%llx",name,pid,sig,reason_namespace,reason_code);
+    snprintf(lines[1],sizeof(lines[1]),"PC=%llx LR=%llx FAR=%llx",pc,lr,far);
+    snprintf(lines[2],sizeof(lines[2]),"cache-slide=%llx main=%llx",slide,mh);
+    snprintf(lines[3],sizeof(lines[3]),"exception=%llx subcode=%llx",exception,subcode);
+    IOLockLock(uiCrashLock);memcpy(uiCrashText,lines,sizeof(lines));++uiCrashCount;IOLockUnlock(uiCrashLock);
+}
 
 enum {
 	kYukinoFBGetLayerDefaultSurface  = 3,
@@ -129,6 +149,7 @@ public:
 	uint32_t      fSwapID, fCompleted;
 	bool          fConsolePaused;
 	uint8_t       fPending[YUKINO_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+	YukinoSurface *fPendingSurface[YUKINO_FB_LAYERS];
 	bool          fDirty;
 	bool          fTouchDebug;
 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
@@ -136,10 +157,11 @@ public:
 	uint32_t      fFadeStep;      /* fade-out steps done while off */
 
 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+    void free(void) APPLE_KEXT_OVERRIDE;
 	void addClient(IOMobileFramebufferUserClient *client);
 	void removeClient(IOMobileFramebufferUserClient *client);
-	void swap(const uint8_t *rec);
-	void present(const uint8_t *rec);
+	IOReturn swap(const uint8_t *rec);
+	void present(const uint8_t *rec,const YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> &);
 	bool touchOverlay(void);
 };
 
@@ -183,6 +205,9 @@ AppleCLCD::start(IOService *provider)
         memcpy(&fDpi,dpi->getBytesNoCopy(),4);
         if(!fDpi || fDpi>1000)return false;
         fLogicalW=fWidth;fLogicalH=fHeight;
+        if(!uiCrashLock){IOLock *next=IOLockAlloc();
+            if(next && !OSCompareAndSwapPtr(NULL,next,&uiCrashLock))IOLockFree(next);}
+
 	int touchDebug=0;
 	PE_parse_boot_argn("yukino-touch-debug",&touchDebug,sizeof(touchDebug));
 	fTouchDebug=touchDebug==1;
@@ -193,7 +218,7 @@ AppleCLCD::start(IOService *provider)
 	fWorkLoop = IOWorkLoop::workLoop();
 	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL) {
 		IOLog("YUKINO FB: setup failed\n");
-		OSSafeReleaseNULL(fSurface);    /* stays published: also held by the table */
+		OSSafeReleaseNULL(fSurface);
 		OSSafeReleaseNULL(fWorkLoop);
 		return false;
 	}
@@ -217,6 +242,19 @@ AppleCLCD::start(IOService *provider)
 	return true;
 }
 
+void AppleCLCD::free(void)
+{
+    if(fVsync){fVsync->cancelTimeout();if(fWorkLoop)fWorkLoop->removeEventSource(fVsync);}
+    OSSafeReleaseNULL(fVsync);OSSafeReleaseNULL(fWorkLoop);
+    YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> retired;
+    if(fLock)IOLockLock(fLock);
+    retired.exchange(fPendingSurface);
+    if(fLock)IOLockUnlock(fLock);
+    OSSafeReleaseNULL(fClients);OSSafeReleaseNULL(fSurface);
+    if(fLock){IOLockFree(fLock);fLock=NULL;}
+    IOService::free();
+}
+
 void
 AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 {
@@ -237,6 +275,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	}
 	if (fb->fPowerOff) {
 		/* Fade out: halve every channel each vsync, then black, then idle. */
+        /* A display-off transaction is consumed without scanout. Do not
+         * leave backboardd's fence waiting for a powered-on frame. Keep the
+         * retained latest surfaces for the subsequent wake redraw. */
+        if(fb->fDirty){uint32_t consumed;memcpy(&consumed,fb->fPending+0x50,4);
+            if(consumed!=fb->fCompleted){fb->fCompleted=consumed;IOLockWakeup(fb->fLock,&fb->fCompleted,false);}}
 		uint32_t step = fb->fFadeStep;
 		if (step <= 6) {
 			fb->fFadeStep = step + 1;
@@ -256,9 +299,10 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	}
 	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
         uint8_t rec[YUKINO_FB_SWAP_REC_SIZE];
-        if(flush){memcpy(rec,fb->fPending,sizeof(rec));fb->fDirty=false;}
+        YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> frame;
+        if(flush){memcpy(rec,fb->fPending,sizeof(rec));frame.snapshot(fb->fPendingSurface);fb->fDirty=false;}
         IOLockUnlock(fb->fLock);
-        if(flush)fb->present(rec);
+        if(flush)fb->present(rec,frame);
         else if(fb->fConsolePaused && (count%fb->fFlushTicks)==0 && fb->touchOverlay())
             (void)yukino_console_present();
 
@@ -301,29 +345,39 @@ static uint64_t yukino_fb_swap_count;
  * shows the latest frame every fFlushTicks ticks (boot-arg yukino-fb-hz,
  * default 10 Hz).
  */
-void
+IOReturn
 AppleCLCD::swap(const uint8_t *rec)
 {
+    YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> frame;
+    uint32_t mask=get32(rec,0x104);
+    if(mask&~((1U<<YUKINO_FB_LAYERS)-1))return kIOReturnBadArgument;
+    for(unsigned i=0;i<YUKINO_FB_LAYERS;++i){
+        if(!(mask&(1U<<i)))continue;
+        frame.adopt(i,yukino_surface_copy(get32(rec,0x54+4*i)));
+        if(!frame[i])return kIOReturnNotFound;
+    }
 	IOLockLock(fLock);
+    frame.exchange(fPendingSurface);
 	memcpy(fPending, rec, YUKINO_FB_SWAP_REC_SIZE);
 	fDirty = true;
 	IOLockUnlock(fLock);
 	if ((++yukino_fb_swap_count % 1000) == 0) {
 		IOLog("YUKINO FB: %llu swaps\n", yukino_fb_swap_count);
 	}
+    return kIOReturnSuccess;
 }
 
 void
-AppleCLCD::present(const uint8_t *rec)
+AppleCLCD::present(const uint8_t *rec,const YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> &frame)
 {
         uint32_t mask=get32(rec,0x104);int changed=0;
         struct lk_framebuffer dst={fPixels,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,LK_PIXEL_XRGB8888};
         for(uint32_t layer=0;layer<YUKINO_FB_LAYERS;++layer){
             uint32_t id=get32(rec,0x54+4*layer);
             if(!(mask&(1U<<layer)) || !id)continue;
-            YukinoSurface *surface=yukino_surface_copy(id);
+            YukinoSurface *surface=frame[layer];
             if(!surface)continue;
-            if(surface==fSurface){changed=1;surface->release();continue;}
+            if(surface==fSurface){changed=1;continue;}
             uintptr_t address=surface->kernelAddress();
             enum lk_pixel_format format=surface->pixelFormat==0x42475241 ? LK_PIXEL_ARGB8888:
                 surface->pixelFormat==0x52474241 ? LK_PIXEL_ABGR8888:(enum lk_pixel_format)0;
@@ -338,7 +392,10 @@ AppleCLCD::present(const uint8_t *rec)
                 int copied=lk_fb_blit(&dst,&src,sx,sy,dx,dy,width,height,changed);
                 if(copied>0)changed=1;
             }
-            surface->release();
+        }
+        if(!mask){
+            for(uint32_t y=0;y<fHeight;++y)memset((void *)(fPixels+(uint64_t)y*fRowBytes),0,fWidth*4);
+            changed=1;
         }
         if(changed)touchOverlay();
         if(changed){
@@ -346,9 +403,11 @@ AppleCLCD::present(const uint8_t *rec)
             if(yukino_console_present()){
                 IOLockLock(fLock);fDirty=true;IOLockUnlock(fLock);return;
             }
-            IOLockLock(fLock);fCompleted=get32(rec,0x50);IOLockWakeup(fLock,&fCompleted,false);IOLockUnlock(fLock);
             if(!fConsolePaused){fConsolePaused=true;IOLog("YukinoXNU: first iOS display frame presented\n");}
         }
+        /* Consuming a fully clipped/empty transaction still completes its
+         * fence. Visibility is independent of resource lifetime/completion. */
+        IOLockLock(fLock);fCompleted=get32(rec,0x50);IOLockWakeup(fLock,&fCompleted,false);IOLockUnlock(fLock);
 }
 
 /* Debug-only, native framebuffer workloop owns these writes. No MMIO, HID
@@ -356,7 +415,28 @@ AppleCLCD::present(const uint8_t *rec)
  * Redraw after compositing so the evidence survives the Hello screen. */
 bool AppleCLCD::touchOverlay(void)
 {
-    if(!fTouchDebug || fWidth<64 || fHeight<96)return false;
+    bool overlay=false;
+    if(uiCrashLock && fWidth>=64 && fHeight>=160){
+        char lines[4][112];unsigned count;
+        IOLockLock(uiCrashLock);count=uiCrashCount;
+        if(count)memcpy(lines,uiCrashText,sizeof(lines));IOLockUnlock(uiCrashLock);
+        if(count){
+            unsigned columns=(fWidth-32)/16;
+            for(unsigned line=0;line<4;++line){
+                size_t length=strlen(lines[line]);
+                for(unsigned gy=0;gy<32;++gy){
+                    volatile uint32_t *row=(volatile uint32_t *)(fPixels+(uint64_t)(fHeight-160+line*32+gy)*fRowBytes);
+                    for(unsigned col=0;col<columns;++col){
+                        unsigned ch=col<length ? (unsigned char)lines[line][col]:' ';
+                        unsigned bits=iso_font[ch*16+gy/2];
+                        for(unsigned gx=0;gx<16;++gx)row[16+col*16+gx]=(bits&(1U<<(gx/2))) ? 0x00ffffff:0;
+                    }
+                }
+            }
+            overlay=true;
+        }
+    }
+    if(overlay || !fTouchDebug || fWidth<64 || fHeight<96)return overlay;
     struct lk_touch_diagnostics d;
     yukino_touch_diagnostics(&d);
     lk_u32 clients,events;yukino_hid_touch_diagnostics(&clients,&events);
@@ -480,7 +560,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			break;
 		}
 		memcpy(rec, args->structureInput, sizeof(rec));
-		fFB->swap(rec);
+		ret=fFB->swap(rec);
 		break;
 	}
 	case kYukinoFBGetID:
