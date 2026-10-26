@@ -2,6 +2,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
+#include <libkern/OSAtomic.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 extern "C" {
@@ -9,6 +10,7 @@ extern "C" {
 #include <lk/xnu_wifi.h>
 unsigned long ml_io_map(unsigned long,unsigned long);
 }
+static volatile UInt32 wifiClaimed;
 class YukinoWiFiHardware:public IOService {
     OSDeclareDefaultStructors(YukinoWiFiHardware);
     static void run(void *arg,wait_result_t) {
@@ -35,9 +37,11 @@ class YukinoWiFiHardware:public IOService {
     done:
         self->setProperty("ProbeStage",s.stage,32);self->setProperty("ProbeError",(unsigned)s.error,32);
         self->setProperty("PCIVendor",s.vendor,32);self->setProperty("PCIDevice",s.device,32);
+        self->setProperty("InheritedPowerPins",s.inherited,32);
         self->setProperty("LinkStatus",s.link,32);self->setProperty("FirmwareSyncRegister",s.sync,32);
+        self->setProperty("ROMCodeIndex",s.rom,32);self->setProperty("PowerPinState",s.power,32);
         char line[112];
-        snprintf(line,sizeof(line),"WIFI stage=%u rc=%d link=%x PCI=%04x:%04x SYNC=%08x",s.stage,s.error,s.link,s.vendor,s.device,s.sync);
+        snprintf(line,sizeof(line),"WIFI st=%u rc=%d P=%02x L=%x PCI=%04x:%04x ROM=%08x",s.stage,s.error,s.power,s.link,s.vendor,s.device,s.rom);
         IOLog("YukinoXNU: %s; firmware DMA/network not active\n",line);yukino_ui_wifi(line);
         self->release();
     }
@@ -46,9 +50,10 @@ public:
         int enabled=0;DTEntry node;
         if(!PE_parse_boot_argn("yukino-wifi-probe",&enabled,sizeof(enabled)) || enabled!=1 ||
            SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess || !IOService::start(provider))return false;
+        if(!OSCompareAndSwap(0,1,&wifiClaimed))return false;
         setName("YukinoWiFiHardware");setProperty("WiFiNetworkingReady",false);
         retain();thread_t thread;
-        if(kernel_thread_start(run,this,&thread)!=KERN_SUCCESS){release();return false;}
+        if(kernel_thread_start(run,this,&thread)!=KERN_SUCCESS){OSCompareAndSwap(1,0,&wifiClaimed);release();return false;}
         thread_deallocate(thread);registerService();return true;
     }
 };

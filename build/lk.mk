@@ -529,6 +529,14 @@ out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c appl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
+out/tests/wifi_runtime_test: build/tests/wifi_runtime_test.c application/wifi/rom.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_runtime.h application/include/lk/wifi.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+out/tests/wifi_power_test: build/tests/wifi_power_test.c application/gpio/mediatek.c application/wifi/power.c application/include/lk/wifi.h application/include/lk/gpio.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
 out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c application/wifi/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
@@ -537,7 +545,9 @@ out/tests/pcie_test: build/tests/pcie_test.c application/pcie/mediatek_gen3.c pl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
-test: out/tests/pcie_test out/tests/wifi_test out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+test: out/tests/wifi_runtime_test out/tests/wifi_power_test out/tests/pcie_test out/tests/wifi_test out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+	./out/tests/wifi_runtime_test
+	./out/tests/wifi_power_test
 	./out/tests/pcie_test
 	./out/tests/wifi_test
 	./out/tests/power_test

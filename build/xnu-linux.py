@@ -71,6 +71,9 @@ def bootstrap_sources():
         ROOT / "application/i2c/mediatek.c",
         ROOT / "application/power/bq28z610.c", ROOT / "application/power/mt6375.c",
         ROOT / "application/power/kernel_battery.cpp",
+        ROOT / "application/gpio/mediatek.c", ROOT / "application/include/lk/gpio.h",
+        ROOT / "application/wifi/power.c", ROOT / "application/wifi/rom.c", ROOT / "application/wifi/command.c",
+        ROOT / "application/include/lk/wifi_runtime.h",
         ROOT / "application/pcie/mediatek_gen3.c",
         ROOT / "platform/mediatek/MT6985/pcie.c",
         ROOT / "platform/mediatek/MT6985/include/platform/pcie.h",
@@ -292,6 +295,7 @@ def prepare_source():
                       else source / "osfmk/kern/yukino_task_sample.c" if path.name == "kernel_task_sample.c"
                       else destination / "corot_touch.c" if path.name == "xnu_touch.c"
                       else destination / "i2c_mediatek.c" if path.parent.name == "i2c"
+                      else destination / "gpio_mediatek.c" if path.parent.name == "gpio"
                       else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c", "pcie.c")
                       else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
                       else destination / "smccc.s" if path.suffix == ".S"

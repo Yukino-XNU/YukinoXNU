@@ -21,15 +21,19 @@
   "transport": "PCIe",
   "runtime_enabled": false,
   "ported": [
-    "static chip-to-BAR register mapping",
-    "bounded Connac RAM and V2 patch decoding"
+    "bounded PCIe0 CFG/BAR/ATR and MT6985 power/clock sequence (hardware verification pending)",
+    "corot warm shared-rail handover with pin snapshots and rollback",
+    "production MT6639 static register mapping",
+    "Connac format2 RAM and V2 patch decoding and pinned firmware container",
+    "normal ROM remapping/crypto/ownership startup (hardware verification pending)",
+    "checked init commands, ACK correlation and full patch/RAM download state machine (transport callback required)"
   ],
   "remaining": [
-    "MT6985 PCIe root and PHY bring-up",
-    "Connv3 MT6376/pinctrl power sequencing",
-    "matching corot Wi-Fi firmware and calibration extraction",
-    "WFDMA transport, command/event and IRQ ownership",
-    "native XNU network and iOS IO80211 user-client integration"
+    "verify actual MT6639 PCIe endpoint, ROM idle and DMA aperture on corot",
+    "WFDMA native DMA rings, completion/cache and IRQ ownership",
+    "per-device calibration/MAC/regulatory validation",
+    "association/security command/event and packet data path",
+    "native XNU ifnet and iOS wifid/IO80211 integration"
   ],
   "firmware_variant_verified": false
 }

@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#pragma once
+#include <lk/wifi.h>
+struct lk_wifi_register_io {
+    void *context;
+    int (*read32)(void *,lk_u32,lk_u32 *);
+    int (*write32)(void *,lk_u32,lk_u32);
+    lk_u64 (*time_us)(void *);
+    void (*delay_us)(void *,unsigned);
+};
+struct lk_wifi_rom {unsigned stage;lk_u32 index,own,sync;};
+int lk_wifi_mt6639_rom_start(const struct lk_wifi_register_io *,struct lk_wifi_rom *);
+/* exchange must own/copy the TX packet until DMA completion, serialize command
+ * traffic and return a single RXD-stripped init event (NULL for scatter).
+ * No virtual address is ever used as a device DMA address by this core. */
+struct lk_wifi_download_io {
+    void *context;
+    int (*exchange)(void *,const void *,unsigned,void *,unsigned,unsigned *);
+    int (*ready)(void *);
+    void (*delay_us)(void *,unsigned);
+};
+#define LK_WIFI_SCATTER_SIZE 2048U
+#define LK_WIFI_COMMAND_SIZE (64U+LK_WIFI_SCATTER_SIZE)
+struct lk_wifi_download {unsigned stage,sequence,commands,bytes,status,entry,patch_skipped;};
+int lk_wifi_init_packet(void *,unsigned,unsigned,unsigned,const void *,unsigned,unsigned *);
+int lk_wifi_init_result(const void *,unsigned,unsigned,unsigned,unsigned *);
+int lk_wifi_download(const struct lk_wifi_download_io *,const struct lk_wifi_bundle *,void *,unsigned,struct lk_wifi_download *);

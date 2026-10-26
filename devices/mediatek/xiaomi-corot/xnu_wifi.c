@@ -1,6 +1,6 @@
 /* Native corot PCIe0/MT6639 diagnostic owner. No RF transmit or DMA enable. */
 #include <lk/xnu_wifi.h>
-#include <lk/wifi.h>
+#include <lk/wifi_runtime.h>
 #include <platform/pcie.h>
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
@@ -29,13 +29,17 @@ static void delay(void *ctx,unsigned us)
     if(us>=1000){IOSleep((us+999)/1000);return;}
     lk_u64 start=usec(ctx);for(unsigned n=0;n<100000 && usec(ctx)-start<us;++n)__asm__ volatile("yield");
 }
-static void gpio(struct bank *b,unsigned pin,int high)
+static int chip_read(void *context,lk_u32 chip,lk_u32 *out)
 {
-    unsigned group=(pin/32)*16,bit=pin%32;
-    write32(b,0x100+group+(high ? 4:8),1U<<bit);
-    write32(b,group+4,1U<<bit);
-    unsigned reg=0x300+(pin/8)*16,shift=(pin%8)*4;
-    write32(b,reg,read32(b,reg)&~(15U<<shift));
+    struct bank *b=context;lk_u32 off;
+    if(!out || b->size<4 || lk_wifi_mt6639_bus_address(chip,4,&off) || off>b->size-4)return -1;
+    *out=read32(context,off);return *out==~0U ? -2:0;
+}
+static int chip_write(void *context,lk_u32 chip,lk_u32 value)
+{
+    struct bank *b=context;lk_u32 off;
+    if(b->size<4 || lk_wifi_mt6639_bus_address(chip,4,&off) || off>b->size-4)return -1;
+    write32(context,off,value);return 0;
 }
 int yukino_wifi_board_probe(struct lk_wifi_probe *s)
 {
@@ -57,19 +61,16 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s)
         io[i]=(struct lk_pcie_io){&banks[i],read32,write32,usec,delay};
     }
     if(!usec(0))return -2;
-    /* Do not reset a shared PMIC already enabled by another radio owner. */
-    unsigned pmic_bit=1U<<(241%32),pmic_reg=0x100+(241/32)*16;
-    if(read32(&banks[7],pmic_reg)&pmic_bit)return -5;
-    unsigned saved_mode[3],saved_dir[3],saved_out[3];
-    for(unsigned i=0;i<3;++i){unsigned pin=pins[i];
-        saved_mode[i]=read32(&banks[7],0x300+(pin/8)*16)&(15U<<((pin%8)*4));
-        saved_dir[i]=read32(&banks[7],(pin/32)*16)&(1U<<(pin%32));
-        saved_out[i]=read32(&banks[7],0x100+(pin/32)*16)&(1U<<(pin%32));
-    }
-    gpio(&banks[7],239,0);delay(0,30000);gpio(&banks[7],241,1);delay(0,20000);
-    gpio(&banks[7],159,1);gpio(&banks[7],239,1);delay(0,10000);
+    struct lk_gpio_io gpio_io={&banks[7],read32,write32,delay};
+    struct lk_gpio_state pmic;
+    if(lk_mtk_gpio_snapshot(&gpio_io,pins[1],&pmic))return -2;
+    s->power=pmic.output|(pmic.direction<<1)|(pmic.input<<2)|(pmic.mode<<4);
+    struct lk_wifi_power power={0};
+    int error=lk_wifi_power_begin(&gpio_io,pins,&power);s->inherited=power.inherited;
+    printf("YukinoXNU: WiFi power rc=%d inherited=%x changed=%x\n",error,power.inherited,power.changed);
+    if(error)return error;
     struct mt6985_pcie_banks all={io[0],io[1],io[2],io[3],io[4],io[5],io[6]};
-    struct mt6985_pcie_state state={0};int error=mt6985_pcie_start(&all,&state);
+    struct mt6985_pcie_state state={0};error=mt6985_pcie_start(&all,&state);
     s->stage=10+state.stage;s->link=state.link;
     printf("YukinoXNU: WiFi PCIe stage=%u rc=%d PHY=%x MAC=%x protect=%x link=%x LTSSM=%x\n",
         state.stage,error,state.phy,state.mac,state.protect,state.link,state.ltssm);
@@ -78,31 +79,13 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s)
     s->stage=40+ep.stage;s->vendor=ep.vendor;s->device=ep.device;s->bar=ep.bar_address;s->size=ep.bar_size;
     if(error)goto restore;
     {struct bank bar={ml_io_map(ep.bar_address,ep.bar_size),ep.bar_size};s->stage=50;
-        lk_u32 own_offset,sync_offset;
-        if(!bar.base || lk_wifi_mt6639_bus_address(0x7c060010,4,&own_offset) ||
-           lk_wifi_mt6639_bus_address(0x7c0600f0,4,&sync_offset) ||
-           own_offset>bar.size-4 || sync_offset>bar.size-4){error=-4;goto restore;}
-        s->own=read32(&bar,own_offset);if(s->own==0xffffffffU){error=-2;goto restore;}
-        if(s->own&4){write32(&bar,own_offset,2);lk_u64 start=usec(0);
-            do {s->own=read32(&bar,own_offset);if(s->own==0xffffffffU){error=-2;goto restore;}
-                if(!(s->own&4))break;delay(0,1000);
-            }while(usec(0)-start<1000000);
-            if(s->own&4){error=-3;goto restore;}
-        }
-        s->stage=51;s->sync=read32(&bar,sync_offset);
-        if(s->sync==0xffffffffU){error=-2;goto restore;}
-        s->stage=60;
+        if(!bar.base){error=-2;goto restore;}
+        const struct lk_wifi_register_io chip={&bar,chip_read,chip_write,usec,delay};
+        struct lk_wifi_rom rom={0};error=lk_wifi_mt6639_rom_start(&chip,&rom);
+        s->stage=60+rom.stage;s->rom=rom.index;s->own=rom.own;s->sync=rom.sync;
+        printf("YukinoXNU: WiFi ROM stage=%u rc=%d index=%x own=%x sync=%x\n",rom.stage,error,rom.index,rom.own,rom.sync);
     }
 restore:
-    /* One-shot diagnostics: hard reset prevents stray card activity before
-     * restoring the GPIOs we exclusively acquired. Bus mastering stayed OFF.
-     * Host clock/domain references stay held; don't guess a power-off order. */
-    gpio(&banks[7],239,0);delay(0,1000);
-    for(unsigned i=0;i<3;++i){unsigned pin=pins[i],group=(pin/32)*16,bit=1U<<(pin%32);
-        write32(&banks[7],0x100+group+(saved_out[i] ? 4:8),bit);
-        write32(&banks[7],group+(saved_dir[i] ? 4:8),bit);
-        unsigned r=0x300+(pin/8)*16,mask=15U<<((pin%8)*4);
-        write32(&banks[7],r,(read32(&banks[7],r)&~mask)|saved_mode[i]);
-    }
+    {int cleanup=lk_wifi_power_end(&power);if(cleanup && !error)error=cleanup;}
     return error;
 }
