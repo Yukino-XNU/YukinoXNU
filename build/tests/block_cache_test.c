@@ -33,7 +33,7 @@ static void run(unsigned size)
     assert(!disk.read(disk.context,256+3,1,out) && !memcmp(out,m.data+(256+3)*size,size));
     assert(!disk.read(disk.context,3,1,out) && !memcmp(out,m.data+3*size,size));
     memset(out,0x55,size);assert(!disk.write(disk.context,3,1,out));commands=m.reads;
-    assert(!disk.read(disk.context,3,1,out) && m.reads==commands+1 && out[0]==0x55);
+    assert(!disk.read(disk.context,3,1,out) && m.reads==commands && out[0]==0x55);
     m.fail_write=1;memset(out,0x33,size);assert(disk.write(disk.context,3,1,out)==LK_BLOCK_IO);
     m.fail_write=0;assert(!disk.read(disk.context,3,1,out) && out[0]==0x33);
     assert(!disk.flush(disk.context) && m.flushes==1);
@@ -52,6 +52,17 @@ static void run(unsigned size)
     m.fail_read=1;assert(disk.read(disk.context,500,1,out)==LK_BLOCK_IO);
     assert(!disk.read(disk.context,500,1,out) && !memcmp(out,m.data+500*size,size));
     for(unsigned i=0;i<16;++i)assert(memory[LK_BLOCK_CACHE_BYTES+i]==0xa5);
+    if(size==4096){
+        unsigned char scratch[4096],piece[512];unsigned reads=m.reads,writes=m.writes;
+        for(unsigned i=0;i<8;++i){
+            memset(piece,(int)(i+1),sizeof(piece));
+            assert(!lk_block_write_bytes(&disk,100ULL*4096+i*512,512,piece,scratch,sizeof(scratch)));
+        }
+        assert(m.reads==reads+1 && m.writes==writes+8);
+        for(unsigned i=0;i<4096;++i)assert(m.data[100*4096+i]==i/512+1);
+        assert(!disk.read(disk.context,100,1,out) && m.reads==reads+1);
+        puts("Write-through cache: eight 512-byte updates -> one physical read and eight synchronous writes");
+    }
     disk=(struct lk_block){.read=read_blocks,.count=515};
     assert(lk_block_cache_open(&c,&disk,memory,LK_BLOCK_CACHE_BYTES)==LK_BLOCK_INVALID);
     disk=(struct lk_block){&m,515,size,read_blocks,0,0};

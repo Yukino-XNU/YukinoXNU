@@ -41,7 +41,7 @@ static struct {
     int bmajor, cmajor, initialized, error, root_rw, statistics;
     uint64_t io_bytes[2], io_us[2], io_calls[2], io_errors, queue_us, next_sample;
     dev_t device;
-    unsigned char scratch[8192];
+    _Alignas(64) unsigned char scratch[8192];
 } storage;
 static LCK_GRP_DECLARE(storage_group,"yukino-storage");
 static LCK_MTX_DECLARE(storage_lock,&storage_group);

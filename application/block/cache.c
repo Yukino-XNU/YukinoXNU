@@ -55,10 +55,28 @@ static int cached_write(void *context,lk_u64 lba,lk_u32 count,const void *input)
     lk_u64 end=lba+count;
     for(unsigned i=0;i<LK_BLOCK_CACHE_SLOTS;++i){
         lk_u64 first=c->slot[i].base;
-        if(c->slot[i].valid && lba<first+LK_BLOCK_CACHE_WINDOW && first<end)
-            c->slot[i].valid=0;
+        if(c->slot[i].valid && lba<first+LK_BLOCK_CACHE_WINDOW && first<end){
+            unsigned begin=lba>first ? (unsigned)(lba-first):0;
+            unsigned finish=end<first+LK_BLOCK_CACHE_WINDOW ? (unsigned)(end-first):LK_BLOCK_CACHE_WINDOW;
+            c->slot[i].valid&=~(((1U<<(finish-begin))-1)<<begin);
+        }
     }
-    return c->backing.write(c->backing.context,lba,count,input);
+    int error=c->backing.write(c->backing.context,lba,count,input);
+    /* Write-through, never deferred write-back. Keeping a small successful
+     * write eliminates the next physical-block read in repeated 512-byte
+     * read/modify/write updates. Large writes avoid this additional copy. */
+    if(error || count>=LK_BLOCK_CACHE_WINDOW)return error;
+    const unsigned char *p=input;
+    while(count){
+        unsigned skip=lba%LK_BLOCK_CACHE_WINDOW,index=(lba/LK_BLOCK_CACHE_WINDOW)%LK_BLOCK_CACHE_SLOTS;
+        lk_u64 base=lba-skip;lk_u32 n=LK_BLOCK_CACHE_WINDOW-skip;if(n>count)n=count;
+        if(c->slot[index].base!=base){c->slot[index].base=base;c->slot[index].valid=0;}
+        unsigned char *slot=c->data+(lk_u64)(index*LK_BLOCK_CACHE_WINDOW+skip)*c->backing.size;
+        memcpy(slot,p,(lk_u64)n*c->backing.size);
+        c->slot[index].valid|=((1U<<n)-1)<<skip;
+        p+=(lk_u64)n*c->backing.size;lba+=n;count-=n;
+    }
+    return 0;
 }
 static int cached_flush(void *context)
 {
