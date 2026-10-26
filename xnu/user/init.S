@@ -19,6 +19,13 @@ _start:
     svc #0x80
     b.cs failed
     mov x19, x0
+    // SpringBoard calls pid_hibernate(-1) when completing a Home transition.
+    // Exercise the real syscall table; a nosys entry would kill PID 1 with SIGSYS.
+    bl hibernate_test
+    adr x1, hibernate_ready
+    adr x2, hibernate_end
+    sub x2, x2, x1
+    bl output
     adr x1, ready
     adr x2, heartbeat
     sub x2, x2, x1
@@ -35,11 +42,19 @@ sleep:
     mov x16, #93                // select, blocking in the real kernel
     svc #0x80
     b.cs sleep                  // retry interrupted sleep
+    bl hibernate_test           // repeat after scheduling and timer interrupts
     adr x1, heartbeat
     adr x2, message_end
     sub x2, x2, x1
     bl output
     b sleep
+hibernate_test:
+    mov w0, #-1
+    mov x16, #435               // native no-freezer profile returns success
+    svc #0x80
+    b.cs failed
+    cbnz x0, failed
+    ret
 output:
     mov x20, x1
     mov x21, x2
@@ -64,6 +79,9 @@ failed:
     b failed
 console:
     .asciz "/dev/console"
+hibernate_ready:
+    .ascii "Yukino init: pid_hibernate(-1) syscall returned without SIGSYS\n"
+hibernate_end:
 ready:
     .ascii "Yukino init: EL0 PID 1 console ready\n"
 heartbeat:

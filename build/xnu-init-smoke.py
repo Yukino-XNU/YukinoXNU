@@ -93,7 +93,9 @@ def main():
                 if args.expect_exec_refusal:
                     raise ValueError('negative fixture unexpectedly executed')
                 for marker in (b'Yukino init: EL0 PID 1 console ready', b'BSD root: md0',
-                               b'boot CPU registered; native SGI self-test passed',
+                               b'Yukino init: pid_hibernate(-1) syscall returned without SIGSYS',
+                               b'XNU cpu0 affinity=0x0 online, SGI delivered',
+                               b'XNU scheduler visited=1/1',
                                b'XNU Group1 timer IRQ selftest PASS delivered>=3'):
                     if marker not in output:
                         raise ValueError(f'missing checkpoint {marker!r}')
@@ -105,6 +107,7 @@ def main():
                 if args.high_ram and b'QEMU high-RAM fixture' not in output:
                     raise ValueError('high RAM fixture not active')
                 report.update(passed=True, el0_pid1_console_verified=True, native_sgi_verified=True,
+                              pid_hibernate_syscall_verified=True,
                               native_timer_verified=True, select_interval_seconds=interval,
                               ram_root='md0/'+args.filesystem, high_ram=args.high_ram)
             finally:
