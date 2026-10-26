@@ -491,7 +491,7 @@ out/tests/fb_blit_test: build/tests/fb_blit_test.c application/simplefb/blit.c $
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/xnu_frame_refs_test: build/tests/xnu_frame_refs_test.cpp application/include/lk/xnu_frame_refs.h
+out/tests/xnu_frame_refs_test: build/tests/xnu_frame_refs_test.cpp application/include/lk/xnu_frame_refs.h application/include/lk/xnu_surface_use.h
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -O2 -g -pthread -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
 

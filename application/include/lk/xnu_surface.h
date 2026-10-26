@@ -72,6 +72,8 @@ public:
 
 	/* Kernel address of the pixels (mapped on first use), or 0. */
 	uintptr_t kernelAddress();
+    void beginDisplayUse();
+    void endDisplayUse();
 };
 
 /* Retained surface for an id, or NULL. */

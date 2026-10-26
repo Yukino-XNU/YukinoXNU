@@ -4,9 +4,13 @@
 template<class Surface, unsigned Count> class YukinoFrameRefs {
     Surface *held[Count] = {};
 public:
-    ~YukinoFrameRefs() { for(unsigned i=0;i<Count;++i)if(held[i])held[i]->release(); }
+    ~YukinoFrameRefs() { for(unsigned i=0;i<Count;++i)if(held[i]){held[i]->endDisplayUse();held[i]->release();} }
     Surface *operator[](unsigned i) const { return held[i]; }
-    void adopt(unsigned i,Surface *surface) { if(held[i])held[i]->release();held[i]=surface; }
+    void adopt(unsigned i,Surface *surface) {
+        if(surface)surface->beginDisplayUse();
+        if(held[i]){held[i]->endDisplayUse();held[i]->release();}
+        held[i]=surface;
+    }
     void snapshot(Surface *const *slots) {
         for(unsigned i=0;i<Count;++i){
             Surface *next=slots[i];if(next)next->retain();

@@ -50,6 +50,7 @@ SOFTWARE.
  * Unsupported accelerators/shared events fail explicitly. CPU surfaces only.
  */
 #include "lk/xnu_surface.h"
+#include <lk/xnu_surface_use.h>
 
 #if defined(YUKINO_EXPERIMENTAL_CLANG)
 #include <IOKit/IOService.h>
@@ -145,6 +146,14 @@ yukino_surface_seed(YukinoSurface *s)
 {
 	return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + YUKINO_SURFACE_STATE_SEED);
 }
+
+static uint32_t *yukino_surface_use(YukinoSurface *s)
+{return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy()+0x18);}
+
+void YukinoSurface::beginDisplayUse()
+{if(lk_surface_use_adjust(yukino_surface_use(this),1,1))panic("IOSurface display use overflow");}
+void YukinoSurface::endDisplayUse()
+{if(lk_surface_use_adjust(yukino_surface_use(this),1,-1))panic("IOSurface display use underflow");}
 
 /*
  * Assign a weak identity slot. Mappings, Mach send rights and pending display
@@ -372,6 +381,7 @@ public:
 	IOMemoryMap  *data;
 	IOMemoryMap  *state;
 	uint32_t      count;
+    uint8_t       useCategories;
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
@@ -385,6 +395,11 @@ YukinoSurfaceRef::free()
 	OSSafeReleaseNULL(data);
 	OSSafeReleaseNULL(state);
 	if (surface != NULL) {
+		for(unsigned category=0;category<2;++category) {
+			if(useCategories&(1U<<category)) {
+				(void)lk_surface_use_adjust(yukino_surface_use(surface),category,-1);
+			}
+		}
 		surface->release();
 		surface = NULL;
 	}
@@ -435,7 +450,9 @@ public:
 	    void *reference) APPLE_KEXT_OVERRIDE;
 	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
 
-	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
+    IOReturn trapIncrementUse(void *id, void *category, void *, void *, void *, void *);
+    IOReturn trapDecrementUse(void *id, void *category, void *, void *, void *, void *);
+    IOReturn changeUse(uint32_t id,unsigned category,bool increment);
 	IOReturn attachments(uint32_t selector,IOExternalMethodArguments *args);
 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
@@ -879,11 +896,27 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 }
 
 IOReturn
-IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category,
-    void *, void *, void *, void *)
+IOSurfaceRootUserClient::changeUse(uint32_t id,unsigned category,bool increment)
 {
-	return kIOReturnSuccess;
+    if(category>1)return kIOReturnBadArgument;
+    IOLockLock(fLock);
+    YukinoSurfaceRef *ref=findRef(id,NULL);
+    IOReturn ret=kIOReturnNotFound;
+    if(ref){
+        unsigned bit=1U<<category;
+        if(((ref->useCategories&bit)!=0)==increment)ret=kIOReturnBadArgument;
+        else if(lk_surface_use_adjust(yukino_surface_use(ref->surface),category,increment ? 1:-1))
+            ret=kIOReturnBadArgument;
+        else {ref->useCategories^=bit;ret=kIOReturnSuccess;}
+    }
+    IOLockUnlock(fLock);
+    return ret;
 }
+
+IOReturn IOSurfaceRootUserClient::trapIncrementUse(void *id,void *category,void *,void *,void *,void *)
+{return changeUse((uint32_t)(uintptr_t)id,(unsigned)(uintptr_t)category,true);}
+IOReturn IOSurfaceRootUserClient::trapDecrementUse(void *id,void *category,void *,void *,void *,void *)
+{return changeUse((uint32_t)(uintptr_t)id,(unsigned)(uintptr_t)category,false);}
 
 static IOReturn
 yukino_surface_seed_out(YukinoSurface *s, void *seedOut, bool bump)
@@ -955,8 +988,8 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
 }
 
 static IOExternalTrap yukino_surface_traps[] = {
-	[kYukinoSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
-	[kYukinoSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+	[kYukinoSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapIncrementUse },
+	[kYukinoSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDecrementUse },
 	[kYukinoSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
 	[kYukinoSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
 	[kYukinoSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },

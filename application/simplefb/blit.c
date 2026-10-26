@@ -40,3 +40,42 @@ int lk_fb_blit(const struct lk_framebuffer *d,const struct lk_framebuffer *s,
     }
     return 1;
 }
+
+int lk_fb_blit_scaled(const struct lk_framebuffer *d,const struct lk_framebuffer *s,
+                     int sx,int sy,int sw,int sh,int dx,int dy,int dw,int dh,int blend)
+{
+    if(sw==dw && sh==dh)return lk_fb_blit(d,s,sx,sy,dx,dy,dw,dh,blend);
+    if(!valid(d) || !valid(s))return -1;
+    if(d->base<s->base+s->size && s->base<d->base+d->size)return -1;
+    if(sw<=0 || sh<=0 || dw<=0 || dh<=0)return 0;
+    long long left=dx<0 ? 0:dx,top=dy<0 ? 0:dy;
+    long long right=(long long)dx+dw,bottom=(long long)dy+dh;
+    if(right>d->width)right=d->width;
+    if(bottom>d->height)bottom=d->height;
+    int reverse=(s->format==LK_PIXEL_XBGR8888 || s->format==LK_PIXEL_ABGR8888) !=
+                (d->format==LK_PIXEL_XBGR8888 || d->format==LK_PIXEL_ABGR8888);
+    int alpha=blend && (s->format==LK_PIXEL_ARGB8888 || s->format==LK_PIXEL_ABGR8888),changed=0;
+    long long start=(left-dx)*sw,first=(long long)sx+start/dw,remainder=start%dw;
+    long long step=sw/dw,fraction=sw%dw;
+    for(long long y=top;y<bottom;++y){
+        long long iy=(long long)sy+(y-dy)*sh/dh;
+        if(iy<0 || iy>=s->height)continue;
+        const unsigned char *row=(const void *)(lk_uptr)(s->base+(lk_u64)iy*s->stride);
+        unsigned char *out=(void *)(lk_uptr)(d->base+(lk_u64)y*d->stride+(lk_u64)left*4);
+        long long ix=first,error=remainder;
+        for(long long x=left;x<right;++x,out+=4){
+            if(ix>=0 && ix<s->width){
+                const unsigned char *in=row+ix*4;
+                unsigned a=alpha ? in[3]:255;
+                for(unsigned c=0;c<3;++c){
+                    unsigned value=in[reverse ? 2-c:c]+((unsigned)out[c]*(255-a)+127)/255;
+                    out[c]=(unsigned char)(value>255 ? 255:value);
+                }
+                out[3]=255;changed=1;
+            }
+            ix+=step;error+=fraction;
+            if(error>=dw){++ix;error-=dw;}
+        }
+    }
+    return changed;
+}

@@ -142,6 +142,7 @@ public:
 	uint32_t      fWidth, fHeight, fRowBytes, fDpi;
 	uint32_t      fLogicalW, fLogicalH;     /* size reported to userland */
 	uintptr_t     fPixels;          /* kernel mapping of the panel memory */
+    IOBufferMemoryDescriptor *fComposition; /* cached, private complete-frame canvas */
 	IOMemoryMap  *fMap;
 	YukinoSurface *fSurface;         /* the panel memory as an IOSurface */
 	IOLock       *fLock;            /* swaps and client list */
@@ -215,11 +216,14 @@ AppleCLCD::start(IOService *provider)
 	fClients = OSArray::withCapacity(4);
 	fSurface = yukino_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, YUKINO_FB_FORMAT_BGRA);
 	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
+    fComposition=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,
+        (uint64_t)fRowBytes*fHeight,page_size);
 	fWorkLoop = IOWorkLoop::workLoop();
-	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL) {
+	if (fLock == NULL || fClients == NULL || fPixels == 0 || fWorkLoop == NULL || fComposition == NULL) {
 		IOLog("YUKINO FB: setup failed\n");
 		OSSafeReleaseNULL(fSurface);
 		OSSafeReleaseNULL(fWorkLoop);
+        OSSafeReleaseNULL(fComposition);
 		return false;
 	}
 	fVsync = IOTimerEventSource::timerEventSource(this, &AppleCLCD::vsyncFired);
@@ -250,7 +254,7 @@ void AppleCLCD::free(void)
     if(fLock)IOLockLock(fLock);
     retired.exchange(fPendingSurface);
     if(fLock)IOLockUnlock(fLock);
-    OSSafeReleaseNULL(fClients);OSSafeReleaseNULL(fSurface);
+    OSSafeReleaseNULL(fClients);OSSafeReleaseNULL(fSurface);OSSafeReleaseNULL(fComposition);
     if(fLock){IOLockFree(fLock);fLock=NULL;}
     IOService::free();
 }
@@ -373,13 +377,17 @@ void
 AppleCLCD::present(const uint8_t *rec,const YukinoFrameRefs<YukinoSurface,YUKINO_FB_LAYERS> &frame)
 {
         uint32_t mask=get32(rec,0x104)&((1U<<YUKINO_FB_LAYERS)-1);int changed=0;
-        struct lk_framebuffer dst={fPixels,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,LK_PIXEL_XRGB8888};
+        uintptr_t staging=(uintptr_t)fComposition->getBytesNoCopy();
+        struct lk_framebuffer dst={staging,(uint64_t)fRowBytes*fHeight,fWidth,fHeight,fRowBytes,LK_PIXEL_XRGB8888};
+        /* Compose against black, never the previous scanout. Removed/moving
+         * layers must not leave stale pixels, and blending must not read WC RAM.
+         * The physical default surface remains an independent input here. */
+        memset((void *)staging,0,dst.size);
         for(uint32_t layer=0;layer<YUKINO_FB_LAYERS;++layer){
             uint32_t id=get32(rec,0x54+4*layer);
             if(!(mask&(1U<<layer)) || !id)continue;
             YukinoSurface *surface=frame[layer];
             if(!surface)continue;
-            if(surface==fSurface){changed=1;continue;}
             uintptr_t address=surface->kernelAddress();
             enum lk_pixel_format format=surface->pixelFormat==0x42475241 ? LK_PIXEL_ARGB8888:
                 surface->pixelFormat==0x52474241 ? LK_PIXEL_ABGR8888:(enum lk_pixel_format)0;
@@ -389,16 +397,19 @@ AppleCLCD::present(const uint8_t *rec,const YukinoFrameRefs<YukinoSurface,YUKINO
                     surface->width,surface->height,surface->bytesPerRow,format};
                 const uint8_t *a=rec+0x64+16*layer,*b=rec+0xc4+16*layer;
                 int sx=(int32_t)get32(a,0),sy=(int32_t)get32(a,4),dx=(int32_t)get32(b,0),dy=(int32_t)get32(b,4);
+                int sw=(int32_t)get32(a,8),sh=(int32_t)get32(a,12);
                 int width=(int32_t)get32(b,8),height=(int32_t)get32(b,12);
+                if(sw<=0 || sh<=0){sw=(int)surface->width;sh=(int)surface->height;}
                 if(width<=0 || height<=0){width=(int)surface->width;height=(int)surface->height;}
-                int copied=lk_fb_blit(&dst,&src,sx,sy,dx,dy,width,height,changed);
+                int copied=lk_fb_blit_scaled(&dst,&src,sx,sy,sw,sh,dx,dy,width,height,changed);
                 if(copied>0)changed=1;
             }
         }
-        if(!mask){
-            for(uint32_t y=0;y<fHeight;++y)memset((void *)(fPixels+(uint64_t)y*fRowBytes),0,fWidth*4);
-            changed=1;
-        }
+        /* Publish once after composition. Even an empty/clipped frame clears
+         * the old image. Copy only visible bytes, retaining scanout padding. */
+        for(uint32_t y=0;y<fHeight;++y)
+            memcpy((void *)(fPixels+(uint64_t)y*fRowBytes),(void *)(staging+(uint64_t)y*fRowBytes),fWidth*4);
+        changed=1;
         if(changed)touchOverlay();
         if(changed){
             yukino_console_set_graphics(1);
