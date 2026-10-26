@@ -6,6 +6,9 @@ extern unsigned long ml_io_map(unsigned long,unsigned long);
 static int ready,bc_attached;
 static lk_uptr phy;
 static lk_u32 phy_bc_original;
+/* Main-charger defaults are 1.5 A in corot's mtk-charger node. Keep CV4.2V
+ * and derate more conservatively than its pump/FFC JEITA tables. No PPS. */
+static const struct lk_charge_limits charge_limits={1500,1500,500,100,400};
 /* No USB data controller is registered in this board profile. Own only the
  * BC11 routing bit used by xsphy set_mode_ext(BC11_SW_SET/CLR), not PHY power,
  * calibration, clocks or Type-C source/PD state. Restore inherited routing on
@@ -81,7 +84,7 @@ int yukino_power_sample(struct lk_battery_sample *s)
         (void)pumps_off();(void)lk_mt6375_stop(&charger,0x34);return -1;
     }
     s->typec_current_ma=lk_mt6375_typec_current(&charger,0x4e);
-    if(lk_mt6375_poll(&charger,0x34,s,pumps_off()==0)){
+    if(lk_mt6375_poll_limits(&charger,0x34,s,pumps_off()==0,&charge_limits)){
         (void)lk_mt6375_stop(&charger,0x34);return -1;
     }
     /* Detection completes asynchronously in hardware. Polling at 2 seconds

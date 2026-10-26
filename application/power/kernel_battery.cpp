@@ -78,13 +78,14 @@ class AppleSmartBattery:public IOPMPowerSource {
         number("InstantAmperage",(unsigned)s.current_ma);number("AverageAmperage",(unsigned)s.average_ma);
         number("Temperature",(unsigned)(s.temperature_decic+2730));
         number("YukinoChargerState",s.charger_state);number("YukinoInputLimitMA",s.input_limit_ma);
+        number("YukinoChargeLimitMA",s.charge_limit_ma);
         number("YukinoChargeInhibit",s.charge_inhibit);number("YukinoBC12Port",s.bc12_port);
         number("YukinoTypeCCurrentMA",s.typec_current_ma);boolean("YukinoChargeEnabled",s.charger_enabled!=0);
         char a[112],b[112];
         snprintf(a,sizeof(a),"POWER usb=%u chg=%u en=%u state=%u block=%02x %u%% %umV %dmA",
             s.external,s.charging,s.charger_enabled,s.charger_state,s.charge_inhibit,s.soc,s.voltage_mv,s.current_ma);
-        snprintf(b,sizeof(b),"T=%d/10C input=%umA BC=%u Rp=%umA TOP=%02x AICR=%02x",
-            s.temperature_decic,s.input_limit_ma,s.bc12_port,s.typec_current_ma,s.charger_top,s.charger_aicr);
+        snprintf(b,sizeof(b),"T=%d/10C in=%umA CC=%umA BC=%u Rp=%umA TOP=%02x AI=%02x",
+            s.temperature_decic,s.input_limit_ma,s.charge_limit_ma,s.bc12_port,s.typec_current_ma,s.charger_top,s.charger_aicr);
         yukino_ui_power(a,b);
         unsigned status=s.external|(s.charging<<1)|(s.charger_enabled<<2)|(s.charger_state<<3)|
             (s.charge_inhibit<<7)|(s.bc12_port<<14)|(s.input_limit_ma<<18);

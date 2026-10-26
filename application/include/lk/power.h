@@ -12,6 +12,12 @@ struct lk_battery_sample {
     unsigned full, external, charging, charger_state, input_limit_ma;
     unsigned charge_inhibit, charger_enabled, bc12_port, typec_current_ma;
     unsigned charger_top, charger_aicr;
+    unsigned charge_limit_ma;
+};
+/* Board limits cap the source advertisement; thermal derating never raises it. */
+struct lk_charge_limits {
+    unsigned input_ma,charge_ma,derated_ma;
+    int cool_decic,warm_decic;
 };
 enum lk_charge_inhibit {
     LK_CHARGE_NO_INPUT=1, LK_CHARGE_PUMPS=2, LK_CHARGE_TEMPERATURE=4,
@@ -21,6 +27,8 @@ int lk_bq28z610_sample(const struct lk_power_bus *,unsigned,struct lk_battery_sa
 int lk_mt6375_identify(const struct lk_power_bus *,unsigned);
 /* A caller must establish that external charge pumps are off first. */
 int lk_mt6375_poll(const struct lk_power_bus *,unsigned,struct lk_battery_sample *,int);
+int lk_mt6375_poll_limits(const struct lk_power_bus *,unsigned,struct lk_battery_sample *,int,
+                         const struct lk_charge_limits *);
 int lk_mt6375_stop(const struct lk_power_bus *,unsigned);
 int lk_mt6375_bc12(const struct lk_power_bus *,unsigned,int);
 /* Read-only TCPCI sink advertisement; zero on absent/invalid/unresolved CC.

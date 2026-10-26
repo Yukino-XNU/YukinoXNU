@@ -84,6 +84,33 @@ static void source_and_inhibits(void)
     m=normal();assert(!lk_bq28z610_sample(&b,0x55,&s));m.clamp=1;
     assert(lk_mt6375_poll(&b,0x34,&s,1) && !(m.charger[0x20]&1));
 }
+static void board_current_limits(void)
+{
+    struct model m=normal();struct lk_power_bus b={&m,xfer};struct lk_battery_sample s;
+    const struct lk_charge_limits limits={1500,1500,500,100,400};
+    assert(!lk_bq28z610_sample(&b,0x55,&s));s.typec_current_ma=3000;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits));
+    assert(s.input_limit_ma==1500 && s.charge_limit_ma==1500 && m.charger[0x22]==58 && m.charger[0x26]==30);
+    unsigned writes=m.writes;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && m.writes==writes+1);
+    s.temperature_decic=400;assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits));
+    assert(s.charge_limit_ma==500 && m.charger[0x26]==10);
+    s.temperature_decic=100;assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.charge_limit_ma==500);
+    s.temperature_decic=315;s.voltage_mv=3499;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.charge_limit_ma==500);
+    s.voltage_mv=3612;m.charger[0x51]=0;s.typec_current_ma=1500;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.charge_limit_ma==1500 && s.input_limit_ma==1500);
+    s.typec_current_ma=500;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.input_limit_ma==100 && s.charge_limit_ma==500);
+    s.typec_current_ma=2000; /* unsupported values cannot manufacture an Rp offer */
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.input_limit_ma==100);
+    m.charger[0x51]=14;s.typec_current_ma=0;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && s.input_limit_ma==1500);
+    s.temperature_decic=451;
+    assert(!lk_mt6375_poll_limits(&b,0x34,&s,1,&limits) && !s.charger_enabled && !s.charging);
+    struct lk_charge_limits bad=limits;bad.input_ma=4000;writes=m.writes;
+    assert(lk_mt6375_poll_limits(&b,0x34,&s,1,&bad) && m.writes==writes);
+}
 struct controller {lk_u16 reg[1024];unsigned char fifo[16];unsigned count,read,started,bytes_written;lk_u64 time;int nack,hang;};
 static lk_u16 rd(void *ctx,unsigned off)
 {
@@ -117,4 +144,4 @@ static void controller(void)
     assert(b.failed && b.stage==3);unsigned started=c.started;
     assert(lk_mtk_i2c_transfer(&b,0x55,&command,1,data,2));assert(c.started==started);
 }
-int main(void){protocols();source_and_inhibits();controller();return 0;}
+int main(void){protocols();source_and_inhibits();board_current_limits();controller();return 0;}
