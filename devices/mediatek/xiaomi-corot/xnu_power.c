@@ -2,7 +2,29 @@
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
 static struct lk_power_bus gauge,charger,pumps;
-static int ready;
+extern unsigned long ml_io_map(unsigned long,unsigned long);
+static int ready,bc_attached;
+static lk_uptr phy;
+static lk_u32 phy_bc_original;
+/* No USB data controller is registered in this board profile. Own only the
+ * BC11 routing bit used by xsphy set_mode_ext(BC11_SW_SET/CLR), not PHY power,
+ * calibration, clocks or Type-C source/PD state. Restore inherited routing on
+ * detach. Physical resource must first match the captured board descriptor. */
+static int bc12(int attached)
+{
+    if(attached==bc_attached)return 0;
+    if(!phy)return -1;
+    volatile lk_u32 *acr6=(volatile lk_u32 *)(phy+0x318);
+    if(lk_mt6375_bc12(&charger,0x34,0))return -1;
+    lk_u32 old=*acr6;if(old==0xffffffffU)return -1;
+    *acr6=(old&~(1U<<23))|(attached ? 1U<<23:phy_bc_original);
+    __asm__ volatile("dsb osh":::"memory");
+    if((*acr6&(1U<<23))!=(attached ? 1U<<23:phy_bc_original))return -1;
+    if(attached && lk_mt6375_bc12(&charger,0x34,1)){
+        *acr6=(*acr6&~(1U<<23))|phy_bc_original;__asm__ volatile("dsb osh":::"memory");return -1;
+    }
+    bc_attached=attached;return 0;
+}
 static int pumps_off(void)
 {
     for(unsigned a=0x64;a<=0x65;++a){
@@ -37,6 +59,15 @@ int yukino_power_open(void)
         }
     }
     if(lk_mt6375_identify(&charger,0x34))return -1;
+    /* Do not consume a stale bootloader BC result as our detection cycle. */
+    if(lk_mt6375_bc12(&charger,0x34,0))return -1;
+    if(SecureDTGetProperty(node,"bc12-phy",&p,&n)==kSuccess && n==2*sizeof(lk_u64)){
+        lk_u64 r[2];memcpy(r,p,n);
+        if(r[0]==0x11e40000 && r[1]==0x400){
+            phy=ml_io_map(r[0],4096);
+            if(phy)phy_bc_original=*(volatile lk_u32 *)(phy+0x318)&(1U<<23);
+        }
+    }
     struct lk_battery_sample s;
     if(lk_bq28z610_sample(&gauge,0x55,&s)){
         (void)pumps_off();(void)lk_mt6375_stop(&charger,0x34);return -1;
@@ -49,8 +80,15 @@ int yukino_power_sample(struct lk_battery_sample *s)
     if(lk_bq28z610_sample(&gauge,0x55,s)){
         (void)pumps_off();(void)lk_mt6375_stop(&charger,0x34);return -1;
     }
+    s->typec_current_ma=lk_mt6375_typec_current(&charger,0x4e);
     if(lk_mt6375_poll(&charger,0x34,s,pumps_off()==0)){
         (void)lk_mt6375_stop(&charger,0x34);return -1;
+    }
+    /* Detection completes asynchronously in hardware. Polling at 2 seconds
+     * keeps 100 mA until a real CDP/DCP result or explicit Rp is available. */
+    if(bc12(s->external && !(s->charge_inhibit&LK_CHARGE_OTG))){
+        static unsigned warnings;
+        if(warnings++<3)printf("YukinoXNU: BC1.2 route/detection unavailable; input remains source-limited\n");
     }
     return 0;
 }

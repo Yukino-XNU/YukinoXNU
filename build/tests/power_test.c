@@ -1,15 +1,17 @@
 #include <lk/power.h>
 #include <assert.h>
 #include <string.h>
-struct model {unsigned gauge[256];unsigned char charger[256];unsigned writes,kicks;int fail;};
+struct model {unsigned gauge[256];unsigned char charger[256],tcpc[256];unsigned writes,kicks;int fail,clamp;};
 static int xfer(void *ctx,unsigned address,const unsigned char *tx,unsigned nt,unsigned char *rx,unsigned nr)
 {
     struct model *m=ctx;assert(tx && nt && nt<=2);if(m->fail)return -1;
     if(address==0x55){assert(nt==1 && nr==2);unsigned v=m->gauge[tx[0]];rx[0]=(unsigned char)v;rx[1]=(unsigned char)(v>>8);return 0;}
+    if(address==0x4e){assert(nt==1 && nr && nr<=4);memcpy(rx,m->tcpc+tx[0],nr);return 0;}
     assert(address==0x34);if(nt==1){assert(nr==1);rx[0]=m->charger[tx[0]];return 0;}
     assert(!nr);unsigned r=tx[0];
-    assert(r==0x20 || r==0x22 || r==0x25 || r==0x26 || r==0x27 || r==0x28 || r==0x2a);
+    assert(r==0x20 || r==0x22 || r==0x23 || r==0x25 || r==0x26 || r==0x27 || r==0x28 || r==0x2a || r==0x50);
     ++m->writes;m->charger[r]=tx[1];
+    if(m->clamp && r==0x22)m->charger[r]|=128;
     if(r==0x2a && (tx[1]&4)){++m->kicks;m->charger[r]&=~4U;}return 0;
 }
 static struct model normal(void)
@@ -33,14 +35,54 @@ static void protocols(void)
     assert(!lk_bq28z610_sample(&b,0x55,&s));assert(!lk_mt6375_poll(&b,0x34,&s,1));
     assert(s.external && s.charging && s.input_limit_ma==500);
     assert((m.charger[0x25]&127)==30 && (m.charger[0x26]&63)==10);
-    assert((m.charger[0x20]&11)==3 && m.charger[0x22]==146);
+    assert((m.charger[0x20]&11)==3 && m.charger[0x22]==18 && m.charger[0x23]==5);
     assert(m.charger[0x2a]==8 && m.kicks==1 && (m.charger[0x27]&128));
     unsigned writes=m.writes;assert(!lk_mt6375_poll(&b,0x34,&s,1));assert(m.writes==writes+1 && m.kicks==2);
-    m.charger[0x51]=13;assert(!lk_mt6375_poll(&b,0x34,&s,1));assert(s.input_limit_ma==100 && m.charger[0x22]==130);
+    m.charger[0x51]=13;assert(!lk_mt6375_poll(&b,0x34,&s,1));assert(s.input_limit_ma==100 && m.charger[0x22]==2);
     s.temperature_decic=451;assert(!lk_mt6375_poll(&b,0x34,&s,1));assert(!s.charging && !(m.charger[0x20]&1));
     s.temperature_decic=250;assert(!lk_mt6375_poll(&b,0x34,&s,0));assert(!(m.charger[0x20]&1));
     m.charger[0x34]=15;assert(!lk_mt6375_poll(&b,0x34,&s,1));assert(!(m.charger[0x20]&1));
     m.fail=1;assert(lk_mt6375_poll(&b,0x34,&s,1));
+}
+static void source_and_inhibits(void)
+{
+    struct model m=normal();struct lk_power_bus b={&m,xfer};struct lk_battery_sample s;
+    /* Recorded TCPCI ID, fixed Rd, partner 1.5 A on CC1. No register writes. */
+    memcpy(m.tcpc,"\xcf\x29\x75\x63",4);m.tcpc[0x1a]=0xa;m.tcpc[0x1d]=2;m.tcpc[0x1e]=4;
+    assert(lk_mt6375_typec_current(&b,0x4e)==1500 && !m.writes);
+    m.tcpc[0x1d]=12;assert(lk_mt6375_typec_current(&b,0x4e)==3000);
+    m.tcpc[0x1d]=1;assert(lk_mt6375_typec_current(&b,0x4e)==500);
+    m.tcpc[0x1a]=5;assert(!lk_mt6375_typec_current(&b,0x4e)); /* source Rp */
+    m.tcpc[0x1a]=0x4a;m.tcpc[0x1d]=0x12;assert(lk_mt6375_typec_current(&b,0x4e)==1500);
+    m.tcpc[0x1d]=2;assert(!lk_mt6375_typec_current(&b,0x4e)); /* DRP source result */
+    m.tcpc[0x1d]=0x32;assert(!lk_mt6375_typec_current(&b,0x4e)); /* toggling */
+    m.tcpc[0x1d]=0x1a;assert(!lk_mt6375_typec_current(&b,0x4e)); /* both CCs */
+    m.tcpc[0x1d]=0x12;m.tcpc[0x1e]=0x14;assert(!lk_mt6375_typec_current(&b,0x4e));
+    m.tcpc[0x1e]=0x44;assert(!lk_mt6375_typec_current(&b,0x4e));
+    m.tcpc[0x1e]=0;assert(!lk_mt6375_typec_current(&b,0x4e));
+    m.tcpc[0]=0xff;assert(!lk_mt6375_typec_current(&b,0x4e) && !m.writes);
+    /* BC1.2 enabling preserves detection time and every unrelated bit. */
+    m.charger[0x50]=0x31;assert(!lk_mt6375_bc12(&b,0x34,1) && m.charger[0x50]==0xb1);
+    assert(!lk_mt6375_bc12(&b,0x34,0) && m.charger[0x50]==0x31);
+    assert(!lk_bq28z610_sample(&b,0x55,&s));m.charger[0x51]=0;s.typec_current_ma=1500;
+    s.current_ma=-200; /* active charger can coexist with net discharge */
+    m.charger[0x23]=41; /* inherited 8 V MIVR must not prevent ordinary input */
+    assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charging && s.current_ma==-200 &&
+        s.input_limit_ma==500 && m.charger[0x23]==5 && !s.charge_inhibit);
+    s.typec_current_ma=500;assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.input_limit_ma==100);
+    s.typec_current_ma=0;assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.input_limit_ma==100);
+    s.temperature_decic=-1;assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_TEMPERATURE && !s.charger_enabled);
+    s.temperature_decic=250;assert(!lk_mt6375_poll(&b,0x34,&s,0) && s.charge_inhibit==LK_CHARGE_PUMPS);
+    m.charger[0x20]=64;assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_BATFET);
+    m.charger[0x20]=4;
+    assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_OTG && m.charger[0x20]==4);
+    m.charger[0x20]=0;m.charger[0x34]=15;
+    assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_OTG);
+    m.charger[0x34]=8;assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_FAULT);
+    m.charger[0x34]=4;m.charger[0xe0]=0;
+    assert(!lk_mt6375_poll(&b,0x34,&s,1) && s.charge_inhibit==LK_CHARGE_NO_INPUT);
+    m=normal();assert(!lk_bq28z610_sample(&b,0x55,&s));m.clamp=1;
+    assert(lk_mt6375_poll(&b,0x34,&s,1) && !(m.charger[0x20]&1));
 }
 struct controller {lk_u16 reg[1024];unsigned char fifo[16];unsigned count,read,started,bytes_written;lk_u64 time;int nack,hang;};
 static lk_u16 rd(void *ctx,unsigned off)
@@ -75,4 +117,4 @@ static void controller(void)
     assert(b.failed && b.stage==3);unsigned started=c.started;
     assert(lk_mtk_i2c_transfer(&b,0x55,&command,1,data,2));assert(c.started==started);
 }
-int main(void){protocols();controller();return 0;}
+int main(void){protocols();source_and_inhibits();controller();return 0;}

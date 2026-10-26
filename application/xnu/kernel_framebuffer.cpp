@@ -88,6 +88,15 @@ extern unsigned char iso_font[256*16];
 static IOLock *uiCrashLock;
 static char uiCrashText[4][112];
 static unsigned uiCrashCount;
+static char powerText[2][112];
+extern "C" void yukino_ui_power(const char *a,const char *b)
+{
+    int enabled=0;
+    if(!uiCrashLock || !PE_parse_boot_argn("yukino-power-debug",&enabled,sizeof(enabled)) || enabled!=1)return;
+    IOLockLock(uiCrashLock);
+    strlcpy(powerText[0],a,sizeof(powerText[0]));strlcpy(powerText[1],b,sizeof(powerText[1]));
+    IOLockUnlock(uiCrashLock);
+}
 extern "C" void yukino_ui_crash(const char *name,int pid,int sig,uint64_t exception,
     uint64_t subcode,uint64_t slide,uint64_t mh,uint64_t pc,uint64_t lr,uint64_t far,
     unsigned reason_namespace,uint64_t reason_code)
@@ -468,13 +477,21 @@ bool AppleCLCD::touchOverlay(void)
             overlay=true;
         }
     }
-    if(overlay || !fTouchDebug || fWidth<64 || fHeight<96)return overlay;
-    struct lk_touch_diagnostics d;
-    yukino_touch_diagnostics(&d);
-    lk_u32 clients,events;yukino_hid_touch_diagnostics(&clients,&events);
+    if(overlay || fWidth<64 || fHeight<96)return overlay;
     char text[2][128];
-    snprintf(text[0],sizeof(text[0]),"TOUCH ready=%d irq=%u poll=%u rx=%u ok=%u err=%u",d.ready,d.irq,d.polls,d.packets,d.frames,d.rejected);
-    snprintf(text[1],sizeof(text[1]),"f=%02x p=%02x xy=%u,%u req=%u st=%d HID=%u/%u",d.flags,d.point,d.x,d.y,d.request,d.status,clients,events);
+    bool power=false;
+    if(uiCrashLock){
+        IOLockLock(uiCrashLock);power=powerText[0][0]!=0;
+        if(power){strlcpy(text[0],powerText[0],sizeof(text[0]));strlcpy(text[1],powerText[1],sizeof(text[1]));}
+        IOLockUnlock(uiCrashLock);
+    }
+    if(!power){
+        if(!fTouchDebug)return false;
+        struct lk_touch_diagnostics d;yukino_touch_diagnostics(&d);
+        lk_u32 clients,events;yukino_hid_touch_diagnostics(&clients,&events);
+        snprintf(text[0],sizeof(text[0]),"TOUCH ready=%d irq=%u poll=%u rx=%u ok=%u err=%u",d.ready,d.irq,d.polls,d.packets,d.frames,d.rejected);
+        snprintf(text[1],sizeof(text[1]),"f=%02x p=%02x xy=%u,%u req=%u st=%d HID=%u/%u",d.flags,d.point,d.x,d.y,d.request,d.status,clients,events);
+    }
     unsigned columns=(fWidth-32)/16;
     for(unsigned line=0;line<2;++line){
         size_t length=strlen(text[line]);

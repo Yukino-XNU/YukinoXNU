@@ -16,6 +16,7 @@ class AppleSmartBattery:public IOPMPowerSource {
     IOWorkLoop *loop;
     IOTimerEventSource *timer;
     unsigned errors;
+    unsigned lastStatus,diagnosticPolls;
     static bool testRequested(void) {
         int enabled=0;DTEntry node;const void *value;unsigned length;
         return PE_parse_boot_argn("yukino-battery-selftest",&enabled,sizeof(enabled)) && enabled==1 &&
@@ -42,6 +43,9 @@ class AppleSmartBattery:public IOPMPowerSource {
         if(!n || n->unsigned32BitValue()!=42 || getProperty("YukinoInitTestFlag")!=kOSBooleanTrue ||
            currentCapacity()!=0 || maxCapacity()!=100 || amperage()!=-7 || isCharging())
             panic("battery property initialization regression");
+        setExternalConnected(true);setExternalChargeCapable(true);setIsCharging(true);updateStatus();
+        if(!externalConnected() || !externalChargeCapable() || !isCharging() || amperage()!=-7)
+            panic("battery charging state notification regression");
         IOLog("YukinoXNU: battery catalogue init/property selftest PASS (unregistered, no hardware)\n");
     }
     void number(const char *name,unsigned value) {
@@ -57,12 +61,14 @@ class AppleSmartBattery:public IOPMPowerSource {
         struct lk_battery_sample s;
         if(yukino_power_sample(&s)){
             boolean("YukinoDataValid",false);setIsCharging(false);
+            setExternalChargeCapable(false);
+            yukino_ui_power("POWER sample unavailable; charge stop requested","");
             if(errors++<4)IOLog("YukinoXNU: battery sample failed; charge stop requested\n");
             updateStatus();return false;
         }
         errors=0;boolean("YukinoDataValid",true);
         setBatteryInstalled(true);setExternalConnected(s.external!=0);
-        setExternalChargeCapable(s.external && s.charger_state!=15 && s.charger_state!=8);
+        setExternalChargeCapable(s.external && !s.charge_inhibit);
         setIsCharging(s.charging!=0);boolean("FullyCharged",s.full!=0);
         /* iOS publishes percentage-facing capacity plus raw physical mAh. */
         setCurrentCapacity(s.soc);setMaxCapacity(100);
@@ -72,6 +78,20 @@ class AppleSmartBattery:public IOPMPowerSource {
         number("InstantAmperage",(unsigned)s.current_ma);number("AverageAmperage",(unsigned)s.average_ma);
         number("Temperature",(unsigned)(s.temperature_decic+2730));
         number("YukinoChargerState",s.charger_state);number("YukinoInputLimitMA",s.input_limit_ma);
+        number("YukinoChargeInhibit",s.charge_inhibit);number("YukinoBC12Port",s.bc12_port);
+        number("YukinoTypeCCurrentMA",s.typec_current_ma);boolean("YukinoChargeEnabled",s.charger_enabled!=0);
+        char a[112],b[112];
+        snprintf(a,sizeof(a),"POWER usb=%u chg=%u en=%u state=%u block=%02x %u%% %umV %dmA",
+            s.external,s.charging,s.charger_enabled,s.charger_state,s.charge_inhibit,s.soc,s.voltage_mv,s.current_ma);
+        snprintf(b,sizeof(b),"T=%d/10C input=%umA BC=%u Rp=%umA TOP=%02x AICR=%02x",
+            s.temperature_decic,s.input_limit_ma,s.bc12_port,s.typec_current_ma,s.charger_top,s.charger_aicr);
+        yukino_ui_power(a,b);
+        unsigned status=s.external|(s.charging<<1)|(s.charger_enabled<<2)|(s.charger_state<<3)|
+            (s.charge_inhibit<<7)|(s.bc12_port<<14)|(s.input_limit_ma<<18);
+        if(!diagnosticPolls || status!=lastStatus || diagnosticPolls%30==0){
+            IOLog("YukinoXNU: %s\nYukinoXNU: %s\n",a,b);lastStatus=status;
+        }
+        ++diagnosticPolls;
         setAtWarnLevel(s.soc<=10);setAtCriticalLevel(s.soc<=3);
         setTimeRemaining(s.current_ma<0 ? (int)((lk_u64)s.remaining_mah*60/(unsigned)-s.current_ma):-1);
         updateStatus();return true;

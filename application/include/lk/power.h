@@ -10,12 +10,22 @@ struct lk_battery_sample {
     unsigned soc, voltage_mv, remaining_mah, full_mah, design_mah, cycles;
     int current_ma, average_ma, temperature_decic;
     unsigned full, external, charging, charger_state, input_limit_ma;
+    unsigned charge_inhibit, charger_enabled, bc12_port, typec_current_ma;
+    unsigned charger_top, charger_aicr;
+};
+enum lk_charge_inhibit {
+    LK_CHARGE_NO_INPUT=1, LK_CHARGE_PUMPS=2, LK_CHARGE_TEMPERATURE=4,
+    LK_CHARGE_VOLTAGE=8, LK_CHARGE_FAULT=16, LK_CHARGE_OTG=32, LK_CHARGE_BATFET=64
 };
 int lk_bq28z610_sample(const struct lk_power_bus *,unsigned,struct lk_battery_sample *);
 int lk_mt6375_identify(const struct lk_power_bus *,unsigned);
 /* A caller must establish that external charge pumps are off first. */
 int lk_mt6375_poll(const struct lk_power_bus *,unsigned,struct lk_battery_sample *,int);
 int lk_mt6375_stop(const struct lk_power_bus *,unsigned);
+int lk_mt6375_bc12(const struct lk_power_bus *,unsigned,int);
+/* Read-only TCPCI sink advertisement; zero on absent/invalid/unresolved CC.
+ * No PD contract is negotiated and the caller still caps its own current. */
+unsigned lk_mt6375_typec_current(const struct lk_power_bus *,unsigned);
 
 struct lk_mtk_i2c {
     void *context;

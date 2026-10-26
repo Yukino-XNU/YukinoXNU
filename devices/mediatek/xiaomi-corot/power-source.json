@@ -11,8 +11,12 @@
     "drivers/mfd/mt6375.c": "60dd011634a6e711dc33ab6571ba5ecca51f5480fb3d172abf4659865d15e48f",
     "drivers/i2c/busses/i2c-mt65xx.c": "b58b0c5b2973e20575e4b4889f1f4ea926aaa7192dd31e5b2b6bda4ba402d0d2",
     "drivers/clk/mediatek/clk-mt6985-peri.c": "4135f0878f065544d826553abef0497f93add09410a84cef26c51e305bd96386",
-    "drivers/pinctrl/mediatek/pinctrl-mtk-mt6985.h": "f07a585f6799b3492d1f805f3ffb942935f87c670a89d7cb972718a70cdde4f8"
+    "drivers/pinctrl/mediatek/pinctrl-mtk-mt6985.h": "f07a585f6799b3492d1f805f3ffb942935f87c670a89d7cb972718a70cdde4f8",
+    "drivers/misc/mediatek/typec/tcpc/tcpc_mt6375.c": "6c044249e38f91dba788dc110dfee8add9e4009e88ea56cbf1a86622ead5bf67",
+    "drivers/misc/mediatek/typec/tcpc/inc/std_tcpci_v10.h": "45c7e3d4db856d0595a868fd71d0989a5a8c35aec764ba7572bebeccdf47851d",
+    "drivers/phy/mediatek/phy-mtk-xsphy.c": "9540510ae56d262adc0b06d29f5abdfe6161b1d303dcb884fd22160a8baf9af7",
+    "drivers/power/supply/mtk_basic_charger.c": "fe225b6c185699c0011fa8d7ea77b4b154c9973800c94bbfa8ce23bbabc38121"
   },
   "hardware_tested": false,
-  "path": "ordinary buck charging and hardware gauge; no PD/PPS/120W negotiation"
+  "path": "ordinary buck charging, BC1.2 detection and read-only Type-C Rp; no PD/PPS/120W negotiation"
 }

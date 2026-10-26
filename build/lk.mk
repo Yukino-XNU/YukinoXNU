@@ -163,8 +163,14 @@ xnu-linux:
 XNU_KERNEL ?= out/xnu/linux/kernel
 XNU_STORAGE_STATS ?= 0
 XNU_TOUCH_DEBUG ?= 0
+XNU_POWER_DEBUG ?= 0
 XNU_DESKTOP ?= 0
 XNU_UI_DIAGNOSTICS ?= 0
+ifeq ($(XNU_POWER_DEBUG),1)
+XNU_POWER_FLAGS := yukino-power-debug=1
+else ifneq ($(XNU_POWER_DEBUG),0)
+$(error XNU_POWER_DEBUG must be 0 or 1)
+endif
 ifeq ($(XNU_TOUCH_DEBUG),1)
 XNU_TOUCH_FLAGS := yukino-touch-debug=1
 else ifneq ($(XNU_TOUCH_DEBUG),0)
@@ -191,7 +197,7 @@ endif
 xnu-ufs-payload:
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
+		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:
