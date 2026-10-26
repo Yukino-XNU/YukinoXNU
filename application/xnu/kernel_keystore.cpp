@@ -31,6 +31,7 @@ SOFTWARE.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <lk/xnu_user_memory.h>
+#include <lk/xnu_keybag_state.h>
 #include <pexpert/pexpert.h>
 
 class AppleKeyStore : public IOService {
@@ -47,7 +48,7 @@ bool AppleKeyStore::start(IOService *provider)
        !IOService::start(provider))return false;
     setProperty(kIOUserClientClassKey,"AppleKeyStoreUserClient");
     registerService();
-    IOLog("YukinoXNU: AppleKeyStore test service, no SEP or protected keys\n");
+    IOLog("YukinoXNU: AppleKeyStore test service, no passcode (MKB=3); no SEP or protected keys\n");
     return true;
 }
 class AppleKeyStoreUserClient : public IOUserClient {
@@ -68,16 +69,8 @@ IOReturn AppleKeyStoreUserClient::clientClose(void)
 {terminate();return kIOReturnSuccess;}
 static IOReturn state_out(IOExternalMethodArguments *a)
 {
-    // libaks decode_extended_state: no passcode, unlocked since boot.
-    static const char *keys[]={"ss","sls","sb","sfa","sgs","sas","sgpe","srcd"};
-    uint8_t data[128]={0x31,0};unsigned n=2;
-    for(unsigned i=0;i<8;++i){
-        unsigned len=(unsigned)strlen(keys[i]);
-        data[n++]=0x30;data[n++]=(uint8_t)(len+5);data[n++]=0x0c;data[n++]=(uint8_t)len;
-        memcpy(data+n,keys[i],len);n+=len;
-        data[n++]=2;data[n++]=1;data[n++]=i ? 0:4;
-    }
-    data[1]=(uint8_t)(n-2);
+    uint8_t data[128];unsigned n=lk_xnu_test_keybag_state(data,sizeof(data));
+    if(!n)return kIOReturnNoSpace;
     if(a->structureOutputDescriptor){
         if(a->structureOutputDescriptor->getLength()<n)return kIOReturnNoSpace;
         if(a->structureOutputDescriptor->getLength()>4096)return kIOReturnBadArgument;
@@ -102,7 +95,7 @@ IOReturn AppleKeyStoreUserClient::externalMethod(uint32_t selector,IOExternalMet
     case 7:  // lock state: unlocked since boot
     case 103: // notification state is set
         if(a->scalarOutputCount<1)return kIOReturnNoSpace;
-        a->scalarOutput[0]=selector==7 ? 4:selector==103 ? 1:0;
+        a->scalarOutput[0]=selector==7 ? LK_XNU_TEST_AKS_STATE:selector==103 ? 1:0;
         a->scalarOutputCount=1;a->structureOutputSize=0;return kIOReturnSuccess;
     case 17:case 35:return state_out(a);
     case 0:case 9:case 12: // open and unlock the unprotected test bag
