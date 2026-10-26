@@ -51,6 +51,7 @@ static int cached_write(void *context,lk_u64 lba,lk_u32 count,const void *input)
     struct lk_block_cache *c=context;
     if(!input || !bounds(c,lba,count))return LK_BLOCK_INVALID;
     c->sequential=0;
+    c->dirty=1; /* Even a failed WRITE may have reached the device cache. */
     lk_u64 end=lba+count;
     for(unsigned i=0;i<LK_BLOCK_CACHE_SLOTS;++i){
         lk_u64 first=c->slot[i].base;
@@ -62,7 +63,10 @@ static int cached_write(void *context,lk_u64 lba,lk_u32 count,const void *input)
 static int cached_flush(void *context)
 {
     struct lk_block_cache *c=context;
-    return c->backing.flush(c->backing.context);
+    if(!c->dirty)return 0;
+    int error=c->backing.flush(c->backing.context);
+    if(!error)c->dirty=0;
+    return error;
 }
 int lk_block_cache_open(struct lk_block_cache *c,struct lk_block *disk,void *memory,lk_u32 bytes)
 {
@@ -71,6 +75,7 @@ int lk_block_cache_open(struct lk_block_cache *c,struct lk_block *disk,void *mem
        disk->count>~(lk_u64)0/disk->size || !memory ||
        bytes<LK_BLOCK_CACHE_SLOTS*LK_BLOCK_CACHE_WINDOW*disk->size)return LK_BLOCK_INVALID;
     memset(c,0,sizeof(*c));c->backing=*disk;c->data=memory;
+    c->dirty=1; /* First flush must also drain any inherited device state. */
     disk->context=c;disk->read=cached_read;
     disk->write=c->backing.write ? cached_write:0;
     disk->flush=c->backing.flush ? cached_flush:0;

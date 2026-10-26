@@ -9,7 +9,7 @@ struct lk_block_cache {
     unsigned char *data;
     struct { lk_u64 base; lk_u32 valid; } slot[LK_BLOCK_CACHE_SLOTS];
     lk_u64 next, hits, misses, prefetched;
-    int sequential;
+    int sequential, dirty;
 };
 /* Read cache only: writes stay synchronous and invalidate before dispatch,
  * including failed/ambiguous completions. Caller serializes all callbacks.

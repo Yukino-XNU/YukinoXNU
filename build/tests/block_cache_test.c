@@ -4,7 +4,7 @@
 #include <string.h>
 #include <lk/block_cache.h>
 
-struct disk { unsigned char *data; unsigned size,reads,writes,flushes; int fail_read,fail_write; };
+struct disk { unsigned char *data; unsigned size,reads,writes,flushes; int fail_read,fail_write,fail_flush; };
 static int read_blocks(void *context,lk_u64 lba,lk_u32 count,void *out)
 {
     struct disk *d=context;++d->reads;assert(lba<515 && count<=515-lba);
@@ -17,7 +17,7 @@ static int write_blocks(void *context,lk_u64 lba,lk_u32 count,const void *in)
     memcpy(d->data+lba*d->size,in,(lk_u64)count*d->size);
     return d->fail_write ? LK_BLOCK_IO:0; /* ambiguous completion really changed media */
 }
-static int flush(void *context){++((struct disk *)context)->flushes;return 0;}
+static int flush(void *context){struct disk *d=context;++d->flushes;return d->fail_flush ? LK_BLOCK_IO:0;}
 static void run(unsigned size)
 {
     struct disk m={.data=malloc(515*size),.size=size};
@@ -37,6 +37,12 @@ static void run(unsigned size)
     m.fail_write=1;memset(out,0x33,size);assert(disk.write(disk.context,3,1,out)==LK_BLOCK_IO);
     m.fail_write=0;assert(!disk.read(disk.context,3,1,out) && out[0]==0x33);
     assert(!disk.flush(disk.context) && m.flushes==1);
+    assert(!disk.flush(disk.context) && m.flushes==1); /* No intervening write, same durable state. */
+    assert(!disk.read(disk.context,3,1,out) && !disk.flush(disk.context) && m.flushes==1);
+    m.fail_write=1;assert(disk.write(disk.context,3,1,out)==LK_BLOCK_IO);m.fail_write=0;
+    m.fail_flush=1;assert(disk.flush(disk.context)==LK_BLOCK_IO && m.flushes==2);
+    m.fail_flush=0;assert(!disk.flush(disk.context) && m.flushes==3);
+    assert(!disk.flush(disk.context) && m.flushes==3);
     assert(!disk.read(disk.context,512,1,out));m.fail_read=1;
     assert(!disk.read(disk.context,513,1,out) && !memcmp(out,m.data+513*size,size));
     assert(!disk.read(disk.context,514,1,out) && !memcmp(out,m.data+514*size,size));

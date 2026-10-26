@@ -14,6 +14,18 @@ struct lk_ufs_host {
     unsigned char sense[18];
     lk_u32 response_word1, response_word2, retries, transferred;
     int ready;
+    /* Optional pinned, cache-line-owned kernel buffers. Physical addresses
+     * must belong to this controller's DMA domain. Fallback stays permanent.
+     * If direct_active survives an error, the caller MUST keep the buffer
+     * pinned: slot cancellation could not prove DMA had stopped. */
+    struct {
+        void *context;
+        lk_u64 (*physical)(void *,const void *);
+        void (*sync)(void *,void *,lk_u32,int cpu);
+        lk_u32 page_size, cache_line;
+    } direct;
+    int direct_active;
+    lk_u64 direct_bytes, bounce_bytes;
 };
 struct lk_ufs_device { struct lk_ufs_host *host; lk_u64 blocks; lk_u32 block_size;
     unsigned char lun, read10, write10; lk_u64 write_first, write_count; };

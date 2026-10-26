@@ -39,7 +39,7 @@ static struct {
     struct lk_block disk;
     uint32_t sector;
     int bmajor, cmajor, initialized, error, root_rw, statistics;
-    uint64_t io_bytes[2], io_us[2], io_calls[2], io_errors, next_sample;
+    uint64_t io_bytes[2], io_us[2], io_calls[2], io_errors, queue_us, next_sample;
     dev_t device;
     unsigned char scratch[8192];
 } storage;
@@ -94,6 +94,25 @@ static void ufs_sync(void *context, lk_u32 offset, lk_u32 size, int cpu)
     uintptr_t line=4ULL<<((ctr>>16)&15),begin=(storage.allocation+offset)&~(line-1);
     uintptr_t end=storage.allocation+offset+size;
     for(uintptr_t at=begin;size && at<end;at+=line){
+        if(cpu)__asm__ volatile("dc ivac, %0" :: "r"(at):"memory");
+        else __asm__ volatile("dc cvac, %0" :: "r"(at):"memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+static lk_u64 direct_physical(void *context,const void *buffer)
+{
+    (void)context;vm_offset_t address=(vm_offset_t)buffer;
+    ppnum_t page=pmap_find_phys(kernel_pmap,address);
+    return page ? ptoa_64(page)+(address&PAGE_MASK):0;
+}
+static void direct_sync(void *context,void *buffer,lk_u32 size,int cpu)
+{
+    (void)context;
+    uintptr_t line=4ULL<<((__builtin_arm_rsr64("CTR_EL0")>>16)&15);
+    uintptr_t begin=(uintptr_t)buffer,end=begin+size;
+    /* Planner accepts only fully owned edge lines. BSD owns the pinned
+     * buffer pages through biodone; buf_map supplies their kernel VA. No bounce copy or speculative unaligned DMA. */
+    for(uintptr_t at=begin;at<end;at+=line){
         if(cpu)__asm__ volatile("dc ivac, %0" :: "r"(at):"memory");
         else __asm__ volatile("dc cvac, %0" :: "r"(at):"memory");
     }
@@ -260,7 +279,7 @@ static int initialize_ufs(DTEntry node,const char *compatible,const uint64_t reg
         if(!error)error=lk_ufs_nop(&storage.ufs);
         if(!error && link.restarted)error=lk_ufs_device_init(&storage.ufs);
         if(!error)error=lk_ufs_read_device_info(&storage.ufs,&storage.ufs_info);
-        int gear=3;
+        int gear=5; /* Negotiated minimum of host, peer and this ceiling. */
         PE_parse_boot_argn("yukino-ufs-gear",&gear,sizeof(gear));
         if(gear<0 || gear>5)return EINVAL;
         if(!error && !attempt && gear){
@@ -306,9 +325,11 @@ static void strategy(buf_t bp)
     if (offset>total || count>total-offset) { error=EINVAL; goto done; }
     if (!count) goto done;
     if (buf_map(bp,&pointer)) { error=EIO; goto done; }
+    uint64_t queued=storage.statistics ? time_us(NULL):0;
     lck_mtx_lock(&storage_lock);
     unsigned direction=(buf_flags(bp)&B_READ) ? 0:1;
     uint64_t started=storage.statistics ? time_us(NULL):0;
+    if(storage.statistics)storage.queue_us+=started-queued;
     if (buf_flags(bp)&B_READ) {
         error=lk_block_read_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     } else if (!storage.disk.write) {
@@ -316,7 +337,9 @@ static void strategy(buf_t bp)
     } else {
         error=lk_block_write_bytes(&storage.disk,offset,count,pointer,storage.scratch,sizeof(storage.scratch));
     }
-    uint64_t stats_bytes[2]={0},stats_us[2]={0},stats_errors=0;int sample=0;
+    if(storage.ufs.direct_active)
+        panic("YukinoXNU: UFS DMA could not be stopped; refusing to recycle a live BSD buffer");
+    uint64_t stats_bytes[2]={0},stats_us[2]={0},stats_errors=0,path[7]={0};int sample=0;
     if(storage.statistics){
         uint64_t elapsed=time_us(NULL)-started;
         ++storage.io_calls[direction];
@@ -324,15 +347,20 @@ static void strategy(buf_t bp)
         if(!error)storage.io_bytes[direction]+=count;else ++storage.io_errors;
         uint64_t transferred=storage.io_bytes[0]+storage.io_bytes[1];
         if(transferred>=storage.next_sample){
-            storage.next_sample=transferred+64ULL*1024*1024;
+            storage.next_sample=transferred+512ULL*1024*1024;
             memcpy(stats_bytes,storage.io_bytes,sizeof(stats_bytes));
             memcpy(stats_us,storage.io_us,sizeof(stats_us));stats_errors=storage.io_errors;sample=1;
+            path[0]=storage.io_calls[0];path[1]=storage.io_calls[1];path[2]=storage.queue_us;
+            path[3]=storage.ufs.direct_bytes;path[4]=storage.ufs.bounce_bytes;
+            path[5]=storage.read_cache.hits;path[6]=storage.read_cache.misses;
         }
     }
     lck_mtx_unlock(&storage_lock);
     if(sample)printf("YukinoXNU: storage sample read=%llu KiB/%llu us (%llu KiB/s) write=%llu KiB/%llu us (%llu KiB/s) errors=%llu [service time, not benchmark]\n",
         stats_bytes[0]/1024,stats_us[0],stats_us[0] ? (stats_bytes[0]/1024)*1000000/stats_us[0]:0,
         stats_bytes[1]/1024,stats_us[1],stats_us[1] ? (stats_bytes[1]/1024)*1000000/stats_us[1]:0,stats_errors);
+    if(sample)printf("YukinoXNU: storage requests R/W=%llu/%llu queue_wait_us=%llu DMA direct/bounce MiB=%llu/%llu cache hit/miss=%llu/%llu\n",
+        path[0],path[1],path[2],path[3]>>20,path[4]>>20,path[5],path[6]);
     buf_unmap(bp);
     error=native_error(error);
     if (!error) buf_setresid(bp,0);
@@ -444,6 +472,14 @@ static int initialize(void)
     if (virtio) error=native_error(lk_virtio_block_open(&storage.virtio,&io,&storage.disk));
     else error=initialize_ufs(node,compatible,reg,&io);
     if (error) return error;
+    int direct=1;PE_parse_boot_argn("yukino-ufs-direct",&direct,sizeof(direct));
+    if(!virtio && direct==1){
+        storage.ufs.direct.physical=direct_physical;
+        storage.ufs.direct.sync=direct_sync;
+        storage.ufs.direct.page_size=(lk_u32)page_size;
+        storage.ufs.direct.cache_line=4U<<((__builtin_arm_rsr64("CTR_EL0")>>16)&15);
+        printf("YukinoXNU: UFS pinned scatter/gather DMA enabled (unaligned requests use bounce)\n");
+    }
     int read_cache=1;
     PE_parse_boot_argn("yukino-read-cache",&read_cache,sizeof(read_cache));
     if(!virtio && read_cache && kmem_alloc(kernel_map,&storage.read_cache_memory,LK_BLOCK_CACHE_BYTES,

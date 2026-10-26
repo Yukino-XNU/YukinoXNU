@@ -20,6 +20,52 @@ static lk_u32 rd(struct lk_ufs_host *h,lk_u32 r){return h->io.read32(h->io.conte
 static void wr(struct lk_ufs_host *h,lk_u32 r,lk_u32 v){h->io.write32(h->io.context,r,v);}
 static void le32(unsigned char *p,lk_u32 v){for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(v>>(i*8));}
 static void sync(struct lk_ufs_host *h,lk_u32 off,lk_u32 n,int cpu){h->io.sync(h->io.context,off,n,cpu);}
+/* Build a real scatter/gather list, coalescing contiguous pages up to the
+ * UFSHCI 256 KiB segment limit. Never DMA into shared edge cache lines. */
+static lk_u32 direct_prdt(struct lk_ufs_host *h,void *buffer,lk_u32 bytes)
+{
+    lk_u32 page=h->direct.page_size,line=h->direct.cache_line,n=0,last=0;
+    lk_uptr va=(lk_uptr)buffer;
+    if(!h->direct.physical || !h->direct.sync || page<4096 || page>65536 || (page&(page-1)) ||
+       !line || line>page || (line&(line-1)) || (va&(line-1)) || (bytes&(line-1)) ||
+       va>~(lk_uptr)0-bytes)return 0;
+    lk_u64 previous=0;
+    while(bytes){
+        lk_u32 length=page-(va&(page-1));if(length>bytes)length=bytes;
+        lk_u64 address=h->direct.physical(h->direct.context,(const void *)va);
+        if(!address || (address&3) || address>~(lk_u64)0-length ||
+           (!(h->snapshot.cap&MASK_64_ADDRESSING_SUPPORT) && address+length-1>0xffffffffULL))return 0;
+        if(n && address==previous+last && last+length<=0x40000U){
+            last+=length;le32(h->io.memory+PRDT+(n-1)*16+12,last-1);
+        }else{
+            if(n>=(DATA-PRDT)/16)return 0;
+            unsigned char *entry=h->io.memory+PRDT+n++*16;
+            le32(entry,(lk_u32)address);le32(entry+4,(lk_u32)(address>>32));le32(entry+8,0);le32(entry+12,length-1);
+            previous=address;last=length;
+        }
+        va+=length;bytes-=length;
+    }
+    return n;
+}
+static int failed_transfer(struct lk_ufs_host *h,int error,void *buffer,lk_u32 bytes,int writing)
+{
+    h->ready=0;
+    if(h->direct_active){
+        /* Slot0 was exclusively ours before submission. UTRLCLR is active
+         * low; preserve every other slot. Completion/abort must be observed
+         * before the BSD buffer may be returned or unmapped. */
+        wr(h,REG_UTP_TRANSFER_REQ_LIST_CLEAR,~1U);
+        lk_u64 start=h->io.time_us(h->io.context);unsigned polls=0;
+        while(rd(h,REG_UTP_TRANSFER_REQ_DOOR_BELL)&1){
+            if((++polls&31)==0 && h->io.time_us(h->io.context)-start>=100000)break;
+        }
+        if(!(rd(h,REG_UTP_TRANSFER_REQ_DOOR_BELL)&1)){
+            if(!writing)h->direct.sync(h->direct.context,buffer,bytes,1);
+            h->direct_active=0;
+        }
+    }
+    return error;
+}
 int lk_ufs_snapshot(const struct lk_dma_io *io,struct lk_ufs_snapshot *s)
 {
     if(!s)return LK_BLOCK_INVALID;
@@ -129,7 +175,7 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
     lk_ufs_decode_sense(h,0,0);
     unsigned char *mem=h->io.memory,*req=mem+UCD,*rsp=mem+RESPONSE;
     if(rd(h,0x58) || rd(h,0x78)){h->ready=0;return LK_BLOCK_BUSY;}
-    memset(mem,0,32);memset(req,0,1024+4*16);
+    memset(mem,0,32);memset(req,0,1024);
     req[0]=management==1 ? 0:query_command ? 0x16:1;req[1]=count ? (data_out ? 0x20:0x40):0;req[2]=lun;req[3]=0; /* task tag equals the owned transfer slot (slot 0). */
     for(unsigned i=0;i<4;++i)req[12+i]=(unsigned char)(count>>(24-i*8));
     if(cdb_len)memcpy(req+16,cdb,cdb_len);
@@ -142,18 +188,25 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
     le32(mem,(UTP_CMD_TYPE_UFS_STORAGE<<28)|UTP_REQ_DESC_INT_CMD|(count ? (data_out ? UTP_HOST_TO_DEVICE:UTP_DEVICE_TO_HOST):0));le32(mem+8,0xf);
     le32(mem+16,(lk_u32)(h->io.physical+UCD));le32(mem+20,(h->io.physical+UCD)>>32);
     le32(mem+24,(512U/4U)<<16 | (512U/4U));
-    lk_u32 entries=(count+0x3ffffU)/0x40000U;
+    int direct=0;
+    lk_u32 entries=0;
+    if(count && !management && (cdb[0]==0x28 || cdb[0]==0x88 || cdb[0]==0x2a || cdb[0]==0x8a)){
+        entries=direct_prdt(h,out,count);direct=entries!=0;
+    }
+    if(!direct)entries=(count+0x3ffffU)/0x40000U;
     le32(mem+28,(1024U/4U)<<16 | entries);
-    for(lk_u32 i=0;i<entries;++i){
+    for(lk_u32 i=0;!direct && i<entries;++i){
         lk_u64 address=h->io.physical+DATA+i*0x40000U;
         unsigned char *entry=mem+PRDT+i*16;
         lk_u32 len=count-i*0x40000U;if(len>0x40000U)len=0x40000U;
-        le32(entry,(lk_u32)address);le32(entry+4,address>>32);le32(entry+12,len-1);
+        le32(entry,(lk_u32)address);le32(entry+4,address>>32);le32(entry+8,0);le32(entry+12,len-1);
     }
-    if(data_out && count)memcpy(mem+DATA,out,count);
+    if(data_out && count && !direct)memcpy(mem+DATA,out,count);
     sync(h,0,32,0);
     sync(h,UCD,1024+entries*16,0);
-    if(count)sync(h,DATA,count,0);
+    if(direct)h->direct.sync(h->direct.context,out,count,0);
+    else if(count)sync(h,DATA,count,0);
+    h->direct_active=direct;
     h->stage=5;wr(h,0x58,1);
     lk_u64 start=h->io.time_us(h->io.context);
     unsigned polls=0;
@@ -161,15 +214,19 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         /* Completion remains checked on every iteration. Slow timer/status
          * reads are only needed periodically; completion also checks FATAL_IS. */
         if((++polls&31U)==0){
-            if(h->io.time_us(h->io.context)-start>=h->timeout_us){h->ready=0;return LK_BLOCK_TIMEOUT;}
-            if(rd(h,0x20)&FATAL_IS){h->ready=0;return LK_BLOCK_IO;}
+            if(h->io.time_us(h->io.context)-start>=h->timeout_us)return failed_transfer(h,LK_BLOCK_TIMEOUT,out,count,data_out);
+            if(rd(h,0x20)&FATAL_IS)return failed_transfer(h,LK_BLOCK_IO,out,count,data_out);
         }
 #if defined(__aarch64__)
         __asm__ volatile("yield");
 #endif
     }
     sync(h,0,32,1);sync(h,RESPONSE,512,1);
-    if(count && !data_out)sync(h,DATA,count,1);
+    if(count && !data_out){
+        if(direct)h->direct.sync(h->direct.context,out,count,1);
+        else sync(h,DATA,count,1);
+    }
+    h->direct_active=0;
     h->stage=6;
     h->ocs=lk_read_le32(mem+8)&0xff;h->scsi_status=rsp[7];h->response=lk_read_le32(rsp);
     h->response_code=rsp[6];h->response_word1=lk_read_be32(rsp+4);
@@ -206,7 +263,8 @@ static int transfer(struct lk_ufs_host *h,unsigned char lun,const unsigned char 
         if(!cdb_len || (cdb[0]!=3 && cdb[0]!=0x12))return LK_BLOCK_IO;
         received-=residual;
     }
-    if(received && !data_out)memcpy(out,mem+DATA,received);
+    if(received && !data_out && !direct)memcpy(out,mem+DATA,received);
+    if(direct)h->direct_bytes+=received;else h->bounce_bytes+=received;
     h->transferred=received;
     h->stage=7;return 0;
 }

@@ -10,7 +10,8 @@
 #include <platform/ufs.h>
 
 struct model {
-    unsigned char *dma,*device_dma,*media,*stable;
+    unsigned char *dma,*device_dma,*media,*stable,*direct,*direct_ram;
+    unsigned direct_syncs, direct_acquires, direct_entries;int abort_hang,fragmented;
     lk_u64 physical,ticks;
     lk_u32 regs[0x2300/4],ao[0x1000/4],pdn[0x1000/4];
     lk_u32 savepower,debugclock;
@@ -42,6 +43,12 @@ static void le32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*
 static void be32(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(24-i*8);}
 static unsigned char *pointer(struct model *m,lk_u64 address,unsigned bytes)
 {
+    if(address>=0x800000000ULL && m->direct_ram){
+        lk_u64 offset=address-0x800000000ULL;
+        if(m->fragmented){assert(offset%8192<4096 && bytes<=4096-offset%8192);offset=(offset/8192)*4096+offset%8192;}
+        assert(offset<=0x100000 && bytes<=0x100000-offset);
+        return m->direct_ram+offset;
+    }
     assert(address>=m->physical && address-m->physical<=LK_UFS_DMA_BYTES &&
            bytes<=LK_UFS_DMA_BYTES-(address-m->physical));
     return m->device_dma+(address-m->physical);
@@ -70,6 +77,7 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
 {
     struct model *m=context;assert(!(reg&3) && reg<sizeof(m->regs));++m->writes;
     if(reg==0x20){m->regs[reg/4]&=~n;return;}
+    if(reg==0x5c){assert(n==~1U);if(!m->abort_hang)m->regs[0x58/4]&=~1U;return;}
     m->regs[reg/4]=n;
     if(reg==0x80 && !n && m->task_stop_hang){m->regs[reg/4]=1;return;}
     if(reg==0x144){if(!m->refclk_hang)m->regs[reg/4]=n|2;return;}
@@ -163,7 +171,8 @@ static void wr(void *context,lk_u32 reg,lk_u32 n)
     }else if(expected){
         unsigned entries=lk_read_le32(tr+28)&0xffff;
         unsigned char *prdt=cmd+(lk_read_le32(tr+28)>>16)*4;
-        assert(entries && entries<=4);
+        assert(entries && entries<=256);
+        if(m->direct)m->direct_entries=entries;
         unsigned total=0;
         for(unsigned i=0;i<entries;++i){
             unsigned char *e=prdt+i*16;unsigned count=lk_read_le32(e+12)+1;
@@ -401,6 +410,58 @@ static void power_tests(struct model *m)
     assert(mt6985_ufs_power(&io,&state,0)==LK_BLOCK_INVALID);
     puts("MT6985 HS negotiation: advertised gear/lane limits, FASTAUTO -> FAST, peer sync, asynchronous power completion and failure guards passed");
 }
+static lk_u64 direct_address(void *context,const void *buffer)
+{
+    struct model *m=context;lk_uptr p=(lk_uptr)buffer,base=(lk_uptr)m->direct;
+    if(p<base || p-base>=0x100000)return 0;
+    lk_u64 off=p-base;
+    return 0x800000000ULL+(m->fragmented ? (off/4096)*8192+off%4096:off);
+}
+static void direct_sync(void *context,void *buffer,lk_u32 bytes,int cpu)
+{
+    struct model *m=context;unsigned offset=(unsigned)((unsigned char *)buffer-m->direct);
+    assert(offset<=0x100000 && bytes<=0x100000-offset);
+    if(cpu){++m->direct_acquires;memcpy(buffer,m->direct_ram+offset,bytes);}
+    else {++m->direct_syncs;memcpy(m->direct_ram+offset,buffer,bytes);}
+}
+static void direct_tests(struct model *m)
+{
+    unsigned char *data=aligned_alloc(4096,0x101000),*ram=malloc(0x100000);assert(data && ram);
+    for(unsigned fragmented=0;fragmented<2;++fragmented){
+        struct lk_dma_io io=fixture(m);struct lk_ufs_host h;struct lk_ufs_device d;struct lk_block disk;
+        assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_device_open(&h,2,&d,&disk));
+        m->direct=data;m->direct_ram=ram;m->fragmented=fragmented;
+        h.direct.context=m;h.direct.physical=direct_address;h.direct.sync=direct_sync;
+        h.direct.page_size=4096;h.direct.cache_line=64;
+        lk_u64 bounce=h.bounce_bytes;
+        assert(!disk.read(disk.context,3,256,data));
+        assert(h.direct_bytes==0x100000 && h.bounce_bytes==bounce && !h.direct_active);
+        assert(m->direct_syncs==1 && m->direct_acquires==1 && m->direct_entries==(fragmented ? 256:4));
+        for(unsigned i=0;i<0x100000;++i)assert(data[i]==(unsigned char)(3+i));
+        assert(!disk.read(disk.context,3,1,data+1) && h.bounce_bytes==bounce+4096); /* Edge-line fallback. */
+        h.snapshot.cap&=~(1U<<24);
+        assert(!disk.read(disk.context,3,1,data) && h.bounce_bytes==bounce+8192); /* Unsupported DMA width falls back. */
+        h.snapshot.cap|=1U<<24;
+        assert(!lk_ufs_device_enable_writes(&d,&disk,2,512));m->media_enabled=1;
+        memset(data,0x5a,0x100000);assert(!disk.write(disk.context,4,256,data));
+        assert(h.direct_bytes==0x200000 && !memcmp(m->media+4*4096,data,0x100000));
+        assert(!disk.flush(disk.context) && !memcmp(m->stable+4*4096,data,0x100000));
+        m->hang=1;h.timeout_us=2000;
+        assert(disk.write(disk.context,4,1,data)==LK_BLOCK_TIMEOUT && !h.direct_active && !h.ready);
+        m->direct=m->direct_ram=NULL;
+    }
+    struct lk_dma_io io=fixture(m);struct lk_ufs_host h;struct lk_ufs_device d;struct lk_block disk;
+    assert(!lk_ufs_open_inherited(&h,&io) && !lk_ufs_device_open(&h,2,&d,&disk));
+    m->direct=data;m->direct_ram=ram;
+    h.direct.context=m;h.direct.physical=direct_address;h.direct.sync=direct_sync;
+    h.direct.page_size=4096;h.direct.cache_line=64;
+    m->hang=m->abort_hang=1;h.timeout_us=2000;
+    assert(disk.read(disk.context,3,1,data)==LK_BLOCK_TIMEOUT && h.direct_active && !h.ready);
+    unsigned before=m->commands;assert(disk.read(disk.context,3,1,data) && m->commands==before);
+    /* Model tears down the bus before returning the deliberately pinned buffer. */
+    m->regs[0x58/4]=0;m->direct=m->direct_ram=NULL;free(data);free(ram);
+    puts("UFS direct DMA: contiguous/fragmented PRDT, cache ownership, edge fallback, writes, flush, timeout cancellation and quarantine passed");
+}
 int main(void)
 {
     struct model m={.dma=aligned_alloc(4096,LK_UFS_DMA_BYTES),
@@ -450,6 +511,6 @@ int main(void)
     assert(lk_xnu_platform_ufs("mediatek,mt6985-ufshci",0x112b0000,0x2300,&io,&mode)==LK_BLOCK_UNSUPPORTED && !m.writes);
     assert(lk_xnu_platform_ufs_resource("qcom,ufs",0x112b0000,0x2300)==LK_BLOCK_UNSUPPORTED);
     link_tests(&m);scsi_tests(&m);write_tests(&m);power_tests(&m);
-    free(data);free(m.dma);free(m.device_dma);free(m.media);free(m.stable);
+    free(data);direct_tests(&m);free(m.dma);free(m.device_dma);free(m.media);free(m.stable);
     puts("UFS DMA/ownership, MT6985 cold probe, SCSI response/sense formats, unit attention/readiness retries, request-sense, power activation, bounded writes/cache persistence and read-only default tests passed");
 }
