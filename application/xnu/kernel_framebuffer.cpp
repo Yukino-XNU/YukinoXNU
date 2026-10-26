@@ -88,7 +88,12 @@ extern unsigned char iso_font[256*16];
 static IOLock *uiCrashLock;
 static char uiCrashText[4][112];
 static unsigned uiCrashCount;
-static char powerText[2][112];
+static char powerText[3][112];
+extern "C" void yukino_ui_wifi(const char *line)
+{
+    if(!uiCrashLock)return;
+    IOLockLock(uiCrashLock);strlcpy(powerText[2],line,sizeof(powerText[2]));IOLockUnlock(uiCrashLock);
+}
 extern "C" void yukino_ui_power(const char *a,const char *b)
 {
     int enabled=0;
@@ -478,11 +483,14 @@ bool AppleCLCD::touchOverlay(void)
         }
     }
     if(overlay || fWidth<64 || fHeight<96)return overlay;
-    char text[2][128];
-    bool power=false;
+    char text[3][128]={{0}};
+    bool power=false;unsigned lineCount=2;
     if(uiCrashLock){
-        IOLockLock(uiCrashLock);power=powerText[0][0]!=0;
-        if(power){strlcpy(text[0],powerText[0],sizeof(text[0]));strlcpy(text[1],powerText[1],sizeof(text[1]));}
+        IOLockLock(uiCrashLock);power=powerText[0][0]!=0 || powerText[2][0]!=0;
+        if(power){
+            lineCount=powerText[2][0] && fHeight>=128 ? 3:2;
+            for(unsigned i=0;i<lineCount;++i)strlcpy(text[i],powerText[i],sizeof(text[i]));
+        }
         IOLockUnlock(uiCrashLock);
     }
     if(!power){
@@ -493,10 +501,10 @@ bool AppleCLCD::touchOverlay(void)
         snprintf(text[1],sizeof(text[1]),"f=%02x p=%02x xy=%u,%u req=%u st=%d HID=%u/%u",d.flags,d.point,d.x,d.y,d.request,d.status,clients,events);
     }
     unsigned columns=(fWidth-32)/16;
-    for(unsigned line=0;line<2;++line){
+    for(unsigned line=0;line<lineCount;++line){
         size_t length=strlen(text[line]);
         for(unsigned gy=0;gy<32;++gy){
-            volatile uint32_t *row=(volatile uint32_t *)(fPixels+(uint64_t)(fHeight-96+line*32+gy)*fRowBytes);
+            volatile uint32_t *row=(volatile uint32_t *)(fPixels+(uint64_t)(fHeight-32*(lineCount+1)+line*32+gy)*fRowBytes);
             for(unsigned col=0;col<columns;++col){
                 unsigned ch=col<length ? (unsigned char)text[line][col]:' ';
                 unsigned bits=iso_font[ch*16+gy/2];

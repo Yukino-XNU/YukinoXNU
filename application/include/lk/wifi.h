@@ -17,3 +17,9 @@ int lk_wifi_connac_patch(const void *,lk_u64,struct lk_wifi_image *);
 /* Translate only a single complete static MT6639 register span. Dynamic
  * remap programming is deliberately not guessed for unmapped addresses. */
 int lk_wifi_mt6639_bus_address(lk_u32,unsigned,lk_u32 *);
+enum {LK_WIFI_RAM=1,LK_WIFI_PATCH,LK_WIFI_NVRAM_MAP,LK_WIFI_NVRAM_DATA,LK_WIFI_CONFIG};
+struct lk_wifi_file {const unsigned char *data;lk_u32 size;};
+struct lk_wifi_bundle {struct lk_wifi_file files[5];};
+/* Fixed five-file bundle, bounded spans plus CRC32 corruption checks.
+ * Build tooling pins each original file with SHA256; CRC is not authentication. */
+int lk_wifi_bundle_open(const void *,lk_u64,struct lk_wifi_bundle *);

@@ -12,7 +12,8 @@ int lk_wifi_connac_image(const void *bytes,lk_u64 length,struct lk_wifi_image *o
     if(!bytes || !out || length<36 || length>0xffffffffU)return -1;
     const unsigned char *p=bytes,*common=p+length-36;
     unsigned n=common[2];
-    if(!n || n>LK_WIFI_MAX_REGIONS || common[3]>1 || length<36+40*n)return -1;
+    /* corot MT6639_1u_1 uses format 2 with the same 40-byte region records. */
+    if(!n || n>LK_WIFI_MAX_REGIONS || common[3]>2 || length<36+40*n)return -1;
     lk_u64 tail=length-36-40*n,offset=0;
     struct lk_wifi_image image={.count=n,.chip=common[0],.eco=common[1],.format=common[3]};
     for(unsigned i=0;i<n;++i){

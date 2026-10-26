@@ -7,6 +7,7 @@ APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb m
 DEVICE_SOURCES := devices/mediatek/xiaomi-corot/memory_map.c devices/mediatek/xiaomi-corot/framebuffer.c devices/mediatek/xiaomi-corot/input.c
 DEVICE_SOURCES += devices/mediatek/xiaomi-corot/touch.c
 DEVICE_SOURCES += devices/mediatek/xiaomi-corot/power.c
+DEVICE_SOURCES += devices/mediatek/xiaomi-corot/wifi.c
 
 # Explicit destructive HFS-root test profile only; normal/probe builds ignore it.
 XNU_UFS_ROOT_PARTITION := userdata

@@ -5,6 +5,8 @@ __attribute__((weak)) int lk_device_xnu_touch(struct lk_adt_writer *w,const stru
 {(void)w;(void)env;return 0;}
 __attribute__((weak)) int lk_device_xnu_power(struct lk_adt_writer *w,const struct lk_xnu_environment *env)
 {(void)w;(void)env;return 0;}
+__attribute__((weak)) int lk_device_xnu_wifi(struct lk_adt_writer *w,const struct lk_xnu_environment *env)
+{(void)w;(void)env;return 0;}
 #include <lk/adt.h>
 #include <lk/secure_rng.h>
 #include <platform/display.h>
@@ -70,6 +72,6 @@ int mt6985_xnu_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
         lk_adt_u64_pair(w,"reg",ufs.base,ufs.size) ||
         (env->root_partition && lk_adt_string(w,"root-partition",env->root_partition)) ||
         lk_adt_property(w,"read-only",&read_only,sizeof(read_only)) || lk_adt_end(w) ||
-        lk_device_xnu_touch(w,env) || lk_device_xnu_power(w,env);
+        lk_device_xnu_touch(w,env) || lk_device_xnu_power(w,env) || lk_device_xnu_wifi(w,env);
 }
 #endif

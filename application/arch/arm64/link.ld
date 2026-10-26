@@ -42,6 +42,14 @@ SECTIONS
         KEEP(*(.xnu_payload))
         __xnu_payload_end = .;
     } :data
+    .wifi_payload : {
+        . = ALIGN(16);
+        __wifi_payload_start = .;
+        KEEP(*(.wifi_payload))
+        __wifi_payload_end = .;
+        /* Materialize alignment even when no firmware was selected. */
+        BYTE(0); . = ALIGN(16);
+    } :data
     __image_end = .;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
