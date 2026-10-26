@@ -458,7 +458,7 @@ out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platf
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 # Optional read-only check against a captured live FDT, supplied as argv[1].
-out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c platform/mediatek/MT6985/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c devices/mediatek/xiaomi-corot/power.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c platform/mediatek/MT6985/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -503,7 +503,12 @@ out/tests/xnu_user_memory_test: build/tests/xnu_user_memory_test.cpp build/tests
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibuild/tests/xnu_memory_headers -Iapplication/include $< -o $@
 
-test: out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c application/power/mt6375.c application/i2c/mediatek.c application/include/lk/power.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
+	./out/tests/power_test
 	./out/tests/xnu_keybag_state_test
 	./out/tests/touch_test
 	./out/tests/xnu_frame_refs_test

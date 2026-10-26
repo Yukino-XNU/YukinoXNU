@@ -66,6 +66,12 @@ def bootstrap_sources():
         ROOT / "application/spmi/pmif.c", ROOT / "application/spmi/kernel_pmif.c",
         ROOT / "devices/mediatek/xiaomi-corot/xnu_touch.c",
         ROOT / "devices/mediatek/xiaomi-corot/xnu_buttons.c",
+        ROOT / "devices/mediatek/xiaomi-corot/xnu_power.c",
+        ROOT / "platform/mediatek/MT6985/kernel_i2c.c",
+        ROOT / "application/i2c/mediatek.c",
+        ROOT / "application/power/bq28z610.c", ROOT / "application/power/mt6375.c",
+        ROOT / "application/power/kernel_battery.cpp",
+        ROOT / "application/include/lk/power.h", ROOT / "application/include/lk/xnu_power.h",
         ROOT / "application/include/lk/xnu_pmif.h", ROOT / "application/include/lk/xnu_buttons.h",
         ROOT / "application/include/lk/buttons.h",
         ROOT / "application/include/lk/spi.h", ROOT / "application/include/lk/goodix.h",
@@ -277,6 +283,7 @@ def prepare_source():
                       else source / "bsd/dev/yukino_sample.c" if path.name == "kernel_sample.c"
                       else source / "osfmk/kern/yukino_task_sample.c" if path.name == "kernel_task_sample.c"
                       else destination / "corot_touch.c" if path.name == "xnu_touch.c"
+                      else destination / "i2c_mediatek.c" if path.parent.name == "i2c"
                       else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c")
                       else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
                       else destination / "smccc.s" if path.suffix == ".S"

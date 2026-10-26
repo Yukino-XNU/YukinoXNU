@@ -43,6 +43,11 @@ static void platform_handoff(const struct lk_fdt *tree)
     assert(!lk_adt_lookup(data,size,"/yukino-touch","pins",&value,&length));
     assert(length==24 && lk_read_le32(value)==3 && lk_read_le32((const unsigned char *)value+4)==8);
     assert(!lk_adt_lookup(data,size,"/yukino-touch","raw-bounds",&value,&length));
+    assert(!lk_adt_lookup(data,size,"/yukino-power","i2c-resources",&value,&length));
+    assert(length==72 && lk_read_le32(value)==0x11f05000 &&
+           lk_read_le32((const unsigned char *)value+24)==0x11280000 &&
+           lk_read_le32((const unsigned char *)value+48)==0x11f02000);
+    assert(!lk_adt_lookup(data,size,"/yukino-touch","raw-bounds",&value,&length));
     assert(length==8 && lk_read_le32(value)==12200 && lk_read_le32((const unsigned char *)value+4)==27120);
     env.random_seed = NULL; assert(mt6985_xnu_describe(&w, &env));
     env.random_seed = seed; env.framebuffer = NULL; assert(mt6985_xnu_describe(&w, &env));
