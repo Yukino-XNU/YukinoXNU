@@ -16,7 +16,7 @@ struct lk_wifi_dma_io {
 };
 struct lk_wifi_dma {
     struct lk_wifi_dma_io io;
-    unsigned stage,active,failed,tx_head[2],rx_head,tx,rx,discarded;
+    unsigned stage,active,failed,runtime,tx_head[2],rx_head,tx,rx,discarded;
     lk_u32 glo,interrupts,last_descriptor,last_tx_ring;
     unsigned rx_done,rx_error,rx_bytes,rx_declared;
     lk_u32 rx_descriptor[4],rx_words[16];
@@ -24,3 +24,10 @@ struct lk_wifi_dma {
 int lk_wifi_dma_start(const struct lk_wifi_dma_io *,struct lk_wifi_dma *);
 int lk_wifi_dma_exchange(void *,const void *,unsigned,void *,unsigned,unsigned *);
 int lk_wifi_dma_stop(struct lk_wifi_dma *);
+
+/* Serialized by the native owner. Successful firmware ACK+ready must precede
+ * begin; init/scatter submissions are forbidden after transition. */
+int lk_wifi_dma_runtime_begin(struct lk_wifi_dma *);
+int lk_wifi_dma_runtime_exchange(struct lk_wifi_dma *,const void *,unsigned,void *,unsigned,unsigned *);
+/* Return 0 for one event, 1 for no event; caller bounds drain batches. */
+int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *,void *,unsigned,unsigned *);

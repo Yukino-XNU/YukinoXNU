@@ -75,6 +75,7 @@ def bootstrap_sources():
         ROOT / "application/wifi/power.c", ROOT / "application/wifi/rom.c", ROOT / "application/wifi/command.c",
         ROOT / "application/include/lk/wifi_runtime.h",
         ROOT / "application/wifi/wfdma.c", ROOT / "application/wifi/kernel_dma.c",
+        ROOT / "application/wifi/runtime.c",
         ROOT / "application/include/lk/wifi_dma.h",
         ROOT / "application/pcie/mediatek_gen3.c",
         ROOT / "platform/mediatek/MT6985/pcie.c",

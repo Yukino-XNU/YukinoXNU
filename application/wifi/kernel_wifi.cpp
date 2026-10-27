@@ -1,8 +1,10 @@
-/* Native hardware bring-up service. This is NOT an IO80211 network interface. */
+/* Native MT6639 firmware/runtime owner. IO80211 station frontend is separate. */
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
 #include <libkern/OSAtomic.h>
+#include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 extern "C" {
@@ -13,12 +15,27 @@ unsigned long ml_io_map(unsigned long,unsigned long);
 static volatile UInt32 wifiClaimed;
 class YukinoWiFiHardware:public IOService {
     OSDeclareDefaultStructors(YukinoWiFiHardware);
+    volatile UInt32 running,workerDone;
+    static int cancelled(void *context) {
+        return !OSCompareAndSwap(1,1,&((YukinoWiFiHardware *)context)->running);
+    }
+    void quiesce() {
+        OSCompareAndSwap(1,0,&running);
+        for(unsigned i=0;i<250 && !OSCompareAndSwap(1,1,&workerDone);++i)IOSleep(20);
+        if(!OSCompareAndSwap(1,1,&workerDone))IOLog("YukinoXNU: WiFi worker shutdown timeout\n");
+    }
     static void run(void *arg,wait_result_t) {
         YukinoWiFiHardware *self=(YukinoWiFiHardware *)arg;
-        IOSleep(5000);
+        for(unsigned i=0;i<50;++i){
+            if(cancelled(self)){OSCompareAndSwap(0,1,&self->workerDone);self->release();return;}
+            IOSleep(100);
+        }
+        /* IOResources can match before the platform power root exists.
+         * Never call the generic platform's unguarded root->addPowerChild. */
+        if(IOPMrootDomain *root=IOService::getPMRootDomain())root->addPowerChild(self);
         struct lk_wifi_probe s={};DTEntry node;const void *value;unsigned length;
         struct lk_wifi_bundle bundle;struct lk_wifi_image ram,patch;
-        s.stage=1;s.error=-1;
+        s.stage=1;s.error=-1;s.cancel_context=self;s.cancelled=cancelled;
         if(SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess ||
            SecureDTGetProperty(node,"firmware",&value,&length)!=kSuccess || length!=16)goto done;
         {lk_u64 r[2];memcpy(r,value,16);
@@ -50,19 +67,65 @@ class YukinoWiFiHardware:public IOService {
         snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u F=%u TX=%u RX=%u boot=%u S=%x",s.stage,s.error,s.dma_stage,s.download_stage,s.tx,s.rx,s.boot_test,s.sync);
         if(s.error && s.rx_done)snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u S=%x N=%u/%u H=%x E=%x v=%u",
             s.stage,s.error,s.dma_stage,s.sync,s.rx_bytes,s.rx_declared,s.rx_header,s.rx_event,s.rx_error);
-        IOLog("YukinoXNU: %s; radio reset after bring-up, networking not active\n",line);yukino_ui_wifi(line);
-        self->release();
+        self->setProperty("RuntimeCommandReady",s.runtime_ready!=0);
+        self->setProperty("RuntimeOwnsDevice",s.runtime_ready!=0);
+        if(s.runtime_ready){
+            const struct lk_wifi_capability *c=&s.capability;
+            self->setProperty("CapabilityTagCount",c->tags,32);
+            self->setProperty("CapabilitySequence",c->sequence,32);
+            self->setProperty("CapabilityUnsolicited",c->unsolicited!=0);
+            self->setProperty("CapabilityKnownTags",c->known,32);
+            self->setProperty("HardwareProduct",c->product,32);
+            self->setProperty("FirmwareVersion",c->fw_version,32);
+            self->setProperty("FirmwareBuild",c->fw_build,32);
+            self->setProperty("HardwareMACValid",c->mac_valid!=0);
+            if(c->mac_valid){OSData *mac=OSData::withBytes(c->mac,6);
+                if(mac){self->setProperty("HardwareMACAddress",mac);mac->release();}}
+            if(c->known&(1U<<8)){
+                self->setProperty("SpatialStreams",c->nss,32);
+                self->setProperty("Supports5GHz",c->band5!=0);
+                self->setProperty("SupportsHE",c->he!=0);
+                self->setProperty("SupportsEHT",c->eht!=0);
+            }
+            snprintf(line,sizeof(line),"WIFI runtime ready tags=%u MAC=%s NSS=%u; native owner active",c->tags,c->mac_valid ? "valid":"unavailable",c->nss);
+        }
+        IOLog("YukinoXNU: %s\n",line);yukino_ui_wifi(line);
+        /* Only this worker accesses MCU rings. Native contexts and pinned
+         * DMA outlive this loop; stop requests never race hardware teardown. */
+        if(s.runtime_ready){
+            unsigned ticks=0;
+            while(OSCompareAndSwap(1,1,&self->running)){
+                int e=yukino_wifi_runtime_poll(&s);
+                if(e){s.error=e;break;}
+                if(++ticks==250){self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;}
+                IOSleep(20);
+            }
+            int cleanup=yukino_wifi_board_stop();if(!s.error)s.error=cleanup;
+            self->setProperty("RuntimeCommandReady",false);self->setProperty("RuntimeOwnsDevice",false);
+            self->setProperty("RuntimeError",(unsigned)s.error,32);
+            IOLog("YukinoXNU: WiFi runtime stopped rc=%d; DMA revoked and board restored\n",s.error);
+            if(s.error)yukino_ui_wifi("WIFI runtime stopped; see kernel error log");
+        }
+        OSCompareAndSwap(0,1,&self->workerDone);self->release();
     }
 public:
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
-        int enabled=0;DTEntry node;
+        running=0;workerDone=1;int enabled=0;DTEntry node;
         if(!PE_parse_boot_argn("yukino-wifi-probe",&enabled,sizeof(enabled)) || enabled!=1 ||
            SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess || !IOService::start(provider))return false;
         if(!OSCompareAndSwap(0,1,&wifiClaimed))return false;
         setName("YukinoWiFiHardware");setProperty("WiFiNetworkingReady",false);
-        retain();thread_t thread;
-        if(kernel_thread_start(run,this,&thread)!=KERN_SUCCESS){OSCompareAndSwap(1,0,&wifiClaimed);release();return false;}
+        /* Power-plane attachment is deferred to the worker after boot matching. */
+        PMinit();
+        running=1;workerDone=0;retain();thread_t thread;
+        if(kernel_thread_start(run,this,&thread)!=KERN_SUCCESS){workerDone=1;running=0;PMstop();OSCompareAndSwap(1,0,&wifiClaimed);release();return false;}
         thread_deallocate(thread);registerService();return true;
+    }
+    void stop(IOService *provider) APPLE_KEXT_OVERRIDE {
+        quiesce();PMstop();IOService::stop(provider);
+    }
+    void systemWillShutdown(IOOptionBits specifier) APPLE_KEXT_OVERRIDE {
+        quiesce();IOService::systemWillShutdown(specifier);
     }
 };
 OSDefineMetaClassAndStructors(YukinoWiFiHardware,IOService);

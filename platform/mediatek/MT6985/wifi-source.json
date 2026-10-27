@@ -19,21 +19,26 @@
   },
   "chip": "MT6639",
   "transport": "PCIe",
-  "runtime_enabled": false,
+  "runtime_enabled": true,
   "ported": [
-    "bounded PCIe0 CFG/BAR/ATR and MT6985 power/clock sequence (hardware verification pending)",
-    "corot warm shared-rail handover with pin snapshots and rollback",
+    "bounded PCIe0 CFG/BAR/ATR and MT6985 power/clock sequence (physical corot verified)",
+    "corot warm shared-rail handover with persistent pin snapshots and rollback",
     "production MT6639 static register mapping",
     "Connac format2 RAM and V2 patch decoding and pinned firmware container",
-    "normal ROM remapping/crypto/ownership startup (hardware verification pending)",
-    "checked init commands, ACK correlation and full patch/RAM download state machine (transport callback required)",
-    "native pinned DMA32 firmware queues, polled TX completion/RX ACK, 128-byte RX descriptor recycling groups (hardware pending)"
+    "normal ROM remapping/crypto/ownership startup (physical corot verified)",
+    "checked init commands and full patch/RAM firmware startup (bbf4595 physical st109 rc0 boot1 sync3)",
+    "native pinned DMA32 queues with 128-byte RX recycling groups (physical TX953 RX12)",
+    "unified runtime capability query, bounded TLVs and persistent native IOService owner (hardware pending)"
   ],
   "remaining": [
-    "validate native WFDMA descriptor/ACK/firmware-ready stages on physical corot",
-    "per-device calibration/MAC/regulatory validation",
+    "validate runtime unified capability query and persistent owner on physical corot",
+    "per-device calibration/MAC/regulatory validation and efuse/NVRAM buffer-mode setup",
     "station scan/auth/association and keys",
-    "ifnet packet input/output and IO80211/wifid user client"
+    "data RX/TX rings and ifnet packet input/output",
+    "IO80211/wifid user client and system Wi-Fi settings integration"
   ],
-  "firmware_variant_verified": false
+  "firmware_variant_verified": true,
+  "runtime_hardware_verified": false,
+  "networking_enabled": false,
+  "runtime_activation": "requires yukino-wifi-probe=1 and validated corot ADT"
 }

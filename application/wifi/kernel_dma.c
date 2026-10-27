@@ -12,8 +12,9 @@ struct native {
     struct lk_wifi_probe *probe;
     const struct lk_wifi_register_io *regs;
     int (*master)(void *,int);void *master_context;
-    vm_offset_t memory;unsigned last_stage;
+    vm_offset_t memory;unsigned last_stage;lk_u64 last_health;
 };
+static struct native n;
 static void cache(void *ctx,unsigned off,unsigned bytes,int cpu)
 {
     struct native *n=ctx;
@@ -30,7 +31,9 @@ static int bus_master(void *ctx,int enable){struct native *n=ctx;return n->maste
 static void pause_us(void *ctx,unsigned us){struct native *n=ctx;n->regs->delay_us(n->regs->context,us);}
 static int exchange(void *ctx,const void *packet,unsigned bytes,void *reply,unsigned capacity,unsigned *received)
 {
-    struct native *n=ctx;n->probe->stage=100+n->dl.stage;
+    struct native *n=ctx;
+    if(n->probe->cancelled && n->probe->cancelled(n->probe->cancel_context))return -15;
+    n->probe->stage=100+n->dl.stage;
     if(n->last_stage!=n->dl.stage || !(n->dl.commands%128)){
         char line[112];snprintf(line,sizeof(line),"WIFI firmware stage=%u commands=%u bytes=%u TX=%u RX=%u",n->dl.stage,n->dl.commands,n->dl.bytes,n->dma.tx,n->dma.rx);
         printf("YukinoXNU: %s\n",line);yukino_ui_wifi(line);n->last_stage=n->dl.stage;
@@ -47,6 +50,7 @@ static int ready(void *ctx)
 {
     struct native *n=ctx;lk_u64 start=n->regs->time_us(n->regs->context);
     for(unsigned i=0;i<3000;++i){lk_u32 value;
+        if(n->probe->cancelled && n->probe->cancelled(n->probe->cancel_context))return -15;
         if(n->regs->read32(n->regs->context,0x7c0600f0,&value))return -2;
         n->probe->sync=value;if(value==~0U)return -2;if((value&3)==3)return 0;
         if(n->regs->time_us(n->regs->context)-start>=3000000)break;
@@ -56,7 +60,8 @@ static int ready(void *ctx)
 int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*master)(void *,int),void *ctx,const struct lk_wifi_bundle *bundle,struct lk_wifi_probe *probe)
 {
     if(!regs || !master || !bundle || !probe)return -1;
-    struct native n={.regs=regs,.master=master,.master_context=ctx,.probe=probe};
+    if(n.memory)return -16;
+    n=(struct native){.regs=regs,.master=master,.master_context=ctx,.probe=probe};
     probe->stage=70;
     /* Permanent and below4GiB: the firmware-test owner runs once. Even a dead
      * controller cannot DMA into freed/reassigned memory after an error. */
@@ -74,6 +79,21 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
     if(!error){const struct lk_wifi_download_io download={&n,exchange,ready,pause_us,LK_WIFI_START_DELAY_CALIBRATION};
         error=lk_wifi_download(&download,bundle,(void *)(n.memory+0xf0000),LK_WIFI_COMMAND_SIZE,&n.dl);
         probe->stage=100+n.dl.stage;probe->boot_test=!error;
+    }
+    if(!error && probe->cancelled && probe->cancelled(probe->cancel_context))error=-15;
+    if(!error){
+        probe->stage=120;error=lk_wifi_dma_runtime_begin(&n.dma);
+        unsigned used=0,received=0,seq=(n.dl.sequence+1)&255;
+        void *packet=(void *)(n.memory+0xf0000),*event=(void *)(n.memory+0xf1000);
+        if(!error)error=lk_wifi_capability_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);
+        printf("YukinoXNU: WiFi unified NIC capability query seq=%u\n",seq);
+        if(!error){probe->stage=121;error=lk_wifi_dma_runtime_exchange(&n.dma,packet,used,event,LK_WIFI_RUNTIME_EVENT_MAX,&received);}
+        if(!error){probe->stage=122;error=lk_wifi_capability_result(event,received,&probe->capability);}
+        if(!error){probe->runtime_ready=1;probe->runtime_bytes=received;probe->stage=123;n.last_health=regs->time_us(regs->context);
+            const struct lk_wifi_capability *c=&probe->capability;
+            printf("YukinoXNU: WiFi runtime capabilities tags=%u known=%x product=%x FW=%x/%u MAC=%02x:%02x:%02x:%02x:%02x:%02x valid=%u NSS=%u 5GHz=%u HE=%u EHT=%u\n",
+                c->tags,c->known,c->product,c->fw_version,c->fw_build,c->mac[0],c->mac[1],c->mac[2],c->mac[3],c->mac[4],c->mac[5],c->mac_valid,c->nss,c->band5,c->he,c->eht);
+        }
     }
     /* Read the actual post-command state even when START never returned ACK.
      * Keep its error: a ready bit cannot substitute for a validated reply. */
@@ -97,9 +117,36 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
         for(unsigned i=0;i<16;i+=4)printf("YukinoXNU: WiFi RX +%02x: %08x %08x %08x %08x\n",i*4,
             n.dma.rx_words[i],n.dma.rx_words[i+1],n.dma.rx_words[i+2],n.dma.rx_words[i+3]);
     }
-    /* No networking owner yet: quiesce and revoke DMA before board GPIO reset.
-     * Keep the owned allocation pinned for the entire boot, including failure. */
+    /* A successful runtime query transfers this pinned arena to the native
+     * IOService worker. On any error, revoke DMA before board GPIO restore. */
+    if(!error && probe->runtime_ready)return 0;
     if(n.dma.io.bus_master){int stop=lk_wifi_dma_stop(&n.dma);if(stop && !error)error=stop;}
     else (void)master(ctx,0);
     return error;
+}
+
+int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
+{
+    if(!probe || n.probe!=probe || !probe->runtime_ready)return -1;
+    lk_u64 now=n.regs->time_us(n.regs->context);
+    if(now-n.last_health>=5000000){
+        lk_u32 sync;int e=n.regs->read32(n.regs->context,0x7c0600f0,&sync);n.last_health=now;
+        if(e || sync==~0U || (sync&3)!=3)return -2;
+        probe->sync=sync;
+    }
+    void *event=(void *)(n.memory+0xf1000);
+    /* Bounded drain; data RX rings remain disabled until their owner exists. */
+    for(unsigned i=0;i<32;++i){unsigned bytes=0;
+        int e=lk_wifi_dma_runtime_poll(&n.dma,event,LK_WIFI_RUNTIME_EVENT_MAX,&bytes);
+        if(e==1)return 0;
+        if(e)return e;
+        ++probe->runtime_events;
+    }
+    return 0;
+}
+int yukino_wifi_native_stop(void)
+{
+    if(n.probe)n.probe->runtime_ready=0;
+    int error=n.dma.active ? lk_wifi_dma_stop(&n.dma):0;
+    n.probe=0;return error;
 }

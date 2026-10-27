@@ -42,6 +42,17 @@ static int chip_write(void *context,lk_u32 chip,lk_u32 value)
     write32(context,off,value);return 0;
 }
 static int master(void *ctx,int enable){return lk_mtk_pcie_bus_master(ctx,enable);}
+/* The registered native driver owns these contexts beyond initial probing.
+ * No DMA callback may retain a stack bank/PCIe/GPIO context. */
+static struct bank banks[8],bar;
+static struct lk_pcie_io io[8];
+static struct lk_wifi_register_io chip;
+static struct lk_wifi_power power;
+int yukino_wifi_board_stop(void)
+{
+    int e=yukino_wifi_native_stop();int cleanup=lk_wifi_power_end(&power);
+    return e ? e:cleanup;
+}
 int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle *bundle)
 {
     DTEntry node;const void *p;unsigned n;lk_u64 regs[16];lk_u32 pins[3];
@@ -55,7 +66,6 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
         0x1c00d000,0x1000,0x11100000,0x1000,0x11110000,0x1000,0x112f0000,0x4000,0x10005000,0x1000};
     if(memcmp(regs,expected,sizeof(regs)) || SecureDTGetProperty(node,"pins",&p,&n)!=kSuccess || n!=sizeof(pins))return -1;
     memcpy(pins,p,n);if(pins[0]!=239 || pins[1]!=241 || pins[2]!=159)return -1;
-    struct bank banks[8];struct lk_pcie_io io[8];
     for(unsigned i=0;i<8;++i){
         banks[i]=(struct bank){ml_io_map(regs[i*2],regs[i*2+1]),(unsigned)regs[i*2+1]};
         if(!banks[i].base)return -2;
@@ -66,7 +76,6 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
     struct lk_gpio_state pmic;
     if(lk_mtk_gpio_snapshot(&gpio_io,pins[1],&pmic))return -2;
     s->power=pmic.output|(pmic.direction<<1)|(pmic.input<<2)|(pmic.mode<<4);
-    struct lk_wifi_power power={0};
     int error=lk_wifi_power_begin(&gpio_io,pins,&power);s->inherited=power.inherited;
     printf("YukinoXNU: WiFi power rc=%d inherited=%x changed=%x\n",error,power.inherited,power.changed);
     if(error)return error;
@@ -79,9 +88,9 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
     struct lk_pcie_endpoint ep={0};error=lk_mtk_pcie_endpoint(&io[6],0x30000000,0x03c00000,&ep);
     s->stage=40+ep.stage;s->vendor=ep.vendor;s->device=ep.device;s->bar=ep.bar_address;s->size=ep.bar_size;
     if(error)goto restore;
-    {struct bank bar={ml_io_map(ep.bar_address,ep.bar_size),ep.bar_size};s->stage=50;
+    {bar=(struct bank){ml_io_map(ep.bar_address,ep.bar_size),ep.bar_size};s->stage=50;
         if(!bar.base){error=-2;goto restore;}
-        const struct lk_wifi_register_io chip={&bar,chip_read,chip_write,usec,delay};
+        chip=(struct lk_wifi_register_io){&bar,chip_read,chip_write,usec,delay};
         struct lk_wifi_rom rom={0};error=lk_wifi_mt6639_rom_start(&chip,&rom);
         s->stage=60+rom.stage;s->rom=rom.index;s->own=rom.own;s->sync=rom.sync;
         printf("YukinoXNU: WiFi ROM stage=%u rc=%d index=%x own=%x sync=%x\n",rom.stage,error,rom.index,rom.own,rom.sync);
@@ -91,6 +100,7 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
         }
     }
 restore:
-    {int cleanup=lk_wifi_power_end(&power);if(cleanup && !error)error=cleanup;}
+    if(!error && s->runtime_ready)return 0;
+    {int cleanup=yukino_wifi_board_stop();if(cleanup && !error)error=cleanup;}
     return error;
 }

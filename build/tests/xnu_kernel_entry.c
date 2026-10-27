@@ -41,6 +41,12 @@ static int firmware_tree(struct lk_adt_writer *w, const struct lk_xnu_environmen
        lk_adt_property(w,"width",&fb->width,4) || lk_adt_property(w,"height",&fb->height,4) ||
        lk_adt_property(w,"stride",&fb->stride,4) || lk_adt_property(w,"format",&fb->format,4) || lk_adt_end(w))return -1;
 #endif
+#ifdef LK_XNU_WIFI_OWNER_TEST
+    /* Exercise the native IOService/power lifecycle with no radio or DMA.
+     * Missing firmware must make it exit before touching corot registers. */
+    if(lk_adt_begin(w,"yukino-wifi") ||
+       lk_adt_string(w,"compatible","qemu,wifi-owner-no-hardware") || lk_adt_end(w))return -1;
+#endif
 #ifdef LK_XNU_SMP_TEST
     (void)fid;(void)argument;
     return

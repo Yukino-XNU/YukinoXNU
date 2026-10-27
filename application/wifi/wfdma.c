@@ -37,7 +37,7 @@ int lk_wifi_dma_stop(struct lk_wifi_dma *d)
     /* Always revoke PCI bus mastering, including timeout/disconnect. Caller
      * must keep allocations pinned and reset the card if quiescence failed. */
     e=d->io.bus_master(d->io.context,0);if(e)error=e;
-    d->active=0;return error;
+    d->active=0;d->runtime=0;return error;
 }
 int lk_wifi_dma_start(const struct lk_wifi_dma_io *io,struct lk_wifi_dma *d)
 {
@@ -86,7 +86,7 @@ int lk_wifi_dma_start(const struct lk_wifi_dma_io *io,struct lk_wifi_dma *d)
     if(wr(d,0x208,cfg|5) || rd(d,0x208,&d->glo) || (d->glo&5)!=5){(void)lk_wifi_dma_stop(d);return -2;}
     d->stage=7;return 0;
 }
-static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *size,unsigned seq)
+static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *size,unsigned seq,unsigned kind,unsigned eid)
 {
     unsigned n=d->rx_head,desc=RX_TABLE+16*n;
     sync(d,desc,16,1);lk_u32 flags=le(mem(d,desc+4));d->last_descriptor=flags;
@@ -103,15 +103,19 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     if(!(flags&0x40000000U)){d->rx_error=1;return -5;}
     /* Only status (one byte after the eight-byte init header) is consumed.
      * Reserved result bytes need not be transmitted by every ROM revision. */
-    if(bytes<41 || bytes>4096){d->rx_error=2;return -5;}
-    if(!lk_wifi_init_event_type(p[2]|(unsigned)p[3]<<8)){d->rx_error=3;return -5;}
+    unsigned minimum=kind ? 12U:9U;
+    if(bytes<32+minimum || bytes>4096){d->rx_error=2;return -5;}
+    unsigned type=p[2]|(unsigned)p[3]<<8;
+    if(!lk_wifi_event_type(type)){d->rx_error=3;return -5;}
     unsigned length;
     /* ROM event byte counts may include the RXD. Strip it exactly once;
      * allow at most DWORD transfer padding, not arbitrary trailing data. */
-    if(declared>=41 && declared<=bytes && bytes-declared<=3)length=declared-32;
-    else if(declared>=9 && declared<=bytes-32 && bytes-32-declared<=3)length=declared;
+    if(declared>=32+minimum && declared<=bytes && bytes-declared<=3)length=declared-32;
+    else if(declared>=minimum && declared<=bytes-32 && bytes-32-declared<=3)length=declared;
     else{d->rx_error=4;return -5;}
-    int match=p[5]==seq;
+    /* The startup capability event may be unsolicited: production dispatches
+     * by unified event ID. Polling accepts other events for the owner to drain. */
+    int match=kind==2 || (kind==1 ? (p[4]==eid && (p[6]&2)):p[5]==seq);
     if(match){if(length>capacity)return -6;
         for(unsigned i=0;i<length;++i)((unsigned char *)event)[i]=p[i];
         ((unsigned char *)event)[0]=(unsigned char)length;
@@ -130,10 +134,10 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     }
     return match ? 0:1;
 }
-int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
+static int exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received,unsigned kind)
 {
     struct lk_wifi_dma *d=context;
-    if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<9 || bytes<64)) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
+    if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<(kind ? 12U:9U) || bytes<(kind ? 48U:64U))) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
     *received=0;const unsigned char *p=packet;unsigned q=event ? 0:1,n=d->tx_head[q],buffer=TX_BUFFER(q,n),desc=TX_TABLE(q)+16*n;
     d->stage=10;d->last_tx_ring=15+q;
     for(unsigned i=0;i<bytes;++i)mem(d,buffer)[i]=p[i];
@@ -153,14 +157,37 @@ int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *e
     if(!event)return 0;
     /* Shipping wlanConfigWifiFunc gives WIFI_START 3000ms for its reply.
      * Do not resend a start command after timeout or treat readiness as ACK. */
-    unsigned budget=p[36]==2 ? LK_WIFI_START_ACK_US:1000000U;
+    unsigned budget=kind || p[36]==2 ? LK_WIFI_START_ACK_US:1000000U;
     d->stage=12;start=now(d);
     for(unsigned count=0;count<budget/50 && now(d)-start<budget;++count){
-        error=receive(d,event,capacity,received,p[39]);if(!error){d->stage=14;return 0;}
+        error=receive(d,event,capacity,received,p[39],kind,0x43);if(!error){d->stage=14;return 0;}
         if(error!=1)goto failed;
         pause_us(d,50);
     }
     error=-3;
 failed:
     d->failed=1;(void)rd(d,0x208,&d->glo);(void)rd(d,0x200,&d->interrupts);return error;
+}
+
+int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
+{
+    struct lk_wifi_dma *d=context;if(!d || d->runtime)return -1;
+    return exchange(d,packet,bytes,event,capacity,received,0);
+}
+int lk_wifi_dma_runtime_begin(struct lk_wifi_dma *d)
+{
+    if(!d || !d->active || d->failed || d->runtime || d->stage!=14)return -1;
+    d->runtime=1;return 0;
+}
+int lk_wifi_dma_runtime_exchange(struct lk_wifi_dma *d,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
+{
+    if(!d || !d->runtime || !event || bytes!=56)return -1;
+    return exchange(d,packet,bytes,event,capacity,received,1);
+}
+int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *received)
+{
+    if(!d || !d->runtime || !d->active || d->failed || !event || !received || capacity<12)return -1;
+    *received=0;int e=receive(d,event,capacity,received,256,2,0);
+    if(e<0)d->failed=1;
+    return e;
 }
