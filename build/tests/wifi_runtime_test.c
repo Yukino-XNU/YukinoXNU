@@ -111,6 +111,18 @@ int main(int argc,char **argv)
     status=99;assert(lk_wifi_init_result(compact,8,4,17,&status) && status==99);
     compact[0]=12;assert(lk_wifi_init_result(compact,9,4,17,&status) && status==99);
     assert(!lk_wifi_init_result(compact,12,4,17,&status) && status==2);
+    /* Literal RXD-stripped reply from the physical MT6639, not the generic
+     * header comment. Both validation layers must accept the same wire type. */
+    unsigned char captured[12]={0x0c,0,7,0,4,1,0,0,2,0,0,0};
+    assert(!lk_wifi_init_result(captured,sizeof(captured),4,1,&status) && status==2);
+    for(unsigned type=0;type<=0xffff;++type){captured[2]=type;captured[3]=type>>8;status=99;
+        int e=lk_wifi_init_result(captured,sizeof(captured),4,1,&status);
+        if(type==7 || type==0xe000)assert(!e && status==2);
+        else assert(e==-4 && status==99);
+    }
+    captured[2]=7;captured[3]=0;status=99;
+    assert(lk_wifi_init_result(captured,sizeof(captured),3,1,&status)==-4 && status==99);
+    assert(lk_wifi_init_result(captured,sizeof(captured),4,2,&status)==-4 && status==99);
     unsigned char ram[80]={0},patch[164]={0};
     ram[0]=0xaa;put(ram+4+16,0x91c000);put(ram+4+20,4);ram[4+24]=0x21;
     ram[sizeof(ram)-36+2]=1;ram[sizeof(ram)-36+3]=2;

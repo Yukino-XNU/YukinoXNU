@@ -10,7 +10,7 @@ struct model {
     unsigned master,enables,rx_index,rx_rearms,expected_size;
     unsigned char expected[LK_WIFI_COMMAND_SIZE];
     int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
-    unsigned inclusive,compact,padding,bad_type,bad_declared,no_last;
+    unsigned inclusive,compact,padding,bad_type,bad_declared,no_last,legacy,captured;
 };
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
@@ -22,8 +22,19 @@ static void ack(struct model *m,const unsigned char *packet,int stale)
     unsigned payload=m->compact ? 9:12,bytes=32+payload+m->padding;
     unsigned declared=payload+(m->inclusive ? 32:0);
     unsigned char *p=m->device+buf;memset(p,0,64);
-    p[32]=m->bad_declared ? 0:declared;p[35]=m->bad_type ? 0:0xe0;
+    p[32]=m->bad_declared ? 0:declared;
+    if(!m->bad_type){if(m->legacy)p[35]=0xe0;else p[34]=7;}
     p[36]=packet[36]==0x10 ? 4:(packet[36]==4 ? 3:1);p[37]=packet[39]-(stale ? 1:0);p[40]=packet[36]==0x10 ? 2:0;
+    if(m->captured){
+        /* Photo from 159f4c4: exact 44-byte ROM semaphore RX, including RXD.
+         * Type 0007, EID 04, sequence 01, status 02. Not a fabricated E000 ACK. */
+        static const unsigned char wire[44]={
+            0x2c,0,0,0x38,0,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+            0x0c,0,7,0,4,1,0,0,2,0,0,0};
+        assert(!stale && packet[36]==0x10 && packet[39]==1);
+        memcpy(p,wire,sizeof(wire));bytes=sizeof(wire);
+    }
     put(r+4,0x80000000U|(m->no_last ? 0:0x40000000U)|((m->bad_rx ? 5000U:bytes)<<16));
     m->rx_index=(n+1)%128;m->regs[0x56c/4]=m->rx_index;
 }
@@ -101,9 +112,12 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<520;++i)command(&t,i&255,0);
     assert(d.tx==520 && d.rx==520 && m.rx_rearms==65);
     assert(!lk_wifi_dma_stop(&d) && !m.master && !d.active);close_model(&m);
-    /* Both ROM length conventions, short status-only bodies and DWORD padding.
+    init(&m,&io);m.captured=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,1,0);
+    assert(d.rx==1 && d.rx_bytes==44 && d.rx_declared==12 && d.rx_words[0]==0x3800002c && d.rx_words[8]==0x0007000c && d.rx_words[9]==0x104 && d.rx_words[10]==2);
+    assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    /* Both event types, ROM length conventions, short results and padding.
      * Run each across RX cache groups and ring wrap, not just the first event. */
-    for(unsigned mode=0;mode<8;++mode){init(&m,&io);m.inclusive=mode&1;m.compact=(mode>>1)&1;m.padding=(mode>>2)&1 ? 3:0;
+    for(unsigned mode=0;mode<16;++mode){init(&m,&io);m.legacy=mode>>3;m.inclusive=mode&1;m.compact=(mode>>1)&1;m.padding=(mode>>2)&1 ? 3:0;
         assert(!lk_wifi_dma_start(&io,&d));
         for(unsigned i=0;i<144;++i)command(&t,i&255,0);
         assert(d.rx==144 && d.rx_done==144 && !d.rx_error);

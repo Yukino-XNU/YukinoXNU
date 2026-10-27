@@ -104,7 +104,7 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     /* Only status (one byte after the eight-byte init header) is consumed.
      * Reserved result bytes need not be transmitted by every ROM revision. */
     if(bytes<41 || bytes>4096){d->rx_error=2;return -5;}
-    if(p[2]!=0 || p[3]!=0xe0){d->rx_error=3;return -5;}
+    if(!lk_wifi_init_event_type(p[2]|(unsigned)p[3]<<8)){d->rx_error=3;return -5;}
     unsigned length;
     /* ROM event byte counts may include the RXD. Strip it exactly once;
      * allow at most DWORD transfer padding, not arbitrary trailing data. */

@@ -29,7 +29,7 @@ int lk_wifi_init_result(const void *bytes,unsigned size,unsigned eid,unsigned se
 {
     if(!bytes || !status || eid>255 || seq>255 || size<9)return -1;
     const unsigned char *p=bytes;
-    if(le16(p)!=size || le16(p+2)!=0xe000 || p[4]!=eid || p[5]!=seq)return -4;
+    if(le16(p)!=size || !lk_wifi_init_event_type(le16(p+2)) || p[4]!=eid || p[5]!=seq)return -4;
     *status=p[8];return 0;
 }
 struct download {const struct lk_wifi_download_io *io;unsigned char *packet;unsigned capacity;struct lk_wifi_download *s;};

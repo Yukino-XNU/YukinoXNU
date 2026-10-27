@@ -25,6 +25,11 @@ struct lk_wifi_download_io {
 };
 #define LK_WIFI_SCATTER_SIZE 2048U
 #define LK_WIFI_COMMAND_SIZE (64U+LK_WIFI_SCATTER_SIZE)
+/* MT6639 ROM replies use 7 on corot (captured semaphore event); the generic
+ * gen4m event header documents E000. Keep the same bounded allowlist in both
+ * the DMA framing check and the command result decoder. */
+static inline int lk_wifi_init_event_type(unsigned type)
+{return type==7 || type==0xe000;}
 struct lk_wifi_download {unsigned stage,sequence,commands,bytes,status,entry,patch_skipped;};
 int lk_wifi_init_packet(void *,unsigned,unsigned,unsigned,const void *,unsigned,unsigned *);
 int lk_wifi_init_result(const void *,unsigned,unsigned,unsigned,unsigned *);
