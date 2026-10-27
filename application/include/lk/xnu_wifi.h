@@ -3,6 +3,8 @@
 struct lk_wifi_probe {
     int error;unsigned stage,link,vendor,device,bar,size,sync,own,inherited,rom,power;
     unsigned dma_stage,download_stage,commands,transferred,tx,rx,boot_test;
+    unsigned rx_done,rx_error,rx_bytes,rx_declared;
+    lk_u32 rx_header,rx_event;
     lk_u64 dma_physical;
 };
 struct lk_wifi_bundle;struct lk_wifi_register_io;

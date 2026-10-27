@@ -91,14 +91,31 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     unsigned n=d->rx_head,desc=RX_TABLE+16*n;
     sync(d,desc,16,1);lk_u32 flags=le(mem(d,desc+4));d->last_descriptor=flags;
     if(!(flags&0x80000000U))return 1;
-    unsigned bytes=(flags>>16)&0x3fff;
-    if(!(flags&0x40000000U) || bytes<44 || bytes>4096)return -5;
+    ++d->rx_done;d->rx_error=0;
+    for(unsigned i=0;i<4;++i)d->rx_descriptor[i]=le(mem(d,desc+i*4));
+    unsigned bytes=(flags>>16)&0x3fff;d->rx_bytes=bytes;
     unsigned buffer=RX_BUFFER(n);sync(d,buffer,4096,1);
-    const unsigned char *p=mem(d,buffer+32);unsigned length=p[0]|(unsigned)p[1]<<8;
-    if(length<12 || length>bytes-32 || p[2]!=0 || p[3]!=0xe0)return -5;
+    /* Snapshot a bounded owned buffer even when the device's length is bad;
+     * never use that untrusted length as a copy or cache-maintenance size. */
+    for(unsigned i=0;i<16;++i)d->rx_words[i]=le(mem(d,buffer+i*4));
+    const unsigned char *p=mem(d,buffer+32);
+    unsigned declared=p[0]|(unsigned)p[1]<<8;d->rx_declared=declared;
+    if(!(flags&0x40000000U)){d->rx_error=1;return -5;}
+    /* Only status (one byte after the eight-byte init header) is consumed.
+     * Reserved result bytes need not be transmitted by every ROM revision. */
+    if(bytes<41 || bytes>4096){d->rx_error=2;return -5;}
+    if(p[2]!=0 || p[3]!=0xe0){d->rx_error=3;return -5;}
+    unsigned length;
+    /* ROM event byte counts may include the RXD. Strip it exactly once;
+     * allow at most DWORD transfer padding, not arbitrary trailing data. */
+    if(declared>=41 && declared<=bytes && bytes-declared<=3)length=declared-32;
+    else if(declared>=9 && declared<=bytes-32 && bytes-32-declared<=3)length=declared;
+    else{d->rx_error=4;return -5;}
     int match=p[5]==seq;
     if(match){if(length>capacity)return -6;
         for(unsigned i=0;i<length;++i)((unsigned char *)event)[i]=p[i];
+        ((unsigned char *)event)[0]=(unsigned char)length;
+        ((unsigned char *)event)[1]=(unsigned char)(length>>8);
         *size=length;
     }else ++d->discarded;
     ++d->rx;d->rx_head=(n+1)%LK_WIFI_RX_COUNT;
@@ -116,7 +133,7 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
 int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
 {
     struct lk_wifi_dma *d=context;
-    if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<12 || bytes<64)) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
+    if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<9 || bytes<64)) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
     *received=0;const unsigned char *p=packet;unsigned q=event ? 0:1,n=d->tx_head[q],buffer=TX_BUFFER(q,n),desc=TX_TABLE(q)+16*n;
     d->stage=10;d->last_tx_ring=15+q;
     for(unsigned i=0;i<bytes;++i)mem(d,buffer)[i]=p[i];

@@ -27,7 +27,7 @@ int lk_wifi_init_packet(void *output,unsigned capacity,unsigned cid,unsigned seq
 }
 int lk_wifi_init_result(const void *bytes,unsigned size,unsigned eid,unsigned seq,unsigned *status)
 {
-    if(!bytes || !status || eid>255 || seq>255 || size<12)return -1;
+    if(!bytes || !status || eid>255 || seq>255 || size<9)return -1;
     const unsigned char *p=bytes;
     if(le16(p)!=size || le16(p+2)!=0xe000 || p[4]!=eid || p[5]!=seq)return -4;
     *status=p[8];return 0;

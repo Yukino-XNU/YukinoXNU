@@ -71,10 +71,20 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
     }
     probe->dma_stage=n.dma.stage;probe->download_stage=n.dl.stage;probe->commands=n.dl.commands;
     probe->transferred=n.dl.bytes;probe->tx=n.dma.tx;probe->rx=n.dma.rx;
+    probe->rx_done=n.dma.rx_done;probe->rx_error=n.dma.rx_error;
+    probe->rx_bytes=n.dma.rx_bytes;probe->rx_declared=n.dma.rx_declared;
+    probe->rx_header=n.dma.rx_words[8];probe->rx_event=n.dma.rx_words[9]&0xffff;
     printf("YukinoXNU: WiFi firmware rc=%d stage=%u cmd=%u status=%x bytes=%u TX=%u RX=%u discard=%u sync=%x\n",
         error,n.dl.stage,n.dl.commands,n.dl.status,n.dl.bytes,n.dma.tx,n.dma.rx,n.dma.discarded,probe->sync);
     printf("YukinoXNU: WiFi DMA stage=%u ring=%u descriptor=%x GLO=%x IS=%x\n",
         n.dma.stage,n.dma.last_tx_ring,n.dma.last_descriptor,n.dma.glo,n.dma.interrupts);
+    if(error && n.dma.rx_done){
+        printf("YukinoXNU: WiFi RX validation=%u done=%u DMAbytes=%u declared=%u DMAD=%08x %08x %08x %08x\n",
+            n.dma.rx_error,n.dma.rx_done,n.dma.rx_bytes,n.dma.rx_declared,
+            n.dma.rx_descriptor[0],n.dma.rx_descriptor[1],n.dma.rx_descriptor[2],n.dma.rx_descriptor[3]);
+        for(unsigned i=0;i<16;i+=4)printf("YukinoXNU: WiFi RX +%02x: %08x %08x %08x %08x\n",i*4,
+            n.dma.rx_words[i],n.dma.rx_words[i+1],n.dma.rx_words[i+2],n.dma.rx_words[i+3]);
+    }
     /* No networking owner yet: quiesce and revoke DMA before board GPIO reset.
      * Keep the owned allocation pinned for the entire boot, including failure. */
     if(n.dma.io.bus_master){int stop=lk_wifi_dma_stop(&n.dma);if(stop && !error)error=stop;}

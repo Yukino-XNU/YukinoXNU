@@ -10,6 +10,7 @@ struct model {
     unsigned master,enables,rx_index,rx_rearms,expected_size;
     unsigned char expected[LK_WIFI_COMMAND_SIZE];
     int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
+    unsigned inclusive,compact,padding,bad_type,bad_declared,no_last;
 };
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
@@ -18,9 +19,12 @@ static void ack(struct model *m,const unsigned char *packet,int stale)
     unsigned n=m->rx_index,desc=m->regs[0x560/4]-PA+n*16;assert(desc+16<=LK_WIFI_DMA_BYTES);
     unsigned char *r=m->device+desc;assert(!(le(r+4)&0x80000000U));
     unsigned buf=le(r)-PA;assert(buf+4096<=LK_WIFI_DMA_BYTES);
-    unsigned char *p=m->device+buf;memset(p,0,44);p[32]=12;p[35]=0xe0;
+    unsigned payload=m->compact ? 9:12,bytes=32+payload+m->padding;
+    unsigned declared=payload+(m->inclusive ? 32:0);
+    unsigned char *p=m->device+buf;memset(p,0,64);
+    p[32]=m->bad_declared ? 0:declared;p[35]=m->bad_type ? 0:0xe0;
     p[36]=packet[36]==0x10 ? 4:(packet[36]==4 ? 3:1);p[37]=packet[39]-(stale ? 1:0);p[40]=packet[36]==0x10 ? 2:0;
-    put(r+4,0xc0000000U|((m->bad_rx ? 5000U:44U)<<16));
+    put(r+4,0x80000000U|(m->no_last ? 0:0x40000000U)|((m->bad_rx ? 5000U:bytes)<<16));
     m->rx_index=(n+1)%128;m->regs[0x56c/4]=m->rx_index;
 }
 static int rd(void *ctx,lk_u32 addr,lk_u32 *out)
@@ -97,6 +101,21 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<520;++i)command(&t,i&255,0);
     assert(d.tx==520 && d.rx==520 && m.rx_rearms==65);
     assert(!lk_wifi_dma_stop(&d) && !m.master && !d.active);close_model(&m);
+    /* Both ROM length conventions, short status-only bodies and DWORD padding.
+     * Run each across RX cache groups and ring wrap, not just the first event. */
+    for(unsigned mode=0;mode<8;++mode){init(&m,&io);m.inclusive=mode&1;m.compact=(mode>>1)&1;m.padding=(mode>>2)&1 ? 3:0;
+        assert(!lk_wifi_dma_start(&io,&d));
+        for(unsigned i=0;i<144;++i)command(&t,i&255,0);
+        assert(d.rx==144 && d.rx_done==144 && !d.rx_error);
+        assert(d.rx_bytes==32+(m.compact ? 9:12)+m.padding && d.rx_declared==(m.compact ? 9U:12U)+(m.inclusive ? 32U:0U));
+        assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    }
+    for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.no_last=mode==0;m.bad_type=mode==1;m.bad_declared=mode==2;
+        assert(!lk_wifi_dma_start(&io,&d));command(&t,1,-5);
+        assert(d.rx_done==1 && d.rx==0 && d.rx_error==(mode==0 ? 1U:(mode==1 ? 3U:4U)));
+        assert(d.rx_descriptor[0]==PA+0x24000 && d.rx_words[10]==2);
+        assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    }
     init(&m,&io);m.stale=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,9,0);assert(d.discarded==1 && d.rx==2);assert(!lk_wifi_dma_stop(&d));close_model(&m);
     for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.stall_tx=mode==0;m.stall_rx=mode==1;m.bad_rx=mode==2;
         assert(!lk_wifi_dma_start(&io,&d));command(&t,1,mode==2 ? -5:-3);assert(d.failed);
@@ -106,7 +125,7 @@ int main(int argc,char **argv)
     init(&m,&io);m.stuck=1;assert(lk_wifi_dma_start(&io,&d)==-3 && !m.enables && !m.master);close_model(&m);
     init(&m,&io);io.physical=0xfffffffffffff000ULL;assert(lk_wifi_dma_start(&io,&d)==-1 && !m.enables);io.physical=PA;io.cache_line=256;assert(lk_wifi_dma_start(&io,&d)==-1);close_model(&m);
     if(argc==2){FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long size=ftell(f);assert(size>0 && size<8*1024*1024);rewind(f);void *p=malloc(size);assert(p && fread(p,1,size,f)==(size_t)size);fclose(f);
-        struct lk_wifi_bundle b;assert(!lk_wifi_bundle_open(p,size,&b));init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));
+        struct lk_wifi_bundle b;assert(!lk_wifi_bundle_open(p,size,&b));init(&m,&io);m.inclusive=1;m.compact=1;m.padding=3;assert(!lk_wifi_dma_start(&io,&d));
         struct lk_wifi_download_io download={&t,exchange,ready,pause_us};struct lk_wifi_download status;unsigned char workspace[LK_WIFI_COMMAND_SIZE];
         assert(!lk_wifi_download(&download,&b,workspace,sizeof(workspace),&status));
         assert(status.stage==9 && status.bytes==1923424 && d.tx>900 && d.rx>=12);

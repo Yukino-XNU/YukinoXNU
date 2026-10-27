@@ -106,6 +106,11 @@ static void downloads(const struct lk_wifi_bundle *b)
 int main(int argc,char **argv)
 {
     rom_test();
+    unsigned char compact[12]={9,0,0,0xe0,4,17,0,0,2};unsigned status=99;
+    assert(!lk_wifi_init_result(compact,9,4,17,&status) && status==2);
+    status=99;assert(lk_wifi_init_result(compact,8,4,17,&status) && status==99);
+    compact[0]=12;assert(lk_wifi_init_result(compact,9,4,17,&status) && status==99);
+    assert(!lk_wifi_init_result(compact,12,4,17,&status) && status==2);
     unsigned char ram[80]={0},patch[164]={0};
     ram[0]=0xaa;put(ram+4+16,0x91c000);put(ram+4+20,4);ram[4+24]=0x21;
     ram[sizeof(ram)-36+2]=1;ram[sizeof(ram)-36+3]=2;

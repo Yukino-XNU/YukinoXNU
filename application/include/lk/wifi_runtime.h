@@ -12,6 +12,8 @@ struct lk_wifi_rom {unsigned stage;lk_u32 index,own,sync;};
 int lk_wifi_mt6639_rom_start(const struct lk_wifi_register_io *,struct lk_wifi_rom *);
 /* exchange must own/copy the TX packet until DMA completion, serialize command
  * traffic and return a single RXD-stripped init event (NULL for scatter).
+ * Normalize its byte count to exclude the stripped RXD; status-only results
+ * require nine bytes, not sizeof a padded/reserved host result structure.
  * CID0 firmware scatter uses RAW bytes, not a command TXD. event==NULL
  * unambiguously selects dedicated firmware ring16.
  * No virtual address is ever used as a device DMA address by this core. */
