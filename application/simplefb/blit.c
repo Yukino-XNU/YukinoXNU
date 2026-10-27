@@ -31,11 +31,19 @@ int lk_fb_blit(const struct lk_framebuffer *d,const struct lk_framebuffer *s,
         if(!reverse && !alpha){memcpy(out,in,(lk_u64)w*4);continue;}
         for(long long col=0;col<w;++col,in+=4,out+=4){
             unsigned a=alpha ? in[3]:255;
-            for(unsigned c=0;c<3;++c){
-                unsigned value=in[reverse ? 2-c:c]+((unsigned)out[c]*(255-a)+127)/255;
-                out[c]=(unsigned char)(value>255 ? 255:value);
+            if(a==255){
+                /* Opaque pixels never depend on the old destination. Keep
+                 * unaligned buffers valid and preserve channel/alpha rules. */
+                lk_u32 pixel;__builtin_memcpy(&pixel,in,4);
+                if(reverse)pixel=(pixel&0x0000ff00U)|((pixel&255U)<<16)|((pixel>>16)&255U);
+                pixel|=0xff000000U;__builtin_memcpy(out,&pixel,4);
+            }else{
+                for(unsigned c=0;c<3;++c){
+                    unsigned value=in[reverse ? 2-c:c]+((unsigned)out[c]*(255-a)+127)/255;
+                    out[c]=(unsigned char)(value>255 ? 255:value);
+                }
+                out[3]=255;
             }
-            out[3]=255;
         }
     }
     return 1;
@@ -67,11 +75,18 @@ int lk_fb_blit_scaled(const struct lk_framebuffer *d,const struct lk_framebuffer
             if(ix>=0 && ix<s->width){
                 const unsigned char *in=row+ix*4;
                 unsigned a=alpha ? in[3]:255;
-                for(unsigned c=0;c<3;++c){
-                    unsigned value=in[reverse ? 2-c:c]+((unsigned)out[c]*(255-a)+127)/255;
-                    out[c]=(unsigned char)(value>255 ? 255:value);
+                if(a==255){
+                    lk_u32 pixel;__builtin_memcpy(&pixel,in,4);
+                    if(reverse)pixel=(pixel&0x0000ff00U)|((pixel&255U)<<16)|((pixel>>16)&255U);
+                    pixel|=0xff000000U;__builtin_memcpy(out,&pixel,4);
+                }else{
+                    for(unsigned c=0;c<3;++c){
+                        unsigned value=in[reverse ? 2-c:c]+((unsigned)out[c]*(255-a)+127)/255;
+                        out[c]=(unsigned char)(value>255 ? 255:value);
+                    }
+                    out[3]=255;
                 }
-                out[3]=255;changed=1;
+                changed=1;
             }
             ix+=step;error+=fraction;
             if(error>=dw){++ix;error-=dw;}

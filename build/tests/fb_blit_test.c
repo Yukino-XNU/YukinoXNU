@@ -4,8 +4,42 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Independent scalar oracle: all alpha values, both channel orders, X/ARGB
+ * and unaligned/padded buffers. Opaque fast paths must remain pixel-exact. */
+static void all_alpha(void)
+{
+    unsigned char input[1+2*12],output[1+3*16+1];
+    for(unsigned sf=LK_PIXEL_XRGB8888;sf<=LK_PIXEL_ABGR8888;++sf)
+    for(unsigned df=LK_PIXEL_XRGB8888;df<=LK_PIXEL_XBGR8888;++df)
+    for(unsigned blend=0;blend<2;++blend)
+    for(unsigned alpha=0;alpha<256;++alpha){
+        memset(input,0xcd,sizeof(input));memset(output,97,sizeof(output));
+        for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x){
+            unsigned char *p=input+1+y*12+x*4;
+            p[0]=(unsigned char)(19+x*31);p[1]=(unsigned char)(37+y*47);p[2]=211;p[3]=(unsigned char)alpha;
+        }
+        struct lk_framebuffer src={(lk_uptr)(input+1),24,2,2,12,(enum lk_pixel_format)sf};
+        struct lk_framebuffer dst={(lk_uptr)(output+1),48,3,3,16,(enum lk_pixel_format)df};
+        assert(lk_fb_blit_scaled(&dst,&src,0,0,2,2,0,0,3,3,(int)blend)==1);
+        int reverse=(sf==LK_PIXEL_XBGR8888 || sf==LK_PIXEL_ABGR8888)!=(df==LK_PIXEL_XBGR8888);
+        unsigned a=blend && (sf==LK_PIXEL_ARGB8888 || sf==LK_PIXEL_ABGR8888) ? alpha:255;
+        for(unsigned y=0;y<3;++y)for(unsigned x=0;x<3;++x){
+            const unsigned char *in=input+1+(y*2/3)*12+(x*2/3)*4;
+            const unsigned char *out=output+1+y*16+x*4;
+            for(unsigned c=0;c<3;++c){
+                unsigned v=in[reverse ? 2-c:c]+(97*(255-a)+127)/255;
+                assert(out[c]==(v>255 ? 255:v));
+            }
+            assert(out[3]==255);
+        }
+        for(unsigned y=0;y<3;++y)for(unsigned x=12;x<16;++x)assert(output[1+y*16+x]==97);
+        assert(output[0]==97 && output[sizeof(output)-1]==97);
+    }
+}
+
 int main(void)
 {
+    all_alpha();
     unsigned char source[4*4*4],guarded[16+6*4*4+16];
     memset(guarded,0xee,sizeof(guarded));memset(source,0,sizeof(source));
     for(unsigned i=0;i<16;++i){source[i*4]=(unsigned char)(i+1);source[i*4+3]=255;}
