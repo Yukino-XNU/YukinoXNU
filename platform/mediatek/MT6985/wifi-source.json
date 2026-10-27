@@ -26,14 +26,14 @@
     "production MT6639 static register mapping",
     "Connac format2 RAM and V2 patch decoding and pinned firmware container",
     "normal ROM remapping/crypto/ownership startup (hardware verification pending)",
-    "checked init commands, ACK correlation and full patch/RAM download state machine (transport callback required)"
+    "checked init commands, ACK correlation and full patch/RAM download state machine (transport callback required)",
+    "native pinned DMA32 firmware queues, polled TX completion/RX ACK, 128-byte RX descriptor recycling groups (hardware pending)"
   ],
   "remaining": [
-    "verify actual MT6639 PCIe endpoint, ROM idle and DMA aperture on corot",
-    "WFDMA native DMA rings, completion/cache and IRQ ownership",
+    "validate native WFDMA descriptor/ACK/firmware-ready stages on physical corot",
     "per-device calibration/MAC/regulatory validation",
-    "association/security command/event and packet data path",
-    "native XNU ifnet and iOS wifid/IO80211 integration"
+    "station scan/auth/association and keys",
+    "ifnet packet input/output and IO80211/wifid user client"
   ],
   "firmware_variant_verified": false
 }

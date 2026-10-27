@@ -1,0 +1,117 @@
+#include <lk/wifi_dma.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#define BASE 0x7c024000U
+#define PA 0x48000000U
+struct model {
+    unsigned char *cpu,*device;lk_u32 regs[1024];lk_u64 now;
+    unsigned master,enables,rx_index,rx_rearms,expected_size;
+    unsigned char expected[LK_WIFI_COMMAND_SIZE];
+    int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
+};
+static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
+static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
+static void ack(struct model *m,const unsigned char *packet,int stale)
+{
+    unsigned n=m->rx_index,desc=m->regs[0x560/4]-PA+n*16;assert(desc+16<=LK_WIFI_DMA_BYTES);
+    unsigned char *r=m->device+desc;assert(!(le(r+4)&0x80000000U));
+    unsigned buf=le(r)-PA;assert(buf+4096<=LK_WIFI_DMA_BYTES);
+    unsigned char *p=m->device+buf;memset(p,0,44);p[32]=12;p[35]=0xe0;
+    p[36]=packet[36]==0x10 ? 4:(packet[36]==4 ? 3:1);p[37]=packet[39]-(stale ? 1:0);p[40]=packet[36]==0x10 ? 2:0;
+    put(r+4,0xc0000000U|((m->bad_rx ? 5000U:44U)<<16));
+    m->rx_index=(n+1)%128;m->regs[0x56c/4]=m->rx_index;
+}
+static int rd(void *ctx,lk_u32 addr,lk_u32 *out)
+{
+    struct model *m=ctx;
+    if(addr==0x7c0600f0){*out=3;return 0;}
+    assert(addr>=BASE && addr<BASE+0x1000 && !(addr&3));*out=m->regs[(addr-BASE)/4];
+    if(m->stuck && addr==BASE+0x208)*out|=10;
+    return 0;
+}
+static int wr(void *ctx,lk_u32 addr,lk_u32 value)
+{
+    struct model *m=ctx;assert(addr>=BASE && addr<BASE+0x1000 && !(addr&3));unsigned off=addr-BASE;
+    m->regs[off/4]=value;
+    if(off==0x20c){for(unsigned i=0;i<22;++i)m->regs[(0x30c+i*16)/4]=0;}
+    if(off==0x280){for(unsigned i=0;i<12;++i)m->regs[(0x50c+i*16)/4]=0;}
+    if((off==0x3f8 || off==0x408) && m->master){
+        assert(m->master && (m->regs[0x208/4]&5)==5);unsigned ring=(off-0x308)/16;
+        unsigned didx=m->regs[(off+4)/4];assert(value<16 && value==(didx+1)%16);
+        unsigned table=m->regs[(0x300+ring*16)/4]-PA;assert(table<0x2000);
+        unsigned char *desc=m->device+table+didx*16;lk_u32 flags=le(desc+4);
+        assert(!(flags&0x80000000U) && (flags&0x40000000U));unsigned length=(flags>>16)&0x3fff;
+        unsigned offset=le(desc)-PA;assert(offset+length<=LK_WIFI_DMA_BYTES && length==m->expected_size);
+        const unsigned char *packet=m->device+offset;assert(!memcmp(packet,m->expected,length));
+        if(!m->stall_tx){put(desc+4,flags|0x80000000U);m->regs[(off+4)/4]=value;
+            if(m->expect_reply && !m->stall_rx){if(m->stale)ack(m,packet,1);ack(m,packet,0);}
+        }
+    }
+    return 0;
+}
+static lk_u64 time_us(void *ctx){return ((struct model *)ctx)->now;}
+static void delay(void *ctx,unsigned us){((struct model *)ctx)->now+=us;}
+static int master(void *ctx,int enabled)
+{struct model *m=ctx;if(enabled){assert((m->regs[0x208/4]&5)==0);++m->enables;}m->master=enabled;return 0;}
+static void sync(void *ctx,unsigned off,unsigned n,int cpu)
+{
+    struct model *m=ctx;assert(off<=LK_WIFI_DMA_BYTES && n<=LK_WIFI_DMA_BYTES-off);
+    unsigned start=off&~127U,end=(off+n+127)&~127U;
+    if(cpu)memcpy(m->cpu+start,m->device+start,end-start);
+    else{
+        if(m->master && off>=0x2000 && off<0x2800){
+            assert(n==128 && !(off&127));++m->rx_rearms;
+            for(unsigned at=off;at<off+n;at+=16){assert(le(m->device+at+4)&0x80000000U);assert(le(m->cpu+at+4)==(4096U<<16));}
+        }
+        memcpy(m->device+start,m->cpu+start,end-start);
+    }
+}
+struct transfer {struct model *m;struct lk_wifi_dma *dma;};
+static int exchange(void *ctx,const void *packet,unsigned size,void *reply,unsigned cap,unsigned *got)
+{
+    struct transfer *t=ctx;assert(size<=sizeof(t->m->expected));memcpy(t->m->expected,packet,size);t->m->expected_size=size;t->m->expect_reply=reply!=0;
+    return lk_wifi_dma_exchange(t->dma,packet,size,reply,cap,got);
+}
+static int ready(void *ctx){(void)ctx;return 0;}
+static void pause_us(void *ctx,unsigned us){((struct transfer *)ctx)->m->now+=us;}
+static void init(struct model *m,struct lk_wifi_dma_io *io)
+{
+    memset(m,0,sizeof(*m));m->cpu=aligned_alloc(4096,LK_WIFI_DMA_BYTES);m->device=aligned_alloc(4096,LK_WIFI_DMA_BYTES);assert(m->cpu && m->device);
+    memset(m->cpu,0x55,LK_WIFI_DMA_BYTES);memset(m->device,0xaa,LK_WIFI_DMA_BYTES);
+    *io=(struct lk_wifi_dma_io){{m,rd,wr,time_us,delay},m,m->cpu,PA,LK_WIFI_DMA_BYTES,128,sync,master};
+}
+static void close_model(struct model *m){free(m->cpu);free(m->device);}
+static void command(struct transfer *t,unsigned seq,int expected)
+{
+    unsigned char packet[68],payload[4]={1},reply[64];unsigned bytes,got;
+    assert(!lk_wifi_init_packet(packet,sizeof(packet),0x10,seq,payload,4,&bytes));
+    int e=exchange(t,packet,bytes,reply,sizeof(reply),&got);assert(e==expected);
+    if(!e){unsigned status;assert(!lk_wifi_init_result(reply,got,4,seq,&status) && status==2);}
+}
+int main(int argc,char **argv)
+{
+    struct model m;struct lk_wifi_dma_io io;struct lk_wifi_dma d;struct transfer t={&m,&d};
+    init(&m,&io);assert(!lk_wifi_dma_start(&io,&d) && d.active && m.enables==1);
+    for(unsigned i=0;i<520;++i)command(&t,i&255,0);
+    assert(d.tx==520 && d.rx==520 && m.rx_rearms==65);
+    assert(!lk_wifi_dma_stop(&d) && !m.master && !d.active);close_model(&m);
+    init(&m,&io);m.stale=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,9,0);assert(d.discarded==1 && d.rx==2);assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.stall_tx=mode==0;m.stall_rx=mode==1;m.bad_rx=mode==2;
+        assert(!lk_wifi_dma_start(&io,&d));command(&t,1,mode==2 ? -5:-3);assert(d.failed);
+        unsigned previous=d.tx;command(&t,2,-1);assert(d.tx==previous);
+        assert(!lk_wifi_dma_stop(&d) && !m.master);close_model(&m);
+    }
+    init(&m,&io);m.stuck=1;assert(lk_wifi_dma_start(&io,&d)==-3 && !m.enables && !m.master);close_model(&m);
+    init(&m,&io);io.physical=0xfffffffffffff000ULL;assert(lk_wifi_dma_start(&io,&d)==-1 && !m.enables);io.physical=PA;io.cache_line=256;assert(lk_wifi_dma_start(&io,&d)==-1);close_model(&m);
+    if(argc==2){FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long size=ftell(f);assert(size>0 && size<8*1024*1024);rewind(f);void *p=malloc(size);assert(p && fread(p,1,size,f)==(size_t)size);fclose(f);
+        struct lk_wifi_bundle b;assert(!lk_wifi_bundle_open(p,size,&b));init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));
+        struct lk_wifi_download_io download={&t,exchange,ready,pause_us};struct lk_wifi_download status;unsigned char workspace[LK_WIFI_COMMAND_SIZE];
+        assert(!lk_wifi_download(&download,&b,workspace,sizeof(workspace),&status));
+        assert(status.stage==9 && status.bytes==1923424 && d.tx>900 && d.rx>=12);
+        printf("Real firmware through split CPU/device DMA views: TX=%u RX=%u bytes=%u\n",d.tx,d.rx,status.bytes);
+        assert(!lk_wifi_dma_stop(&d));close_model(&m);free(p);
+    }else assert(argc==1);
+    puts("WFDMA wrap, cache-line ownership, physical addresses, timeouts and DMA revocation passed");return 0;
+}

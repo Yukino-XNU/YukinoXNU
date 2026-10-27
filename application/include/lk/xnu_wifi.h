@@ -1,5 +1,11 @@
 #pragma once
 #include <lk/types.h>
-struct lk_wifi_probe {int error;unsigned stage,link,vendor,device,bar,size,sync,own,inherited,rom,power;};
-int yukino_wifi_board_probe(struct lk_wifi_probe *);
+struct lk_wifi_probe {
+    int error;unsigned stage,link,vendor,device,bar,size,sync,own,inherited,rom,power;
+    unsigned dma_stage,download_stage,commands,transferred,tx,rx,boot_test;
+    lk_u64 dma_physical;
+};
+struct lk_wifi_bundle;struct lk_wifi_register_io;
+int yukino_wifi_download_native(const struct lk_wifi_register_io *,int (*)(void *,int),void *,const struct lk_wifi_bundle *,struct lk_wifi_probe *);
+int yukino_wifi_board_probe(struct lk_wifi_probe *,const struct lk_wifi_bundle *);
 void yukino_ui_wifi(const char *);

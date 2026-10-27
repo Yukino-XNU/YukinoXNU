@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#pragma once
+#include <lk/wifi_runtime.h>
+#define LK_WIFI_DMA_BYTES 0x100000U
+#define LK_WIFI_TX_COUNT 16U
+#define LK_WIFI_RX_COUNT 128U
+/* All DMA memory is exclusively owned and pinned for the queue lifetime.
+ * sync(cpu=0) publishes CPU writes; sync(cpu=1) invalidates stale CPU lines.
+ * RX descriptors are returned in 128-byte groups, never a partial cache line.
+ * The current profile supports cache lines <=128 bytes and 32-bit DMA only. */
+struct lk_wifi_dma_io {
+    struct lk_wifi_register_io regs;
+    void *context,*memory;lk_u64 physical;unsigned bytes,cache_line;
+    void (*sync)(void *,unsigned,unsigned,int);
+    int (*bus_master)(void *,int);
+};
+struct lk_wifi_dma {
+    struct lk_wifi_dma_io io;
+    unsigned stage,active,failed,tx_head[2],rx_head,tx,rx,discarded;
+    lk_u32 glo,interrupts,last_descriptor,last_tx_ring;
+};
+int lk_wifi_dma_start(const struct lk_wifi_dma_io *,struct lk_wifi_dma *);
+int lk_wifi_dma_exchange(void *,const void *,unsigned,void *,unsigned,unsigned *);
+int lk_wifi_dma_stop(struct lk_wifi_dma *);

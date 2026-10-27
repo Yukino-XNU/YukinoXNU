@@ -33,16 +33,19 @@ class YukinoWiFiHardware:public IOService {
         self->setProperty("RAMRegions",ram.count,32);self->setProperty("PatchRegions",patch.count,32);
         IOLog("YukinoXNU: MT6639 firmware RAM regions=%u format=%u patch regions=%u (not downloaded)\n",ram.count,ram.format,patch.count);
         yukino_ui_wifi("WIFI: firmware checked; probing PCIe0 (network pending)");
-        s.error=yukino_wifi_board_probe(&s);
+        s.error=yukino_wifi_board_probe(&s,&bundle);
     done:
         self->setProperty("ProbeStage",s.stage,32);self->setProperty("ProbeError",(unsigned)s.error,32);
         self->setProperty("PCIVendor",s.vendor,32);self->setProperty("PCIDevice",s.device,32);
         self->setProperty("InheritedPowerPins",s.inherited,32);
         self->setProperty("LinkStatus",s.link,32);self->setProperty("FirmwareSyncRegister",s.sync,32);
-        self->setProperty("ROMCodeIndex",s.rom,32);self->setProperty("PowerPinState",s.power,32);
+        self->setProperty("ROMCodeIndex",s.rom,32);
+        self->setProperty("FirmwareBootTestPassed",s.boot_test!=0);
+        self->setProperty("NativeDMATransmits",s.tx,32);self->setProperty("NativeDMAReceives",s.rx,32);
+        self->setProperty("FirmwareBytesTransferred",s.transferred,32);self->setProperty("PowerPinState",s.power,32);
         char line[112];
-        snprintf(line,sizeof(line),"WIFI st=%u rc=%d P=%02x L=%x PCI=%04x:%04x ROM=%08x",s.stage,s.error,s.power,s.link,s.vendor,s.device,s.rom);
-        IOLog("YukinoXNU: %s; firmware DMA/network not active\n",line);yukino_ui_wifi(line);
+        snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u F=%u TX=%u RX=%u boot=%u",s.stage,s.error,s.dma_stage,s.download_stage,s.tx,s.rx,s.boot_test);
+        IOLog("YukinoXNU: %s; radio reset after bring-up, networking not active\n",line);yukino_ui_wifi(line);
         self->release();
     }
 public:

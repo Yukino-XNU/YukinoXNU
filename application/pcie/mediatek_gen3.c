@@ -89,3 +89,38 @@ restore:
     }
     return -4;
 }
+
+int lk_mtk_pcie_bus_master(const struct lk_pcie_io *io,int enable)
+{
+    lk_u32 command,root,cap;int error=-2;
+    if((enable!=0 && enable!=1) || valid(io,1,0,0,4))return -1;
+    if(!enable){
+        /* Revoke the endpoint before touching its upstream bridge. */
+        if(rd(io,4,2,&command) || wr(io,4,2,(command&~4U)|0x400))return -2;
+        if(lk_mtk_pcie_cfg_read(io,0,0,4,2,&root) ||
+           lk_mtk_pcie_cfg_write(io,0,0,4,2,(root&~4U)|0x400))return -2;
+        if(rd(io,4,2,&command) || lk_mtk_pcie_cfg_read(io,0,0,4,2,&root) || ((command|root)&4))return -2;
+        return 0;
+    }
+    if(rd(io,4,2,&command) || lk_mtk_pcie_cfg_read(io,0,0,4,2,&root) || rd(io,0x34,1,&cap))return -2;
+    lk_u64 seen=0;
+    for(unsigned n=0;cap && n<48;++n){
+        if(cap<0x40 || cap>0xfc || (cap&3) || (seen&(1ULL<<(cap/4))))goto revoke;
+        seen|=1ULL<<(cap/4);lk_u32 header,control;
+        if(rd(io,cap,2,&header))goto revoke;
+        if((header&255)==5 || (header&255)==0x11){
+            if(rd(io,cap+2,2,&control))goto revoke;
+            control=(header&255)==5 ? control&~1U:(control&~0x8000U)|0x4000U;
+            if(wr(io,cap+2,2,control))goto revoke;
+            lk_u32 check;if(rd(io,cap+2,2,&check) || check!=control)goto revoke;
+        }
+        cap=(header>>8)&255;
+    }
+    if(cap)goto revoke;
+    if(lk_mtk_pcie_cfg_write(io,0,0,4,2,root|0x406) || wr(io,4,2,command|0x406))goto revoke;
+    if(rd(io,4,2,&command) || lk_mtk_pcie_cfg_read(io,0,0,4,2,&root) ||
+       (command&0x406)!=0x406 || (root&0x406)!=0x406)goto revoke;
+    return 0;
+revoke:
+    (void)lk_mtk_pcie_bus_master(io,0);return error;
+}

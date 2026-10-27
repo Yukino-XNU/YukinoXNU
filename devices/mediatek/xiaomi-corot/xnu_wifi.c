@@ -1,4 +1,4 @@
-/* Native corot PCIe0/MT6639 diagnostic owner. No RF transmit or DMA enable. */
+/* Native corot PCIe0/MT6639 bring-up owner; no association or data TX. */
 #include <lk/xnu_wifi.h>
 #include <lk/wifi_runtime.h>
 #include <platform/pcie.h>
@@ -41,7 +41,8 @@ static int chip_write(void *context,lk_u32 chip,lk_u32 value)
     if(b->size<4 || lk_wifi_mt6639_bus_address(chip,4,&off) || off>b->size-4)return -1;
     write32(context,off,value);return 0;
 }
-int yukino_wifi_board_probe(struct lk_wifi_probe *s)
+static int master(void *ctx,int enable){return lk_mtk_pcie_bus_master(ctx,enable);}
+int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle *bundle)
 {
     DTEntry node;const void *p;unsigned n;lk_u64 regs[16];lk_u32 pins[3];
     if(!s)return -1;s->stage=3;
@@ -84,6 +85,10 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s)
         struct lk_wifi_rom rom={0};error=lk_wifi_mt6639_rom_start(&chip,&rom);
         s->stage=60+rom.stage;s->rom=rom.index;s->own=rom.own;s->sync=rom.sync;
         printf("YukinoXNU: WiFi ROM stage=%u rc=%d index=%x own=%x sync=%x\n",rom.stage,error,rom.index,rom.own,rom.sync);
+        if(!error){
+            if(ep.vendor!=0x14c3 || ep.device!=0x6639 || ep.bar_size<0x200000){error=-8;s->stage=69;}
+            else error=yukino_wifi_download_native(&chip,master,&io[6],bundle,s);
+        }
     }
 restore:
     {int cleanup=lk_wifi_power_end(&power);if(cleanup && !error)error=cleanup;}

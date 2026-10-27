@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Copyright (c) 2021 MediaTek Inc.
+ * MT6639 shipping gen4m WFDMA profile, verified against corot production
+ * mt6639WpdmaConfig/mt6639WfdmaManualPrefetch. Polled firmware queues only.
+ */
+#include <lk/wifi_dma.h>
+#define BASE 0x7c024000U
+#define TX_TABLE(q) ((q)*0x1000U)
+#define RX_TABLE 0x2000U
+#define TX_BUFFER(q,n) (0x4000U+(q)*0x10000U+(n)*0x1000U)
+#define RX_BUFFER(n) (0x24000U+(n)*0x1000U)
+static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
+static void put(unsigned char *p,lk_u32 v){for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(v>>(8*i));}
+static int rd(struct lk_wifi_dma *d,unsigned off,lk_u32 *v)
+{int e=d->io.regs.read32(d->io.regs.context,BASE+off,v);return e ? e:(*v==~0U ? -2:0);}
+static int wr(struct lk_wifi_dma *d,unsigned off,lk_u32 v)
+{return d->io.regs.write32(d->io.regs.context,BASE+off,v);}
+static unsigned char *mem(struct lk_wifi_dma *d,unsigned off){return (unsigned char *)d->io.memory+off;}
+static void sync(struct lk_wifi_dma *d,unsigned off,unsigned n,int cpu){d->io.sync(d->io.context,off,n,cpu);}
+static void pause_us(struct lk_wifi_dma *d,unsigned n){d->io.regs.delay_us(d->io.regs.context,n);}
+static lk_u64 now(struct lk_wifi_dma *d){return d->io.regs.time_us(d->io.regs.context);}
+static int idle(struct lk_wifi_dma *d)
+{
+    lk_u64 start=now(d);
+    for(unsigned i=0;i<10000;++i){int e=rd(d,0x208,&d->glo);if(e)return e;
+        if(!(d->glo&10))return 0;
+        if(now(d)-start>=100000)return -3;
+        pause_us(d,10);
+    }return -3;
+}
+int lk_wifi_dma_stop(struct lk_wifi_dma *d)
+{
+    if(!d || !d->io.bus_master)return -1;
+    int error=0,e;lk_u32 glo;
+    if(rd(d,0x208,&glo))error=-2;
+    else if(wr(d,0x204,0) || wr(d,0x208,glo&~5U) || idle(d))error=-3;
+    /* Always revoke PCI bus mastering, including timeout/disconnect. Caller
+     * must keep allocations pinned and reset the card if quiescence failed. */
+    e=d->io.bus_master(d->io.context,0);if(e)error=e;
+    d->active=0;return error;
+}
+int lk_wifi_dma_start(const struct lk_wifi_dma_io *io,struct lk_wifi_dma *d)
+{
+    if(!io || !d || !io->memory || io->bytes<LK_WIFI_DMA_BYTES || !io->physical ||
+       (io->physical&4095) || io->physical>0x100000000ULL-LK_WIFI_DMA_BYTES || ((lk_uptr)io->memory&127) ||
+       !io->cache_line || io->cache_line>128 || (io->cache_line&(io->cache_line-1)) ||
+       !io->sync || !io->bus_master || !io->regs.read32 || !io->regs.write32 || !io->regs.time_us || !io->regs.delay_us)return -1;
+    *d=(struct lk_wifi_dma){.io=*io,.stage=1};
+    if(io->bus_master(io->context,0))return -2;
+    d->stage=2;int e=lk_wifi_dma_stop(d);if(e)return e;
+    d->stage=3;
+    /* Own only a freshly reset device, with all other ring counts disabled. */
+    for(unsigned i=0;i<22;++i)if(wr(d,0x304+i*16,0))return -2;
+    for(unsigned i=0;i<12;++i)if(wr(d,0x504+i*16,0))return -2;
+    for(unsigned i=0;i<LK_WIFI_DMA_BYTES;++i)((unsigned char *)io->memory)[i]=0;
+    for(unsigned q=0;q<2;++q)for(unsigned i=0;i<LK_WIFI_TX_COUNT;++i)put(mem(d,TX_TABLE(q)+16*i+4),0x80000000U);
+    for(unsigned i=0;i<LK_WIFI_RX_COUNT;++i){unsigned char *p=mem(d,RX_TABLE+16*i);
+        put(p,(lk_u32)(io->physical+RX_BUFFER(i)));put(p+4,4096U<<16);}
+    sync(d,0,LK_WIFI_DMA_BYTES,0);
+    d->stage=4;
+    /* Exact prefetch allocations from production corot, including inactive
+     * rings. Counts remain zero for every ring we don't own. */
+    static const struct {unsigned off;lk_u32 value;} profile[]={
+        {0x690,8},{0x694,0x00800008},{0x698,0x01000008},{0x69c,0x01800004},
+        {0x6a0,0x01c00004},{0x6a4,0x02000004},{0x6a8,0x02400004},
+        {0x640,0x02800004},{0x600,0x02c00010},{0x604,0x03c00010},
+        {0x608,0x04c00004},{0x60c,0x05000004},{0x620,0x05400010},
+        {0x624,0x06400010},{0x628,0x07400004},{0x638,0x07800004},{0x63c,0x07c00004},
+        {0x298,0xff0},{0x29c,0x1ffff},{0x2b4,0x9c800404},{0x2b8,0x44}};
+    for(unsigned i=0;i<sizeof(profile)/sizeof(profile[0]);++i)if(wr(d,profile[i].off,profile[i].value))return -2;
+    if(wr(d,0x20c,~0U) || wr(d,0x280,~0U))return -2;
+    for(unsigned q=0;q<2;++q){unsigned off=0x300+(15+q)*16;
+        if(wr(d,off,(lk_u32)(io->physical+TX_TABLE(q))) || wr(d,off+4,LK_WIFI_TX_COUNT) || wr(d,off+8,0))return -2;
+        lk_u32 index;if(rd(d,off+12,&index) || index)return -4;
+    }
+    if(wr(d,0x560,(lk_u32)(io->physical+RX_TABLE)) || wr(d,0x564,LK_WIFI_RX_COUNT) || wr(d,0x568,LK_WIFI_RX_COUNT-1))return -2;
+    lk_u32 index;if(rd(d,0x56c,&index) || index)return -4;
+    d->stage=5;
+    /* Byte order/burst/writeback/clock flags from production. Firmware scatter
+     * bypasses the data scheduler; no data queues or RF frames are submitted. */
+    lk_u32 cfg=0x5030ba70U;
+    if(wr(d,0x204,0) || wr(d,0x208,cfg))return -2;
+    d->stage=6;
+    if(io->bus_master(io->context,1)){(void)io->bus_master(io->context,0);return -2;}
+    d->active=1;
+    if(wr(d,0x208,cfg|5) || rd(d,0x208,&d->glo) || (d->glo&5)!=5){(void)lk_wifi_dma_stop(d);return -2;}
+    d->stage=7;return 0;
+}
+static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *size,unsigned seq)
+{
+    unsigned n=d->rx_head,desc=RX_TABLE+16*n;
+    sync(d,desc,16,1);lk_u32 flags=le(mem(d,desc+4));d->last_descriptor=flags;
+    if(!(flags&0x80000000U))return 1;
+    unsigned bytes=(flags>>16)&0x3fff;
+    if(!(flags&0x40000000U) || bytes<44 || bytes>4096)return -5;
+    unsigned buffer=RX_BUFFER(n);sync(d,buffer,4096,1);
+    const unsigned char *p=mem(d,buffer+32);unsigned length=p[0]|(unsigned)p[1]<<8;
+    if(length<12 || length>bytes-32 || p[2]!=0 || p[3]!=0xe0)return -5;
+    int match=p[5]==seq;
+    if(match){if(length>capacity)return -6;
+        for(unsigned i=0;i<length;++i)((unsigned char *)event)[i]=p[i];
+        *size=length;
+    }else ++d->discarded;
+    ++d->rx;d->rx_head=(n+1)%LK_WIFI_RX_COUNT;
+    /* All eight descriptors in this 128B group have completed. Device cannot
+     * revisit them until CIDX is published after the entire group is clean. */
+    if(!(d->rx_head&7)){
+        unsigned first=n&~7U;sync(d,RX_TABLE+first*16,128,1);
+        for(unsigned i=first;i<first+8;++i){unsigned char *r=mem(d,RX_TABLE+i*16);
+            put(r+4,4096U<<16);put(r+8,0);put(r+12,0);}
+        sync(d,RX_TABLE+first*16,128,0);
+        if(wr(d,0x568,n))return -2;
+    }
+    return match ? 0:1;
+}
+int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
+{
+    struct lk_wifi_dma *d=context;
+    if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<12 || bytes<64)) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
+    *received=0;const unsigned char *p=packet;unsigned q=event ? 0:1,n=d->tx_head[q],buffer=TX_BUFFER(q,n),desc=TX_TABLE(q)+16*n;
+    d->stage=10;d->last_tx_ring=15+q;
+    for(unsigned i=0;i<bytes;++i)mem(d,buffer)[i]=p[i];
+    sync(d,buffer,bytes,0);
+    put(mem(d,desc),(lk_u32)(d->io.physical+buffer));put(mem(d,desc+4),(bytes<<16)|0x40000000U);
+    put(mem(d,desc+8),0);put(mem(d,desc+12),0);sync(d,desc,16,0);
+    unsigned next=(n+1)%LK_WIFI_TX_COUNT;
+    int error=wr(d,0x308+(15+q)*16,next);if(error)goto failed;
+    d->stage=11;lk_u64 start=now(d);
+    for(unsigned count=0;;++count){
+        sync(d,desc,16,1);d->last_descriptor=le(mem(d,desc+4));
+        if(d->last_descriptor&0x80000000U)break;
+        if(count>=20000 || now(d)-start>=1000000){error=-3;goto failed;}
+        pause_us(d,50);
+    }
+    ++d->tx;d->tx_head[q]=next;
+    if(!event)return 0;
+    d->stage=12;start=now(d);
+    for(unsigned count=0;count<20000 && now(d)-start<1000000;++count){
+        error=receive(d,event,capacity,received,p[39]);if(!error){d->stage=14;return 0;}
+        if(error!=1)goto failed;
+        pause_us(d,50);
+    }
+    error=-3;
+failed:
+    d->failed=1;(void)rd(d,0x208,&d->glo);(void)rd(d,0x200,&d->interrupts);return error;
+}

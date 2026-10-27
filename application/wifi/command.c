@@ -9,7 +9,15 @@ static void le32(unsigned char *p,lk_u32 v){for(unsigned i=0;i<4;++i)p[i]=(unsig
 int lk_wifi_init_packet(void *output,unsigned capacity,unsigned cid,unsigned seq,const void *payload,unsigned size,unsigned *used)
 {
     if(!output || !used || cid>255 || seq>255 || size>LK_WIFI_SCATTER_SIZE ||
-       capacity<64+size || (size && !payload))return -1;
+       (size && !payload))return -1;
+    /* Shipping Connac3 PCIe ring16 consumes raw scatter bytes. The vendor's
+     * asicConnac3xFillInitCmdTxd explicitly skips TXD for ucCID==0. */
+    if(!cid){
+        if(!size || capacity<size)return -1;
+        for(unsigned i=0;i<size;++i)((unsigned char *)output)[i]=((const unsigned char *)payload)[i];
+        *used=size;return 0;
+    }
+    if(capacity<64+size)return -1;
     unsigned char *p=output;for(unsigned i=0;i<64;++i)p[i]=0;
     le32(p,(64+size)|((cid ? 2U:3U)<<23));le32(p+4,1U<<14);
     p[32]=(unsigned char)(32+size);p[33]=(unsigned char)((32+size)>>8);
@@ -27,7 +35,7 @@ int lk_wifi_init_result(const void *bytes,unsigned size,unsigned eid,unsigned se
 struct download {const struct lk_wifi_download_io *io;unsigned char *packet;unsigned capacity;struct lk_wifi_download *s;};
 static int send(struct download *d,unsigned cid,const void *body,unsigned bytes,unsigned event)
 {
-    struct lk_wifi_download *s=d->s;unsigned seq=(s->sequence+1)&255,used=0,n=0;unsigned char response[64];
+    struct lk_wifi_download *s=d->s;unsigned seq=cid ? (s->sequence+1)&255:s->sequence,used=0,n=0;unsigned char response[64];
     int e=lk_wifi_init_packet(d->packet,d->capacity,cid,seq,body,bytes,&used);if(e)return e;
     s->sequence=seq;s->status=~0U;++s->commands;
     e=d->io->exchange(d->io->context,d->packet,used,event ? response:0,event ? sizeof(response):0,&n);

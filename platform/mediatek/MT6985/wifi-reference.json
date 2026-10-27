@@ -19,7 +19,10 @@
     "include/nic/nic_txd_v3.h": "61f47d56a202c46bb1b28ab741b160809b9e4d2854080778cd0a6302a3278d22",
     "os/linux/hif/common/include/hif_pdma.h": "4eb41706b5cd079c4798fe71589d4d47f2f813bd05ec05c54a9bc1f9df3e7b41",
     "include/chips/coda/mt6639/wf_wfdma_host_dma0.h": "61ec7d483fd0f9008c9848e61acc540b181b61dba56ce57219a1a0c52434a7db",
-    "include/chips/coda/mt6639/wf_wfdma_ext_wrap_csr.h": "3cfb0e049ed87368dc4f846a8a3e1a8e5c8f872430702fb2bc21427e4f0f9fe5"
+    "include/chips/coda/mt6639/wf_wfdma_ext_wrap_csr.h": "3cfb0e049ed87368dc4f846a8a3e1a8e5c8f872430702fb2bc21427e4f0f9fe5",
+    "os/linux/hif/common/kal_pdma.c": "01829f56ec675abdb0bec6939732a26677f9c6aa5f7f6b8aba8493f69a482bdb",
+    "os/linux/hif/common/hal_pdma.c": "70d979efe6b3fd6734251da0dd8465778ab6bd80747a186b743489001817b8c6",
+    "common/wlan_lib.c": "68530340639238f0e29a40e498246687f1d5c8aa8d782504fb1e386ac25af907"
   },
   "prefix": "vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/"
 }

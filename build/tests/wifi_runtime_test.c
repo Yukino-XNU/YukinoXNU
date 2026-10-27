@@ -44,11 +44,13 @@ struct transport {
 };
 static int exchange(void *ctx,const void *packet,unsigned size,void *event,unsigned cap,unsigned *event_size)
 {
-    struct transport *t=ctx;const unsigned char *p=packet;unsigned cid=p[36],seq=p[39];++t->calls;
-    assert(size>=64 && size<=LK_WIFI_COMMAND_SIZE && (le(p)&0xffff)==size);
-    assert(((le(p)>>23)&3)==(cid ? 2:3) && le(p+4)==(1U<<14));
-    assert((p[32]|(unsigned)p[33]<<8)==size-32 && p[37]==0xa0 && !p[34] && !p[35]);
-    assert(seq==((t->seq+1)&255));t->seq=seq;
+    struct transport *t=ctx;const unsigned char *p=packet;unsigned cid=event ? p[36]:0,seq=event ? p[39]:t->seq;++t->calls;
+    if(event){
+        assert(size>=64 && size<=LK_WIFI_COMMAND_SIZE && (le(p)&0xffff)==size);
+        assert(((le(p)>>23)&3)==2 && le(p+4)==(1U<<14));
+        assert((p[32]|(unsigned)p[33]<<8)==size-32 && p[37]==0xa0 && !p[34] && !p[35]);
+        assert(seq==((t->seq+1)&255));t->seq=seq;
+    }else assert(size>0 && size<=LK_WIFI_SCATTER_SIZE);
     if(t->fail)return -11;
     unsigned eid=1,status=t->device_error ? 3:0;
     if(cid==0x10){assert(size==68 && le(p+64)==1);eid=4;
@@ -65,7 +67,7 @@ static int exchange(void *ctx,const void *packet,unsigned size,void *event,unsig
         assert(!event && !cap && t->received<t->total);
         const struct lk_wifi_file *f=(t->patch_skipped ? &t->bundle.files[0]:&t->bundle.files[1]);
         unsigned n=t->total-t->received;if(n>LK_WIFI_SCATTER_SIZE)n=LK_WIFI_SCATTER_SIZE;
-        assert(size==64+n && !memcmp(p+64,(const unsigned char *)f->data+t->at+t->received,n));
+        assert(size==n && !memcmp(p,(const unsigned char *)f->data+t->at+t->received,n));
         t->received+=n;
         if(t->received==t->total){t->received=0;++t->region;}
     }else if(cid==7){assert(t->region==t->patch.count && size==68 && !le(p+64));t->patch_skipped=1;t->region=0;

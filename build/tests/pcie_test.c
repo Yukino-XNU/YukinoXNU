@@ -72,6 +72,13 @@ int main(void)
     assert(ep.vendor==0x14c3 && ep.device==0x6639 && ep.bar_size==0x200000 && ep.stage==4);
     assert(m.endpoint[4]==0x30000004 && m.endpoint[5]==0 && (m.endpoint[1]&0xffff)==2);
     assert(m.root[8]==0x30103000 && !(m.root[1]&4));
+    m.endpoint[0x34/4]=0x40;m.endpoint[0x40/4]=0x00815005;m.endpoint[0x50/4]=0x80000011;
+    assert(!lk_mtk_pcie_bus_master(&b.mac,1) && (m.endpoint[1]&0x406)==0x406 && (m.root[1]&0x406)==0x406);
+    assert(m.endpoint[0x40/4]==0x00805005 && m.endpoint[0x50/4]==0x40000011);
+    assert((m.endpoint[1]>>16)==0xabcd);
+    assert(!lk_mtk_pcie_bus_master(&b.mac,0) && !(m.endpoint[1]&4) && !(m.root[1]&4));
+    m.endpoint[0x40/4]=0x00014005; /* cyclic capability must not enable DMA */
+    assert(lk_mtk_pcie_bus_master(&b.mac,1) && !(m.endpoint[1]&4) && !(m.root[1]&4));
     m.endpoint[1]|=4;writes=m.cfg_writes;
     assert(lk_mtk_pcie_endpoint(&b.mac,0x30000000,0x03c00000,&ep) && m.cfg_writes==writes);
     init(&m,banks,&b);m.regs[6][0x154/4]=0x100;m.bad_bar=1;
