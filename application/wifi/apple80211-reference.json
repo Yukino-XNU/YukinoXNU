@@ -18,6 +18,15 @@
     "service_class": "IO80211Interface",
     "role_property": "IO80211InterfaceRole",
     "role_value": "Infrastructure",
-    "service_open_failure_falls_back_to_ioctl": true
+    "service_open_failure_falls_back_to_ioctl": true,
+    "media_ioctl": "0xc02c6938",
+    "media_request_bytes": 44,
+    "media_pointer_offset": 36,
+    "media_type_mask": "0xe0",
+    "media_ieee80211": "0x80",
+    "daemon_device_tree_names": [
+      "wlan",
+      "marconi-wifi"
+    ]
   }
 }

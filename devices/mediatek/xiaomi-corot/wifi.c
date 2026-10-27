@@ -72,7 +72,9 @@ int lk_device_xnu_wifi(struct lk_adt_writer *w,const struct lk_xnu_environment *
     /* Captured wf_rst_on, connsys-pin-pmic-en-set, ext32k-en-set. */
     const lk_u32 pins[]={239,241,159};
     lk_uptr begin=(lk_uptr)__wifi_payload_start,end=(lk_uptr)__wifi_payload_end;
-    return lk_adt_begin(w,"yukino-wifi") || lk_adt_string(w,"compatible","xiaomi,corot-mt6639") ||
+    /* iOS wifid's original _LimitLoadToDeviceTree requires the wlan node.
+     * This describes our real MT6639, with no imported Apple register map. */
+    return lk_adt_begin(w,"wlan") || lk_adt_string(w,"compatible","xiaomi,corot-mt6639") ||
         lk_adt_property(w,"registers",banks,sizeof(banks)) || lk_adt_property(w,"pins",pins,sizeof(pins)) ||
         (end>begin && lk_adt_u64_pair(w,"firmware",begin,end-begin)) || lk_adt_end(w);
 }

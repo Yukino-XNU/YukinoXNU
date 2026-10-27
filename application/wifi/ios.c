@@ -33,3 +33,20 @@ int lk_wifi_ios_power(const void *input,unsigned size,unsigned *enabled)
     for(unsigned i=1;i<4;++i)if(get(p+8+i*4)!=(i<radios ? power:0))return 22;
     *enabled=get(p+8);return 0;
 }
+unsigned lk_wifi_ios_media_size(lk_u64 command)
+{
+    unsigned size=(unsigned)(command>>16)&0x1fff;
+    unsigned low=(unsigned)command&0xffff;
+    return command>>32 || (command&0xe0000000U)!=0xc0000000U ||
+        (low!=0x6938 && low!=0x6948) || (size!=40 && size!=44 && size!=48) ? 0:size;
+}
+int lk_wifi_ios_media(void *request,unsigned size,lk_u64 *address,unsigned *copy_bytes)
+{
+    if(!request || !address || !copy_bytes || (size!=40 && size!=44 && size!=48))return 22;
+    unsigned char *p=request;unsigned count=get(p+32);
+    if(count>0x7fffffffU)return 22;
+    unsigned offset=size==48 ? 40:36;
+    lk_u64 pointer=get(p+offset);if(size!=40)pointer|=(lk_u64)get(p+offset+4)<<32;
+    put(p+16,0x80);put(p+20,0);put(p+24,1);put(p+28,0x80);put(p+32,1);
+    *address=pointer;*copy_bytes=pointer && count ? 4:0;return 0;
+}

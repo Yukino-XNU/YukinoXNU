@@ -84,7 +84,7 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
 {
     DTEntry node;const void *p;unsigned n;lk_u64 regs[16];lk_u32 pins[3];
     if(!s)return -1;s->stage=3;
-    if(SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess ||
+    if(SecureDTLookupEntry(NULL,"/wlan",&node)!=kSuccess ||
        SecureDTGetProperty(node,"compatible",&p,&n)!=kSuccess || n!=sizeof("xiaomi,corot-mt6639") ||
        memcmp(p,"xiaomi,corot-mt6639",n))return -1;
     if(SecureDTGetProperty(node,"registers",&p,&n)!=kSuccess || n!=sizeof(regs))return -1;

@@ -55,9 +55,22 @@ static int result(unsigned type,bool set,int error)
     net.status.last_type=type;net.status.last_error=error;
     IOLockUnlock(net.lock);return error;
 }
+static errno_t media(void *data,unsigned size)
+{
+    lk_u64 address;unsigned count;
+    int error=lk_wifi_ios_media(data,size,&address,&count);
+    if(!error && count){
+        if(address>=MACH_VM_MAX_ADDRESS || count>MACH_VM_MAX_ADDRESS-address)error=EFAULT;
+        else {const unsigned word=0x80;error=copyout(&word,(user_addr_t)address,count);}
+    }
+    if(net.lock){IOLockLock(net.lock);++net.status.media;IOLockUnlock(net.lock);}
+    return error;
+}
 static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
 {
     if(!data && cmd!=SIOCSIFFLAGS)return EINVAL;
+    unsigned media_size=lk_wifi_ios_media_size(cmd);
+    if(media_size)return media(data,media_size);
     if(cmd==SIOCSIFFLAGS)return 0;
     if(cmd==SIOCSIFMTU){unsigned mtu=((ifreq *)data)->ifr_mtu;
         return mtu>=576 && mtu<=1500 ? ifnet_set_mtu(interface,mtu):EINVAL;}
@@ -188,9 +201,19 @@ extern "C" int yukino_wifi_network_selftest(void)
         if(!pass){old_error=set_error;if(set_error!=EINVAL)error=EINVAL;}
         else if(set_error || ifnet_addrlen(interface)!=6 || ifnet_hdrlen(interface)!=14 ||
                 ifnet_lladdr_copy_bytes(interface,actual,6) || memcmp(actual,mac,6))error=EINVAL;
+        if(pass && !error){
+            const unsigned sizes[]={40,44,48};
+            for(unsigned size:sizes){
+                unsigned char request[48]={};
+                unsigned long cmd=0xc0006938UL|((unsigned long)size<<16);
+                int e=ifnet_ioctl(interface,0,cmd,request);
+                if(e || request[16]!=0x80 || request[24]!=1 || request[28]!=0x80 || request[32]!=1)error=EINVAL;
+            }
+        }
         ifnet_detach(interface);if(error)return error;
     }
     IOLog("YukinoXNU: WiFi BSD selftest PASS old_rc=%d MAC/header=6/14 (no radio)\n",old_error);
+    IOLog("YukinoXNU: WiFi media discovery PASS iOS44 native40/48; IEEE80211 link inactive\n");
     return 0;
 }
 extern "C" int yukino_wifi_network_request(unsigned *enabled)

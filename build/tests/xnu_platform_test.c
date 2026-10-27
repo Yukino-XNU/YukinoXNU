@@ -58,10 +58,10 @@ static void platform_handoff(const struct lk_fdt *tree)
     assert(length==sizeof("xiaomi,corot-keys") && !memcmp(value,"xiaomi,corot-keys",length));
     assert(!lk_adt_lookup(data,size,"/yukino-buttons","pmif-reg",&value,&length) && length==16);
     assert(lk_read_le64(value)==0x1c804000);
-    assert(!lk_adt_lookup(data,size,"/yukino-wifi","registers",&value,&length));
+    assert(!lk_adt_lookup(data,size,"/wlan","registers",&value,&length));
     assert(length==128 && lk_read_le64(value)==0x1c001000 &&
            lk_read_le64((const unsigned char *)value+96)==0x112f0000);
-    assert(!lk_adt_lookup(data,size,"/yukino-wifi","pins",&value,&length));
+    assert(!lk_adt_lookup(data,size,"/wlan","pins",&value,&length));
     assert(length==12 && lk_read_le32(value)==239 && lk_read_le32((const unsigned char *)value+4)==241);
     puts("Captured FDT -> XNU firmware entropy/display/storage/input ADT passed; no MMIO");
 }

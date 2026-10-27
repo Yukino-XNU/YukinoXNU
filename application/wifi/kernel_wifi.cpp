@@ -41,7 +41,7 @@ class YukinoWiFiHardware:public IOService {
         struct lk_wifi_probe s={};DTEntry node;const void *value;unsigned length;
         struct lk_wifi_bundle bundle;struct lk_wifi_image ram,patch;
         s.stage=1;s.error=-1;s.cancel_context=self;s.cancelled=cancelled;
-        if(SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess ||
+        if(SecureDTLookupEntry(NULL,"/wlan",&node)!=kSuccess ||
            SecureDTGetProperty(node,"firmware",&value,&length)!=kSuccess || length!=16)goto done;
         {lk_u64 r[2];memcpy(r,value,16);
             if(r[0]<0x40000000 || r[0]>=0x80000000 || r[1]<128 || r[1]>8*1024*1024 || r[1]>0x80000000-r[0])goto done;
@@ -136,8 +136,8 @@ class YukinoWiFiHardware:public IOService {
                     self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
                     lk_wifi_network_status status;yukino_wifi_network_status(&status);
                     if(status.stage==4){
-                        snprintf(line,sizeof(line),"WIFI iOS N=%u GET=%u SET=%u last=%u/%d; station pending",
-                            status.stage,status.gets,status.sets,status.last_type,status.last_error);yukino_ui_wifi(line);
+                        snprintf(line,sizeof(line),"WIFI iOS N=%u M=%u GET=%u SET=%u last=%u/%d; station pending",
+                            status.stage,status.media,status.gets,status.sets,status.last_type,status.last_error);yukino_ui_wifi(line);
                     }
                 }
                 IOSleep(20);
@@ -155,7 +155,7 @@ public:
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
         running=0;workerDone=1;int enabled=0;DTEntry node;
         if(!PE_parse_boot_argn("yukino-wifi-probe",&enabled,sizeof(enabled)) || enabled!=1 ||
-           SecureDTLookupEntry(NULL,"/yukino-wifi",&node)!=kSuccess || !IOService::start(provider))return false;
+           SecureDTLookupEntry(NULL,"/wlan",&node)!=kSuccess || !IOService::start(provider))return false;
         if(!OSCompareAndSwap(0,1,&wifiClaimed))return false;
         setName("YukinoWiFiHardware");setProperty("WiFiNetworkingReady",false);
         /* Power-plane attachment is deferred to the worker after boot matching. */
