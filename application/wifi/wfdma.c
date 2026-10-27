@@ -103,7 +103,7 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
      * never use that untrusted length as a copy or cache-maintenance size. */
     for(unsigned i=0;i<16;++i)d->rx_words[i]=le(mem(d,buffer+i*4));
     const unsigned char *p=mem(d,buffer+32);
-    unsigned declared=0;int match=0,frame=0;d->rx_declared=0;
+    unsigned declared=0;int match=0;d->rx_declared=0;
     if(!(flags&0x40000000U)){d->rx_error=1;return -5;}
     /* Runtime first classifies the outer RXD; ROM has its own wire layout. */
     if(kind){
@@ -112,14 +112,6 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
         if(total<4 || total>bytes || bytes-total>3){d->rx_error=5;return -5;}
         /* Event ring also carries other RX packet classes. Classify the RXD
          * before reading an event header, as the production receive path does. */
-        /* The same MCU RX queue carries SW_FRAME management packets. They
-         * have a complete RXD, not a12-byte event header. Preserve them for
-         * the scan owner instead of counting/discarding every beacon. */
-        if(kind==2 && ((rxd>>16&0x380fU)==0x3801U || (rxd>>27)==2)){
-            if(total>capacity)return -6;
-            for(unsigned i=0;i<total;++i)((unsigned char *)event)[i]=mem(d,buffer)[i];
-            *size=total;match=1;frame=1;goto consumed;
-        }
         if(!lk_wifi_runtime_event_type(rxd>>16))goto consumed;
     }
     /* Runtime event header12 versus ROM header8 plus one status byte. */
@@ -157,7 +149,7 @@ consumed:
         sync(d,RX_TABLE+first*16,128,0);
         if(wr(d,0x568,n))return -2;
     }
-    return frame ? 3:match ? 0:(kind ? 2:1);
+    return match ? 0:(kind ? 2:1);
 }
 static int exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received,unsigned kind)
 {

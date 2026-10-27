@@ -12,7 +12,6 @@ struct lk_wifi_probe {
     int nvram_error;unsigned nvram_stage,nvram_dirty,nvram_submitted;
     unsigned control_ready,device_active,control_sequence;
     unsigned scan_active,scan_sequence,scan_channels,scan_received,scan_done;
-    unsigned scan_raw,scan_rejected,scan_firmware_beacons,scan_firmware_state;
     int scan_error;
     lk_u32 command_status;
     void *cancel_context;
