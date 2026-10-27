@@ -130,14 +130,19 @@ class YukinoWiFiHardware:public IOService {
                     yukino_wifi_network_complete(e,enabled);
                     if(e){s.error=e;break;}
                 }
+                if(yukino_wifi_network_scan_request()){
+                    int e=yukino_wifi_runtime_scan(&s);
+                    if(e)yukino_wifi_network_scan_complete(e,0,0);
+                }
                 int e=yukino_wifi_runtime_poll(&s);
                 if(e){s.error=e;break;}
                 if(++ticks==250){
                     self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
                     lk_wifi_network_status status;yukino_wifi_network_status(&status);
                     if(status.stage==4){
-                        snprintf(line,sizeof(line),"WIFI iOS N=%u M=%u GET=%u SET=%u last=%u/%d; station pending",
-                            status.stage,status.media,status.gets,status.sets,status.last_type,status.last_error);yukino_ui_wifi(line);
+                        snprintf(line,sizeof(line),"WIFI GET=%u SET=%u scan=%u/%u BSS=%u err=%d last=%u/%d",
+                            status.gets,status.sets,status.scans,status.scan_done,status.results,status.scan_error,
+                            status.last_type,status.last_error);yukino_ui_wifi(line);
                     }
                 }
                 IOSleep(20);

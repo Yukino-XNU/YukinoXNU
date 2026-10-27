@@ -6,12 +6,14 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
+#include <IOKit/IODeviceTreeSupport.h>
 extern "C" {
 #include <sys/param.h>
 #include <sys/errno.h>
 #include <sys/mbuf.h>
 #include <sys/systm.h>
 #include <sys/sockio.h>
+#include <sys/kern_event.h>
 #include <net/if.h>
 #include <net/if_ether.h>
 #include <net/if_types.h>
@@ -22,6 +24,7 @@ extern "C" {
 #include <mach/vm_param.h>
 #include <lk/xnu_wifi.h>
 #include <lk/wifi_ios.h>
+#include <lk/wifi_scan.h>
 }
 static_assert(sizeof(lk_wifi_ios_request)==40,"iOS16 ioctl size");
 static_assert(__builtin_offsetof(lk_wifi_ios_request,data)==32,"iOS16 user pointer");
@@ -41,9 +44,47 @@ static struct {
     int error;
     unsigned char mac[6];
     char name[16];
-    unsigned logged;
+    unsigned logged[2][8];
+    bool scan_pending,scan_busy;
+    unsigned scan_count,scan_cursor,scan_generation,ssid_bytes;
+    unsigned char ssid[32],bssid[6],channels[32];
+    lk_wifi_bss bss[LK_WIFI_SCAN_MAX];
     lk_wifi_network_status status;
 } net;
+/* Requests include a 5456-byte scan buffer. Keep it off the 16KB kernel
+ * stack and free it on every early return, including interrupted power waits. */
+struct RequestBuffer {
+    void *data;unsigned size;
+    RequestBuffer(unsigned n):data(IOMalloc(n)),size(n){}
+    ~RequestBuffer(){if(data)IOFree(data,size);}
+};
+static unsigned get32(const unsigned char *p){return p[0]|(unsigned)p[1]<<8|(unsigned)p[2]<<16|(unsigned)p[3]<<24;}
+static void event(unsigned code)
+{
+    struct kev_msg message={};
+    /* Original iOS __openEventSocket filter: vendor1/class6/subclass1.
+     * __eventRead consumes a 16-byte interface name after the24-byte header. */
+    char name[16];strlcpy(name,net.name,sizeof(name));
+    message.vendor_code=1;message.kev_class=6;message.kev_subclass=1;message.event_code=code;
+    message.dv[0].data_ptr=name;message.dv[0].data_length=sizeof(name);
+    int e=kev_post_msg(&message);
+    if(e)IOLog("YukinoXNU: Apple80211 event=%u rc=%d\n",code,e);
+}
+extern "C" void yukino_wifi_publish_mac(const unsigned char *mac)
+{
+    unsigned any=0;if(!mac || (mac[0]&1))return;
+    for(unsigned i=0;i<6;++i)any|=mac[i];if(!any)return;
+    /* MobileGestalt20H392 probes chosen/mac-address-wifi0, then the
+     * wlan DT node's local-mac-address. Publish the actual nvdata identity. */
+    OSData *value=OSData::withBytes(mac,6);if(!value)return;
+    const char *paths[]={"/chosen","/wlan"};
+    const char *keys[]={"mac-address-wifi0","local-mac-address"};
+    for(unsigned i=0;i<2;++i){
+        IORegistryEntry *entry=IORegistryEntry::fromPath(paths[i],gIODTPlane);
+        if(entry){entry->setProperty(keys[i],value);entry->release();}
+    }
+    value->release();
+}
 static errno_t output(ifnet_t,mbuf_t packet)
 {
     /* Never leak or DMA a packet before an associated data path exists. */
@@ -78,20 +119,61 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
         return mtu>=576 && mtu<=1500 ? ifnet_set_mtu(interface,mtu):EINVAL;}
     if(cmd!=LK_WIFI_IOS_GET && cmd!=LK_WIFI_IOS_SET)return EOPNOTSUPP;
     lk_wifi_ios_request r;memcpy(&r,data,sizeof(r));
-    if(strncmp(r.name,net.name,sizeof(r.name)) || !r.data || r.length>LK_WIFI_IOS_DATA_MAX ||
+    if(strncmp(r.name,net.name,sizeof(r.name)) || !r.data || !r.length || r.length>LK_WIFI_IOS_DATA_MAX ||
        r.data>=MACH_VM_MAX_ADDRESS || r.length>MACH_VM_MAX_ADDRESS-r.data)return result(r.type,cmd==LK_WIFI_IOS_SET,EINVAL);
-    unsigned char buffer[LK_WIFI_IOS_DATA_MAX];unsigned used=0;
+    RequestBuffer storage(r.length);if(!storage.data)return result(r.type,cmd==LK_WIFI_IOS_SET,ENOMEM);
+    unsigned char *buffer=(unsigned char *)storage.data;unsigned used=0;
     IOLockLock(net.lock);
     if(!net.alive){IOLockUnlock(net.lock);return result(r.type,cmd==LK_WIFI_IOS_SET,ENXIO);}
     lk_wifi_ios_state state=net.state;
-    bool log=net.logged<16;if(log)++net.logged;
+    unsigned direction=cmd==LK_WIFI_IOS_SET,bit=r.type&255;
+    bool log=r.type<256 && !(net.logged[direction][bit/32]&(1U<<(bit%32)));
+    if(log)net.logged[direction][bit/32]|=1U<<(bit%32);
     IOLockUnlock(net.lock);
     int error;
     if(cmd==LK_WIFI_IOS_GET){
+        if(r.type==11){
+            IOLockLock(net.lock);
+            unsigned generation=net.scan_generation,cursor=net.scan_cursor;
+            /* Original20H392 treats BSD EIO(5) as end-of-list, not ENOENT.
+             * Keep actual scan failures distinguishable from that sentinel. */
+            error=net.scan_busy ? EBUSY:net.status.scan_error ? ETIMEDOUT:
+                net.scan_cursor==net.scan_count ? EIO:
+                lk_wifi_scan_ios(&net.bss[net.scan_cursor],buffer,r.length,&used);
+            IOLockUnlock(net.lock);
+            /* User faults must never hold the lock needed by the MCU owner. */
+            if(!error){error=copyout(buffer,(user_addr_t)r.data,used);
+                IOLockLock(net.lock);
+                if(!error){if(generation==net.scan_generation && cursor==net.scan_cursor)++net.scan_cursor;else error=EBUSY;}
+                IOLockUnlock(net.lock);}
+            if(!error)((lk_wifi_ios_request *)data)->length=used;
+            return result(r.type,false,error);
+        }
         error=lk_wifi_ios_get(&state,r.type,buffer,r.length,&used);
         if(!error)error=copyout(buffer,(user_addr_t)r.data,used);
         if(!error){((lk_wifi_ios_request *)data)->length=used;}
     }else{
+        if(r.type==10){
+            error=copyin((user_addr_t)r.data,buffer,r.length);
+            if(!error)error=lk_wifi_ios_scan(buffer,r.length);
+            if(error)return result(r.type,true,error);
+            IOLockLock(net.lock);
+            if(!net.alive)error=ENXIO;
+            else if(!net.state.enabled)error=ENETDOWN;
+            else if(net.scan_busy || net.pending || net.inflight)error=EBUSY;
+            else {
+                net.scan_pending=net.scan_busy=true;net.scan_count=net.scan_cursor=0;++net.scan_generation;
+                net.ssid_bytes=get32(buffer+16);memcpy(net.ssid,buffer+20,net.ssid_bytes);memcpy(net.bssid,buffer+8,6);
+                memset(net.channels,0,sizeof(net.channels));
+                unsigned count=get32(buffer+68);
+                if(!count)memset(net.channels,255,sizeof(net.channels));
+                for(unsigned i=0;i<count;++i){unsigned ch=get32(buffer+76+i*12);net.channels[ch/8]|=1U<<(ch%8);}
+                ++net.status.scans;net.status.results=0;net.status.scan_error=0;
+            }
+            IOLockUnlock(net.lock);
+            IOLog("YukinoXNU: Apple80211 scan request length=%u passive channels1..11 rc=%d\n",r.length,error);
+            return result(r.type,true,error);
+        }
         if(r.type!=19)return result(r.type,true,EOPNOTSUPP);
         if(r.length!=24)return result(r.type,true,EINVAL);
         error=copyin((user_addr_t)r.data,buffer,r.length);
@@ -185,6 +267,33 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD control ready, link down (station pending)\n",net.name);
     return 0;
 }
+extern "C" int yukino_wifi_network_scan_request(void)
+{
+    if(!net.lock)return 0;
+    IOLockLock(net.lock);int pending=net.alive && net.scan_pending;
+    if(pending)net.scan_pending=false;IOLockUnlock(net.lock);return pending;
+}
+extern "C" void yukino_wifi_network_scan_bss(const struct lk_wifi_bss *b)
+{
+    if(!b || !net.lock)return;
+    IOLockLock(net.lock);
+    unsigned match=0;for(unsigned i=0;i<6;++i)if(net.bssid[i]!=0 && net.bssid[i]!=255)match=1;
+    if(net.alive && net.scan_busy && b->channel<256 && (net.channels[b->channel/8]&(1U<<(b->channel%8))) &&
+       (!net.ssid_bytes || (b->ssid_bytes==net.ssid_bytes && !memcmp(b->ssid,net.ssid,net.ssid_bytes))) &&
+       (!match || !memcmp(b->bssid,net.bssid,6))){
+        unsigned at=0;while(at<net.scan_count && memcmp(net.bss[at].bssid,b->bssid,6))++at;
+        if(at<LK_WIFI_SCAN_MAX){net.bss[at]=*b;if(at==net.scan_count)++net.scan_count;net.status.results=net.scan_count;}
+    }
+    IOLockUnlock(net.lock);
+}
+extern "C" void yukino_wifi_network_scan_complete(int error,unsigned channels,unsigned frames)
+{
+    if(!net.lock)return;
+    IOLockLock(net.lock);bool notify=net.alive && net.scan_busy;
+    net.scan_busy=false;net.scan_pending=false;net.status.scan_error=error;++net.status.scan_done;
+    unsigned count=net.scan_count;IOLockUnlock(net.lock);
+    if(notify){IOLog("YukinoXNU: Apple80211 scan results=%u channels=%u frames=%u rc=%d\n",count,channels,frames,error);event(10);}
+}
 extern "C" void yukino_wifi_network_status(struct lk_wifi_network_status *status)
 {
     if(!status)return;
@@ -249,6 +358,26 @@ extern "C" int yukino_wifi_network_selftest(void *provider)
     service->terminate(kIOServiceRequired|kIOServiceSynchronous);service->release();
     if(error)return error;
     IOLog("YukinoXNU: Apple80211 registry binding PASS BSD-only=no-match IOInterfaceName=match (no radio)\n");
+    /* Verify the exact original MobileGestalt paths with real registry APIs,
+     * restoring development metadata before returning from this fixture. */
+    const char *paths[]={"/chosen","/wlan"};
+    const char *keys[]={"mac-address-wifi0","local-mac-address"};
+    IORegistryEntry *entries[2]={};OSObject *old[2]={};
+    for(unsigned i=0;i<2;++i){
+        entries[i]=IORegistryEntry::fromPath(paths[i],gIODTPlane);
+        if(entries[i]){old[i]=entries[i]->copyProperty(keys[i]);}else error=ENOENT;
+    }
+    const unsigned char test_mac[]={2,0xaa,0x11,0x22,0x33,0x44};
+    yukino_wifi_publish_mac(test_mac);
+    for(unsigned i=0;i<2;++i)if(entries[i]){
+        OSData *value=OSDynamicCast(OSData,entries[i]->getProperty(keys[i]));
+        if(!value || value->getLength()!=6 || memcmp(value->getBytesNoCopy(),test_mac,6))error=EINVAL;
+        if(old[i]){entries[i]->setProperty(keys[i],old[i]);old[i]->release();}
+        else entries[i]->removeProperty(keys[i]);
+        entries[i]->release();
+    }
+    if(error)return error;
+    IOLog("YukinoXNU: MobileGestalt WiFi MAC registry paths PASS (fixture restored)\n");
     return 0;
 }
 extern "C" int yukino_wifi_network_request(unsigned *enabled)
@@ -266,12 +395,12 @@ extern "C" void yukino_wifi_network_complete(int error,unsigned enabled)
         if(!error)net.state.enabled=enabled;
         net.inflight=false;net.completed=net.generation;IOLockWakeup(net.lock,&net.completed,false);}
     IOLockUnlock(net.lock);
-    if(!error && net.service)net.service->setProperty("IO80211PowerState",enabled,32);
+    if(!error && net.service){net.service->setProperty("IO80211PowerState",enabled,32);event(1);}
 }
 extern "C" void yukino_wifi_network_stop(void)
 {
     if(!net.lock)return;
-    IOLockLock(net.lock);net.alive=false;net.pending=false;net.error=ENXIO;
+    IOLockLock(net.lock);net.alive=false;net.pending=false;net.scan_pending=net.scan_busy=false;net.error=ENXIO;
     IOLockWakeup(net.lock,&net.completed,false);IOLockUnlock(net.lock);
     if(net.service){net.service->setProperty("IO80211ControlReady",false);
         net.service->terminate();net.service->release();net.service=NULL;}

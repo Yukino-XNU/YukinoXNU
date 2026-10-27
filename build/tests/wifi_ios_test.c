@@ -33,14 +33,16 @@ int main(void)
     _Static_assert(offsetof(struct lk_wifi_ios_request,data)==32,"user pointer");
     unsigned char p[512];unsigned used=99;
     struct lk_wifi_ios_state state={.enabled=1,.country={'C','N'}};
-    const unsigned types[]={12,13,15,19,51},lengths[]={13,8,8,24,8};
-    for(unsigned i=0;i<5;++i){
+    const unsigned types[]={12,13,15,19,51,27},lengths[]={13,8,8,24,8,140};
+    for(unsigned i=0;i<6;++i){
         for(unsigned cap=0;cap<lengths[i];++cap){memset(p,0xa5,sizeof(p));used=99;
             assert(lk_wifi_ios_get(&state,types[i],p,cap,&used)==22 && used==99 && p[0]==0xa5);}
         memset(p,0xa5,sizeof(p));assert(!lk_wifi_ios_get(&state,types[i],p,sizeof(p),&used) && used==lengths[i]);
         assert(get(p)==1 && p[used]==0xa5);
     }
     assert(!lk_wifi_ios_get(&state,12,p,13,&used));for(unsigned i=4;i<13;++i)assert(!p[i]);
+    assert(!lk_wifi_ios_get(&state,27,p,sizeof(p),&used) && used==140 && get(p+4)==11);
+    for(unsigned i=0;i<11;++i)assert(get(p+8+i*12)==1 && get(p+12+i*12)==i+1 && get(p+16+i*12)==10);
     assert(!lk_wifi_ios_get(&state,19,p,24,&used) && get(p+4)==1 && get(p+8)==1);
     unsigned enabled=99;assert(!lk_wifi_ios_power(p,24,&enabled) && enabled==1);
     for(unsigned size=0;size<24;++size)assert(lk_wifi_ios_power(p,size,&enabled)==22);

@@ -170,7 +170,7 @@ out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c appl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h
+out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/scan.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h application/include/lk/wifi_scan.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -194,6 +194,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	./out/tests/wifi_dma_test
 	./out/tests/wifi_unified_test
 	./out/tests/wifi_ios_test
+	./out/tests/wifi_scan_test
 	./out/tests/wifi_nvram_test
 	python3 build/tests/test_ext4.py
 	./out/tests/wifi_runtime_test
@@ -282,3 +283,9 @@ out/tests/wifi_ios_test: build/tests/wifi_ios_test.c application/wifi/ios.c appl
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
 test: out/tests/wifi_ios_test
+
+out/tests/wifi_scan_test: build/tests/wifi_scan_test.c application/wifi/scan.c application/wifi/ios.c application/include/lk/wifi_scan.h application/include/lk/wifi_runtime.h application/include/lk/wifi_ios.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/wifi_scan_test

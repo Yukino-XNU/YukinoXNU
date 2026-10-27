@@ -1,5 +1,6 @@
 #include <lk/wifi_dma.h>
 #include <lk/wifi_nvram.h>
+#include <lk/wifi_scan.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -269,5 +270,30 @@ int main(int argc,char **argv)
         printf("Real firmware through split CPU/device DMA views: TX=%u RX=%u bytes=%u\n",d.tx,d.rx,status.bytes);
         assert(!lk_wifi_dma_stop(&d));close_model(&m);free(p);
     }else assert(argc==1);
-    puts("WFDMA wrap, cache-line ownership, physical addresses, timeouts and DMA revocation passed");return 0;
+    /* AP data queues remain disabled until runtime. Exercise separate CPU/
+     * device views over both rings and many wraps; returning one descriptor
+     * must never publish a partly-owned cache line. */
+    init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));
+    assert(lk_wifi_dma_management_begin(&d)==-1);command(&t,12,0);assert(!lk_wifi_dma_runtime_begin(&d));
+    assert(!lk_wifi_dma_management_begin(&d) && d.management);
+    assert(!lk_wifi_dma_management_begin(&d));
+    unsigned char management[4096];unsigned received=0;
+    assert(lk_wifi_dma_management_poll(&d,management,sizeof(management),&received)==1);
+    for(unsigned i=0;i<1024;++i)for(unsigned q=0;q<2;++q){
+        unsigned index=i%32,table=m.regs[(0x540+16*q)/4]-PA;
+        unsigned char *desc=m.device+table+index*16;
+        assert(!(le(desc+4)&0x80000000U));
+        unsigned address=le(desc)-PA;assert(address>=0xa4000 && address+4096<=0xe4000);
+        memset(m.device+address,(unsigned char)i,64);put(desc+4,0xc0400000U);
+        unsigned before=m.regs[(0x548+16*q)/4];
+        assert(!lk_wifi_dma_management_poll(&d,management,sizeof(management),&received) && received==64);
+        for(unsigned j=0;j<64;++j)assert(management[j]==(unsigned char)i);
+        assert(m.regs[(0x548+16*q)/4]==((index&7)==7 ? index:before));
+    }
+    unsigned char scan[120];assert(!lk_wifi_scan_packet(scan,sizeof(scan),99,&used));
+    m.expected_size=used;memcpy(m.expected,scan,used);m.expect_reply=0;
+    assert(!lk_wifi_dma_scan_send(&d,scan,used) && d.last_tx_ring==15);
+    scan[56]=1;assert(lk_wifi_dma_scan_send(&d,scan,used)==-1); /* active probes forbidden */
+    assert(!lk_wifi_dma_stop(&d) && !m.master);close_model(&m);
+    puts("WFDMA wrap, scan RX cache-line ownership, physical addresses, timeouts and DMA revocation passed");return 0;
 }

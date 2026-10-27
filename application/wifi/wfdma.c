@@ -4,11 +4,15 @@
  * mt6639WpdmaConfig/mt6639WfdmaManualPrefetch. Polled firmware queues only.
  */
 #include <lk/wifi_dma.h>
+#include <lk/wifi_scan.h>
 #define BASE 0x7c024000U
 #define TX_TABLE(q) ((q)*0x1000U)
 #define RX_TABLE 0x2000U
 #define TX_BUFFER(q,n) (0x4000U+(q)*0x10000U+(n)*0x1000U)
 #define RX_BUFFER(n) (0x24000U+(n)*0x1000U)
+#define MG_TABLE(q) (0x3000U+(q)*0x200U)
+#define MG_BUFFER(q,n) (0xa4000U+(q)*0x20000U+(n)*0x1000U)
+#define MG_COUNT 32U
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 v){for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(v>>(8*i));}
 static int rd(struct lk_wifi_dma *d,unsigned off,lk_u32 *v)
@@ -224,4 +228,57 @@ int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *d,void *event,unsigned capacity
     *received=0;int e=receive(d,event,capacity,received,256,2,0);
     if(e<0)d->failed=1;
     return e;
+}
+int lk_wifi_dma_management_begin(struct lk_wifi_dma *d)
+{
+    if(!d || !d->active || !d->runtime || d->failed)return -1;
+    if(d->management)return 0;
+    /* Program only previously disabled rings. Buffer ranges are inside the
+     * same permanent DMA arena and disjoint from command/event buffers. */
+    for(unsigned q=0;q<2;++q){
+        lk_u32 count,index;unsigned off=0x540+q*16;
+        if(rd(d,off+4,&count) || count || rd(d,off+12,&index) || index)return -4;
+    }
+    for(unsigned q=0;q<2;++q){
+        unsigned off=0x540+q*16;
+        for(unsigned i=0;i<MG_COUNT;++i){unsigned char *p=mem(d,MG_TABLE(q)+16*i);
+            put(p,(lk_u32)(d->io.physical+MG_BUFFER(q,i)));put(p+4,4096U<<16);put(p+8,0);put(p+12,0);}
+        sync(d,MG_BUFFER(q,0),MG_COUNT*4096,0);sync(d,MG_TABLE(q),MG_COUNT*16,0);
+        if(wr(d,off,(lk_u32)(d->io.physical+MG_TABLE(q))) || wr(d,off+8,MG_COUNT-1) || wr(d,off+4,MG_COUNT)){
+            d->failed=1;return -2;
+        }
+    }
+    d->management=1;return 0;
+}
+int lk_wifi_dma_management_poll(struct lk_wifi_dma *d,void *bytes,unsigned capacity,unsigned *received)
+{
+    if(!d || !d->management || !d->active || d->failed || !bytes || !received || capacity<4096)return -1;
+    *received=0;
+    for(unsigned q=0;q<2;++q){
+        unsigned n=d->management_head[q],desc=MG_TABLE(q)+16*n;
+        sync(d,desc,16,1);lk_u32 flags=le(mem(d,desc+4));if(!(flags&0x80000000U))continue;
+        unsigned count=flags>>16&0x3fff;
+        if(!(flags&0x40000000U) || count<32 || count>4096){d->failed=1;return -5;}
+        sync(d,MG_BUFFER(q,n),4096,1);
+        for(unsigned i=0;i<count;++i)((unsigned char *)bytes)[i]=mem(d,MG_BUFFER(q,n))[i];
+        d->management_head[q]=(n+1)%MG_COUNT;++d->management_received;
+        /* Eight descriptors form an indivisible cache line ownership group. */
+        if(!(d->management_head[q]&7)){
+            unsigned first=n&~7U;sync(d,MG_TABLE(q)+16*first,128,1);
+            for(unsigned i=first;i<first+8;++i){unsigned char *p=mem(d,MG_TABLE(q)+16*i);
+                put(p+4,4096U<<16);put(p+8,0);put(p+12,0);}
+            sync(d,MG_TABLE(q)+16*first,128,0);
+            if(wr(d,0x548+q*16,n)){d->failed=1;return -2;}
+        }
+        *received=count;return 0;
+    }
+    return 1;
+}
+int lk_wifi_dma_scan_send(struct lk_wifi_dma *d,const void *packet,unsigned bytes)
+{
+    if(!d || !d->management || !d->runtime || !packet || bytes!=120)return -1;
+    unsigned char expected[120];unsigned used;
+    if(lk_wifi_scan_packet(expected,sizeof(expected),((const unsigned char *)packet)[39],&used))return -1;
+    for(unsigned i=0;i<used;++i)if(expected[i]!=((const unsigned char *)packet)[i])return -1;
+    unsigned ignored=0;return exchange(d,packet,bytes,0,0,&ignored,3);
 }

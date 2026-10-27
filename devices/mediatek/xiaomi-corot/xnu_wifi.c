@@ -72,6 +72,7 @@ static void board_nvram(struct lk_wifi_probe *s)
     if(e){memset(nvdata,0,sizeof(nvdata));
         printf("YukinoXNU: WiFi nvdata read-only stage=%u rc=%d journal_pending=%u\n",s->nvram_stage,e,s->nvram_dirty);}
     else {s->nvram_stage=5;const struct lk_wifi_nvram *n=&s->nvram;
+        yukino_wifi_publish_mac(n->mac);
         printf("YukinoXNU: WiFi factory NVRAM bytes=%u version=%u/%u tags=%u enabled=%u MAC=%02x:%02x:%02x:%02x:%02x:%02x (not programmed)\n",
             n->size,n->version,n->peer_version,n->tags,n->enabled,n->mac[0],n->mac[1],n->mac[2],n->mac[3],n->mac[4],n->mac[5]);}
 }

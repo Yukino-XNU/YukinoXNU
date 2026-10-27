@@ -11,6 +11,8 @@ struct lk_wifi_probe {
     struct lk_wifi_nvram nvram;
     int nvram_error;unsigned nvram_stage,nvram_dirty,nvram_submitted;
     unsigned control_ready,device_active,control_sequence;
+    unsigned scan_active,scan_sequence,scan_channels,scan_received,scan_done;
+    int scan_error;
     lk_u32 command_status;
     void *cancel_context;
     int (*cancelled)(void *);
@@ -20,15 +22,21 @@ struct lk_wifi_bundle;struct lk_wifi_register_io;
 int yukino_wifi_download_native(const struct lk_wifi_register_io *,int (*)(void *,int),void *,const struct lk_wifi_bundle *,const void *,unsigned,struct lk_wifi_probe *);
 int yukino_wifi_board_probe(struct lk_wifi_probe *,const struct lk_wifi_bundle *);
 void yukino_ui_wifi(const char *);
+void yukino_wifi_publish_mac(const unsigned char *);
 
 int yukino_wifi_runtime_poll(struct lk_wifi_probe *);
 int yukino_wifi_runtime_enable(struct lk_wifi_probe *,unsigned);
+int yukino_wifi_runtime_scan(struct lk_wifi_probe *);
 /* BSD frontend never touches rings: its requests are serviced by the owner. */
 int yukino_wifi_network_start(void *,const struct lk_wifi_probe *);
 int yukino_wifi_network_request(unsigned *);
 void yukino_wifi_network_complete(int,unsigned);
+int yukino_wifi_network_scan_request(void);
+struct lk_wifi_bss;
+void yukino_wifi_network_scan_bss(const struct lk_wifi_bss *);
+void yukino_wifi_network_scan_complete(int,unsigned,unsigned);
 void yukino_wifi_network_stop(void);
-struct lk_wifi_network_status {unsigned stage,gets,sets,last_type,media;int error,last_error;};
+struct lk_wifi_network_status {unsigned stage,gets,sets,last_type,media,scans,results,scan_done;int error,last_error,scan_error;};
 void yukino_wifi_network_status(struct lk_wifi_network_status *);
 int yukino_wifi_network_selftest(void *);
 int yukino_wifi_native_stop(void);

@@ -35,7 +35,13 @@
     "os/linux/gl_init.c": "b21033984472f119a81f93017276654f99ec8b608a319dad93a23a76a827e355",
     "nic/nic.c": "7c3b5c6aac162add2543e18dcb6fb0832a624ee4d3741993a6e9c85db903fbda",
     "mgmt/rlm_domain.c": "aab932009acade98e365c5d45b09478cc692540798becbc18659d947fdf19b00",
-    "include/nic/wlan_def.h": "6eaa6cc317e126df06bda80e75cbd03f2df9a86a934c48f5c41cf520f8ff6f4c"
+    "include/nic/wlan_def.h": "6eaa6cc317e126df06bda80e75cbd03f2df9a86a934c48f5c41cf520f8ff6f4c",
+    "nic/nic_rxd_v3.c": "d7b19a45ff3b7c0ab3902b703ee3c1f30f734b67418cfe9e54c5d569eb73ecf3",
+    "mgmt/scan.c": "e23bbcdd984a6a7efd03c2ca9895d5b9abebe2914633342f01eabe9f9ff911c3",
+    "mgmt/scan_fsm.c": "9374e4f99a65e4931102c6c6a73c43d44b314f00429dff9b29fe78d51e70d048",
+    "include/nic/nic_rxd_v3.h": "84a95b35bd2d70901f124ed5fe27e2ae0a26dadd050ffa4cd3dda66fb9b392f4",
+    "include/mgmt/scan.h": "a6d00233140178ba233f5bb40530dd797817a3cfff97af18ac5a1717ceb0d3a5",
+    "include/config.h": "7a4159203863e2c17b9e46bfde6b7324ba548cae442e222ed5185b1471910c43"
   },
   "prefix": "vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/"
 }
