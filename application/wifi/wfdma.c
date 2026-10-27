@@ -124,7 +124,9 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     else{d->rx_error=4;return -5;}
     /* The startup capability event may be unsolicited: production dispatches
      * by unified event ID. Polling accepts other events for the owner to drain. */
-    match=kind==2 || (kind==1 ? (p[4]==eid && (p[6]&2)):p[5]==seq);
+    match=kind==2 || (kind==1 ? (p[4]==eid && (p[6]&2)):
+        kind==4 ? (p[4]==1 && p[5]==seq && (p[6]&2) && !(p[6]&4) &&
+                    length==20 && (p[12]|(unsigned)p[13]<<8)==eid):p[5]==seq);
     if(match){if(length>capacity)return -6;
         for(unsigned i=0;i<length;++i)((unsigned char *)event)[i]=p[i];
         ((unsigned char *)event)[0]=(unsigned char)length;
@@ -171,7 +173,7 @@ static int exchange(void *context,const void *packet,unsigned bytes,void *event,
     unsigned budget=kind || p[36]==2 ? LK_WIFI_START_ACK_US:1000000U;
     d->stage=12;start=now(d);
     for(unsigned count=0;count<budget/50 && now(d)-start<budget;++count){
-        error=receive(d,event,capacity,received,p[39],kind,0x43);if(!error){d->stage=14;return 0;}
+        error=receive(d,event,capacity,received,p[39],kind,kind==4 ? (p[34]|(unsigned)p[35]<<8):0x43);if(!error){d->stage=14;return 0;}
         if(error!=1 && error!=2)goto failed;
         pause_us(d,50);
     }
@@ -202,6 +204,19 @@ int lk_wifi_dma_nvram_send(struct lk_wifi_dma *d,const void *packet,unsigned byt
     if(le(p)!=(1556U|(2U<<23)) || le(p+4)!=(1U<<14) || p[32]!=0xf4 || p[33]!=5 ||
        p[34]!=0x2e || p[35] || p[37]!=0xa0 || p[43]!=6 || le(p+48) || le(p+52)!=0x05e00000)return -1;
     unsigned ignored=0;return exchange(d,packet,bytes,0,0,&ignored,3);
+}
+int lk_wifi_dma_control_exchange(struct lk_wifi_dma *d,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
+{
+    if(!d || !d->runtime || !packet || bytes!=64 || !event || capacity<20)return -1;
+    const unsigned char *p=packet;
+    if(le(p)!=(64U|(2U<<23)) || le(p+4)!=(1U<<14) || p[32]!=32 || p[33] || p[35] ||
+       p[37]!=0xa0 || p[43]!=7 || p[54]!=12 || p[55])return -1;
+    if(p[34]==0x0b){if(le(p+48) || le(p+52)!=0x000c0003 || le(p+56) || le(p+60))return -1;}
+    else if(p[34]==1){
+        if(le(p+48)!=0xff00 || p[52] || p[53] || p[56]>1 || p[57] || (p[58]&1))return -1;
+        unsigned any=0;for(unsigned i=58;i<64;++i)any|=p[i];if(!any)return -1;
+    }else return -1;
+    return exchange(d,packet,bytes,event,capacity,received,4);
 }
 int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *received)
 {

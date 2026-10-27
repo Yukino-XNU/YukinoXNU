@@ -20,6 +20,24 @@ static void bad(const unsigned char *p,unsigned bytes)
 int main(void)
 {
     unsigned char p[128],q[128];unsigned used=99;
+    assert(!lk_wifi_basic_config_packet(p,sizeof(p),255,&used) && used==64);
+    assert(p[34]==0x0b && p[39]==255 && p[43]==7 && p[52]==3 && p[54]==12);
+    for(unsigned i=56;i<64;++i)assert(!p[i]);
+    unsigned char mac[6]={0x02,0xaa,0x11,0x22,0x33,0x44};
+    assert(!lk_wifi_device_packet(p,sizeof(p),0,mac,1,&used) && p[34]==1 && p[49]==255 && p[56]==1 && !memcmp(p+58,mac,6));
+    assert(lk_wifi_device_packet(p,63,0,mac,1,&used));
+    assert(lk_wifi_device_packet(p,sizeof(p),0,mac,2,&used));
+    memset(q,0,20);u16(q,20);u16(q+2,0x3800);q[4]=1;q[5]=255;q[6]=2;q[12]=0x0b;
+    lk_u32 status=99;
+    assert(!lk_wifi_command_result(q,20,0x0b,255,&status) && !status);
+    q[16]=7;assert(!lk_wifi_command_result(q,20,0x0b,255,&status) && status==7);
+    for(unsigned i=0;i<20;++i)assert(lk_wifi_command_result(q,i,0x0b,255,&status));
+    for(unsigned i=0;i<256;++i){
+        if(i!=255)assert(lk_wifi_command_result(q,20,0x0b,i,&status));
+        if(i!=0x0b)assert(lk_wifi_command_result(q,20,i,255,&status));
+    }
+    q[6]=6;assert(lk_wifi_command_result(q,20,0x0b,255,&status));q[6]=2;
+    q[4]=0x43;assert(lk_wifi_command_result(q,20,0x0b,255,&status));
     assert(!lk_wifi_capability_packet(p,sizeof(p),13,&used) && used==56);
     const unsigned char expected[56]={0x38,0,0,1,0,0x40,0,0,
         [32]=24,[34]=0x0e,[37]=0xa0,[39]=13,[43]=2,[52]=3,[54]=4};

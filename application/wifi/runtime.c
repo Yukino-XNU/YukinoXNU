@@ -5,6 +5,38 @@
 #include <lk/wifi_runtime.h>
 static unsigned u16(const unsigned char *p){return p[0]|(unsigned)p[1]<<8;}
 static void put(unsigned char *p,lk_u32 v){for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(v>>(8*i));}
+static unsigned get(const unsigned char *p){return u16(p)|(unsigned)u16(p+2)<<16;}
+static int command(void *bytes,unsigned capacity,unsigned seq,unsigned cid,unsigned *used)
+{
+    if(!bytes || !used || capacity<64 || seq>255)return -1;
+    unsigned char *p=bytes;for(unsigned i=0;i<64;++i)p[i]=0;
+    put(p,64U|(2U<<23));put(p+4,1U<<14);
+    p[32]=32;p[34]=(unsigned char)cid;p[37]=0xa0;p[39]=(unsigned char)seq;p[43]=7;
+    p[54]=12;*used=64;return 0;
+}
+int lk_wifi_basic_config_packet(void *bytes,unsigned capacity,unsigned seq,unsigned *used)
+{
+    /* Shipping WSYS tag3: checksum offloads disabled until implemented. */
+    int e=command(bytes,capacity,seq,0x0b,used);if(!e)((unsigned char *)bytes)[52]=3;return e;
+}
+int lk_wifi_device_packet(void *bytes,unsigned capacity,unsigned seq,const unsigned char *mac,unsigned active,unsigned *used)
+{
+    if(!mac || active>1 || (mac[0]&1))return -1;
+    unsigned any=0;for(unsigned i=0;i<6;++i)any|=mac[i];if(!any)return -1;
+    int e=command(bytes,capacity,seq,1,used);if(e)return e;
+    unsigned char *p=bytes;p[49]=0xff;p[56]=(unsigned char)active;
+    /* OwnMAC0 / Connac3x BAND_AUTO=ff / MLD link0. */
+    for(unsigned i=0;i<6;++i)p[58+i]=mac[i];
+    return 0;
+}
+int lk_wifi_command_result(const void *bytes,unsigned size,unsigned cid,unsigned seq,lk_u32 *status)
+{
+    if(!bytes || !status || size!=20 || cid>65535 || seq>255)return -1;
+    const unsigned char *p=bytes;
+    if(u16(p)!=size || !lk_wifi_runtime_event_type(u16(p+2)) || p[4]!=1 || p[5]!=seq ||
+       !(p[6]&2) || (p[6]&4) || u16(p+12)!=cid)return -4;
+    *status=get(p+16);return 0;
+}
 int lk_wifi_capability_packet(void *bytes,unsigned capacity,unsigned seq,unsigned *used)
 {
     if(!bytes || !used || capacity<56 || seq>255)return -1;

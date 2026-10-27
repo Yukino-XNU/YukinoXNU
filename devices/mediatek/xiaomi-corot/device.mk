@@ -39,6 +39,8 @@ XNU_DEVICE_SOURCES += \
     application/wifi/wfdma.c \
     application/wifi/kernel_dma.c \
     application/wifi/runtime.c \
+    application/wifi/ios.c \
+    application/wifi/kernel_network.cpp \
     application/wifi/nvram.c \
     application/wifi/firmware.c \
     application/wifi/bundle.c \

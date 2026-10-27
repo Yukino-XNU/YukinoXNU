@@ -10,6 +10,8 @@ struct lk_wifi_probe {
     struct lk_wifi_capability capability;
     struct lk_wifi_nvram nvram;
     int nvram_error;unsigned nvram_stage,nvram_dirty,nvram_submitted;
+    unsigned control_ready,device_active,control_sequence;
+    lk_u32 command_status;
     void *cancel_context;
     int (*cancelled)(void *);
     lk_u64 dma_physical;
@@ -20,5 +22,11 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *,const struct lk_wifi_bundle *
 void yukino_ui_wifi(const char *);
 
 int yukino_wifi_runtime_poll(struct lk_wifi_probe *);
+int yukino_wifi_runtime_enable(struct lk_wifi_probe *,unsigned);
+/* BSD frontend never touches rings: its requests are serviced by the owner. */
+int yukino_wifi_network_start(void *,const struct lk_wifi_probe *);
+int yukino_wifi_network_request(unsigned *);
+void yukino_wifi_network_complete(int,unsigned);
+void yukino_wifi_network_stop(void);
 int yukino_wifi_native_stop(void);
 int yukino_wifi_board_stop(void);

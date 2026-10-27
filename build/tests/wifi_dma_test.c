@@ -13,6 +13,7 @@ struct model {
     int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
     unsigned inclusive,compact,padding,bad_type,bad_declared,no_last,legacy,captured;
     unsigned reply_delay,pending,runtime_ack,bad_eid,unsolicited,unified_bad,captured_sleep,inject_sleep,other_rx,bad_rxd;lk_u64 reply_due;
+    unsigned control_ack,bad_cid,fw_status;
 };
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
@@ -33,6 +34,12 @@ static void ack(struct model *m,const unsigned char *packet,int stale)
         bytes=60;memset(p,0,64);put(p,0x3800003c);p[32]=28;p[35]=0x38;
         p[36]=m->bad_eid ? 0x44:0x43;p[37]=packet[39]-(stale ? 1:0);p[38]=m->unified_bad ? 0:(m->unsolicited ? 6:2);
         p[44]=1;p[48]=7;p[50]=12;p[52]=2;p[57]=0x55;
+    }
+    if(m->control_ack){
+        bytes=52;memset(p,0,64);put(p,0x38000034);p[32]=20;p[35]=0x38;
+        p[36]=m->bad_eid ? 0x43:1;p[37]=packet[39]-(stale ? 1:0);
+        p[38]=m->unified_bad ? 0:(m->unsolicited ? 6:2);
+        p[44]=packet[34]+m->bad_cid;p[45]=packet[35];put(p+48,m->fw_status);
     }
     if(m->captured_sleep){
         /* b5a535d photo: complete 56-byte unsolicited SLEEP_NOTIFY RX.
@@ -83,7 +90,7 @@ static int wr(void *ctx,lk_u32 addr,lk_u32 value)
             if(m->expect_reply && !m->stall_rx){
                 if(m->reply_delay){assert(!m->pending);m->pending=1;m->reply_due=m->now+m->reply_delay;}
                 else{
-                    if(m->runtime_ack && m->inject_sleep){m->captured_sleep=1;ack(m,packet,0);m->captured_sleep=0;}
+                    if((m->runtime_ack || m->control_ack) && m->inject_sleep){m->captured_sleep=1;ack(m,packet,0);m->captured_sleep=0;}
                     if(m->stale)ack(m,packet,1);
                     ack(m,packet,0);
                 }
@@ -227,6 +234,25 @@ int main(int argc,char **argv)
     m.other_rx=0;m.bad_rxd=1;ack(&m,packet,0);
     assert(lk_wifi_dma_runtime_poll(&d,reply,sizeof(reply),&got)==-5 && d.rx_error==5 && d.failed);
     assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    /* Correlated CMD_RESULTs, including stale sequence, wrong CID/EID,
+     * unsolicited sleep notifications, firmware rejection and both wraps. */
+    for(unsigned mode=0;mode<7;++mode){
+        init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));command(&t,12,0);
+        assert(!lk_wifi_dma_runtime_begin(&d));m.control_ack=1;m.inject_sleep=1;
+        m.stale=mode==1;m.bad_eid=mode==2;m.bad_cid=mode==3;
+        m.unsolicited=mode==4;m.unified_bad=mode==5;m.fw_status=mode==6 ? 3:0;
+        unsigned char control[64],result[64];unsigned bytes,received;lk_u32 status;
+        for(unsigned i=0;i<(mode==0 ? 270U:1U);++i){
+            const unsigned char mac[6]={0x02,0xaa,0x11,0x22,0x33,0x44};
+            if(i&1)assert(!lk_wifi_device_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));
+            else assert(!lk_wifi_basic_config_packet(control,sizeof(control),i&255,&bytes));
+            memcpy(m.expected,control,bytes);m.expected_size=bytes;m.expect_reply=1;
+            int e=lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received);
+            if(mode>=2 && mode<=5){assert(e==-3 && d.failed);break;}
+            assert(!e && !lk_wifi_command_result(result,received,control[34],i&255,&status) && status==m.fw_status);
+        }
+        assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    }
     init(&m,&io);m.stale=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,9,0);assert(d.discarded==1 && d.rx==2);assert(!lk_wifi_dma_stop(&d));close_model(&m);
     for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.stall_tx=mode==0;m.stall_rx=mode==1;m.bad_rx=mode==2;
         assert(!lk_wifi_dma_start(&io,&d));command(&t,1,mode==2 ? -5:-3);assert(d.failed);

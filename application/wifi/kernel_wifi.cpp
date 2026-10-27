@@ -74,6 +74,8 @@ class YukinoWiFiHardware:public IOService {
         self->setProperty("FactoryNVRAMJournalPending",s.nvram_dirty!=0);
         self->setProperty("FactoryNVRAMValid",s.nvram_stage==5 && !s.nvram_error);
         self->setProperty("NVRAMFragmentsSubmitted",s.nvram_submitted,32);
+        self->setProperty("FirmwareControlReady",s.control_ready!=0);
+        self->setProperty("FirmwareControlStatus",s.command_status,32);
         self->setProperty("RadioCalibrationReady",false);
         if(s.nvram_stage==5 && !s.nvram_error){
             self->setProperty("FactoryNVRAMBytes",s.nvram.size,32);
@@ -106,13 +108,27 @@ class YukinoWiFiHardware:public IOService {
         /* Only this worker accesses MCU rings. Native contexts and pinned
          * DMA outlive this loop; stop requests never race hardware teardown. */
         if(s.runtime_ready){
+            if(s.control_ready){
+                int e=yukino_wifi_network_start(self,&s);
+                self->setProperty("BSDControlError",(unsigned)e,32);
+                self->setProperty("BSDControlReady",e==0);
+                if(!e)yukino_ui_wifi("WIFI iOS control attached; station association pending");
+                IOLog("YukinoXNU: WiFi iOS frontend rc=%d\n",e);
+            }
             unsigned ticks=0;
             while(OSCompareAndSwap(1,1,&self->running)){
+                unsigned enabled;
+                if(yukino_wifi_network_request(&enabled)){
+                    int e=yukino_wifi_runtime_enable(&s,enabled);
+                    yukino_wifi_network_complete(e,enabled);
+                    if(e){s.error=e;break;}
+                }
                 int e=yukino_wifi_runtime_poll(&s);
                 if(e){s.error=e;break;}
                 if(++ticks==250){self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;}
                 IOSleep(20);
             }
+            yukino_wifi_network_stop();
             int cleanup=yukino_wifi_board_stop();if(!s.error)s.error=cleanup;
             self->setProperty("RuntimeCommandReady",false);self->setProperty("RuntimeOwnsDevice",false);
             self->setProperty("RuntimeError",(unsigned)s.error,32);

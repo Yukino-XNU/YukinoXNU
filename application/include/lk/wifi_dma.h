@@ -29,6 +29,8 @@ int lk_wifi_dma_stop(struct lk_wifi_dma *);
  * begin; init/scatter submissions are forbidden after transition. */
 int lk_wifi_dma_runtime_begin(struct lk_wifi_dma *);
 int lk_wifi_dma_runtime_exchange(struct lk_wifi_dma *,const void *,unsigned,void *,unsigned,unsigned *);
+/* Only fixed WSYS/basic and DEVINFO/active packets; caller validates status. */
+int lk_wifi_dma_control_exchange(struct lk_wifi_dma *,const void *,unsigned,void *,unsigned,unsigned *);
 /* Fixed shipping NVRAM SET, command ring15, no ACK requested. Success means
  * TX DMA completion only; never firmware calibration or RF readiness. */
 int lk_wifi_dma_nvram_send(struct lk_wifi_dma *,const void *,unsigned);

@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/OpenIntelWireless/itlwm",
+  "commit": "53c51c2cdd6e4b69beb91f310d74c53422b0f8bd",
+  "files": {
+    "include/Airport/apple80211_ioctl.h": "df2a67cf0df19fe1bef2de5f30b0f4c25f26f8aa8781093f70167060710f6e0a",
+    "include/Airport/apple80211_var.h": "4af5e3dbb54d12a694f7be5997d208212260e7b265aedf617f9c9122f4a36db5",
+    "AirportItlwm/AirportSTAIOCTL.cpp": "2811ed1ef3b54eebc46350b7183b8635f7158ddb1b6ac7ff4f6501406173db93"
+  },
+  "scope": "Wire field identifiers only; iOS 20H392 request layout independently verified from original IO80211 disassembly. No third-party implementation compiled.",
+  "ios": {
+    "build": "20H392",
+    "framework_sha256": "70ebcd5aa8508df882f67940e533828b052f306a91652b6a439f620d1e4f4f24",
+    "request_bytes": 40,
+    "data_pointer_offset": 32,
+    "bind_capabilities_bytes": 13,
+    "ioctl_get": "0xc02869c9",
+    "ioctl_set": "0x802869c8",
+    "service_class": "IO80211Interface",
+    "role_property": "IO80211InterfaceRole",
+    "role_value": "Infrastructure",
+    "service_open_failure_falls_back_to_ioctl": true
+  }
+}

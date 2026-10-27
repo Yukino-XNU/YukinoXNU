@@ -1,0 +1,164 @@
+/* Native BSD Apple80211 control interface. Firmware commands are executed
+ * exclusively by kernel_wifi's owner, never under a socket/ifnet callback.
+ * IO80211Interface is our registry service, not Apple's binary C++ ABI. */
+#include <IOKit/IOService.h>
+#include <IOKit/IOLib.h>
+#include <libkern/c++/OSData.h>
+extern "C" {
+#include <sys/param.h>
+#include <sys/errno.h>
+#include <sys/mbuf.h>
+#include <sys/systm.h>
+#include <sys/sockio.h>
+#include <net/if.h>
+#include <net/if_ether.h>
+#include <net/if_types.h>
+#include <net/ethernet.h>
+#include <net/kpi_interface.h>
+#include <kern/clock.h>
+#include <mach/vm_param.h>
+#include <lk/xnu_wifi.h>
+#include <lk/wifi_ios.h>
+}
+static_assert(sizeof(lk_wifi_ios_request)==40,"iOS16 ioctl size");
+static_assert(__builtin_offsetof(lk_wifi_ios_request,data)==32,"iOS16 user pointer");
+class IO80211Interface:public IOService {
+    OSDeclareDefaultStructors(IO80211Interface);
+};
+OSDefineMetaClassAndStructors(IO80211Interface,IOService);
+/* One physical adapter. Keep callback storage and its lock valid even after
+ * asynchronous ifnet_detach; no callback retains the worker's stack probe. */
+static struct {
+    IOLock *lock;
+    ifnet_t interface;
+    IO80211Interface *service;
+    lk_wifi_ios_state state;
+    bool alive,pending,inflight;
+    unsigned requested,generation,completed;
+    int error;
+    unsigned char mac[6];
+    char name[16];
+    unsigned logged;
+} net;
+static errno_t output(ifnet_t,mbuf_t packet)
+{
+    /* Never leak or DMA a packet before an associated data path exists. */
+    mbuf_freem(packet);return ENETDOWN;
+}
+static void detached(ifnet_t interface){ifnet_release(interface);}
+static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
+{
+    if(!data && cmd!=SIOCSIFFLAGS)return EINVAL;
+    if(cmd==SIOCSIFFLAGS)return 0;
+    if(cmd==SIOCSIFMTU){unsigned mtu=((ifreq *)data)->ifr_mtu;
+        return mtu>=576 && mtu<=1500 ? ifnet_set_mtu(interface,mtu):EINVAL;}
+    if(cmd!=LK_WIFI_IOS_GET && cmd!=LK_WIFI_IOS_SET)return EOPNOTSUPP;
+    lk_wifi_ios_request r;memcpy(&r,data,sizeof(r));
+    if(strncmp(r.name,net.name,sizeof(r.name)) || !r.data || r.length>LK_WIFI_IOS_DATA_MAX ||
+       r.data>=MACH_VM_MAX_ADDRESS || r.length>MACH_VM_MAX_ADDRESS-r.data)return EINVAL;
+    unsigned char buffer[LK_WIFI_IOS_DATA_MAX];unsigned used=0;
+    IOLockLock(net.lock);
+    if(!net.alive){IOLockUnlock(net.lock);return ENXIO;}
+    lk_wifi_ios_state state=net.state;
+    bool log=net.logged<16;if(log)++net.logged;
+    IOLockUnlock(net.lock);
+    int error;
+    if(cmd==LK_WIFI_IOS_GET){
+        error=lk_wifi_ios_get(&state,r.type,buffer,r.length,&used);
+        if(!error)error=copyout(buffer,(user_addr_t)r.data,used);
+        if(!error){((lk_wifi_ios_request *)data)->length=used;}
+    }else{
+        if(r.type!=19)return EOPNOTSUPP;
+        if(r.length!=24)return EINVAL;
+        error=copyin((user_addr_t)r.data,buffer,r.length);
+        unsigned enabled=0;if(!error)error=lk_wifi_ios_power(buffer,r.length,&enabled);
+        if(error)return error;
+        IOLockLock(net.lock);
+        if(!net.alive)error=ENXIO;
+        else if(net.pending || net.inflight)error=EBUSY;
+        else if(net.state.enabled!=enabled){
+            net.pending=true;net.requested=enabled;unsigned generation=++net.generation;
+            uint64_t deadline;clock_interval_to_deadline(4,kSecondScale,&deadline);
+            while(net.alive && net.completed!=generation){
+                int result=IOLockSleepDeadline(net.lock,&net.completed,deadline,THREAD_INTERRUPTIBLE);
+                if(result==THREAD_TIMED_OUT || result==THREAD_INTERRUPTED){error=ETIMEDOUT;break;}
+            }
+            if(!error)error=net.alive ? net.error:ENXIO;
+        }
+        IOLockUnlock(net.lock);
+    }
+    if(log)IOLog("YukinoXNU: Apple80211 %s type=%u length=%u rc=%d\n",cmd==LK_WIFI_IOS_GET ? "GET":"SET",r.type,r.length,error);
+    return error;
+}
+extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_probe *p)
+{
+    if(!provider || !p || !p->control_ready || !p->device_active || p->nvram_stage!=5 || p->nvram_error)return EINVAL;
+    if(net.lock)return EBUSY;
+    net.lock=IOLockAlloc();if(!net.lock)return ENOMEM;
+    memcpy(net.mac,p->nvram.mac,6);memcpy(net.state.country,p->nvram.country,2);net.state.enabled=1;
+    ifnet_init_eparams params={};params.ver=IFNET_INIT_CURRENT_VERSION;params.len=sizeof(params);
+    params.flags=IFNET_INIT_LEGACY|IFNET_INIT_NX_NOAUTO;
+    params.uniqueid=net.mac;params.uniqueid_len=6;params.name="en";
+    params.family=IFNET_FAMILY_ETHERNET;params.type=IFT_ETHER;params.subfamily=IFNET_SUBFAMILY_WIFI;
+    params.output=output;params.demux=ether_demux;params.add_proto=ether_add_proto;params.del_proto=ether_del_proto;
+    params.check_multi=ether_check_multi;params.framer_extended=ether_frameout_extended;
+    static const unsigned char broadcast[6]={255,255,255,255,255,255};
+    params.broadcast_addr=broadcast;params.broadcast_len=6;params.ioctl=ioctl;params.detach=detached;
+    int error=ifnet_allocate_extended(&params,&net.interface);if(error)return error;
+    ifnet_set_mtu(net.interface,1500);
+    ifnet_set_flags(net.interface,IFF_BROADCAST|IFF_SIMPLEX|IFF_MULTICAST,0xffff);
+    error=ifnet_attach(net.interface,NULL);
+    if(error){ifnet_release(net.interface);net.interface=NULL;return error;}
+    error=ifnet_set_lladdr(net.interface,net.mac,6);
+    if(error){yukino_wifi_network_stop();return error;}
+    snprintf(net.name,sizeof(net.name),"%s%u",ifnet_name(net.interface),ifnet_unit(net.interface));
+    net.service=new IO80211Interface;
+    if(!net.service || !net.service->init() || !net.service->attach((IOService *)provider)){
+        if(net.service){net.service->release();net.service=NULL;}
+        yukino_wifi_network_stop();return ENOMEM;
+    }
+    net.service->setName(net.name);net.service->setProperty("BSD Name",net.name);
+    net.service->setProperty("IOInterfaceNamePrefix","en");
+    net.service->setProperty("IOInterfaceUnit",ifnet_unit(net.interface),32);
+    net.service->setProperty("IOInterfaceType",IFT_ETHER,32);
+    net.service->setProperty("IOInterfaceSubType",IFNET_SUBFAMILY_WIFI,32);
+    /* Original iOS __isInfraInterface rejects a service without this role,
+     * even when its class and BSD name match. */
+    net.service->setProperty("IO80211InterfaceRole","Infrastructure");
+    net.service->setProperty("IOBuiltin",true);
+    net.service->setProperty("IO80211ControlReady",true);
+    net.service->setProperty("IO80211AssociationReady",false);
+    net.service->setProperty("IO80211PowerState",1,32);
+    OSData *mac=OSData::withBytes(net.mac,6);
+    if(mac){net.service->setProperty("IOMACAddress",mac);mac->release();}
+    IOLockLock(net.lock);net.alive=true;IOLockUnlock(net.lock);
+    net.service->registerService();
+    IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD control ready, link down (station pending)\n",net.name);
+    return 0;
+}
+extern "C" int yukino_wifi_network_request(unsigned *enabled)
+{
+    if(!net.lock || !enabled)return 0;
+    IOLockLock(net.lock);int request=net.alive && net.pending;
+    if(request){*enabled=net.requested;net.pending=false;net.inflight=true;}
+    IOLockUnlock(net.lock);return request;
+}
+extern "C" void yukino_wifi_network_complete(int error,unsigned enabled)
+{
+    if(!net.lock)return;
+    IOLockLock(net.lock);
+    if(net.inflight){net.error=error ? EIO:0;
+        if(!error)net.state.enabled=enabled;
+        net.inflight=false;net.completed=net.generation;IOLockWakeup(net.lock,&net.completed,false);}
+    IOLockUnlock(net.lock);
+    if(!error && net.service)net.service->setProperty("IO80211PowerState",enabled,32);
+}
+extern "C" void yukino_wifi_network_stop(void)
+{
+    if(!net.lock)return;
+    IOLockLock(net.lock);net.alive=false;net.pending=false;net.error=ENXIO;
+    IOLockWakeup(net.lock,&net.completed,false);IOLockUnlock(net.lock);
+    if(net.service){net.service->setProperty("IO80211ControlReady",false);
+        net.service->terminate();net.service->release();net.service=NULL;}
+    if(net.interface){ifnet_detach(net.interface);net.interface=NULL;}
+}

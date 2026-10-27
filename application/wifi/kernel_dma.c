@@ -57,6 +57,27 @@ static int ready(void *ctx)
         pause_us(ctx,1000);
     }return -3;
 }
+static int control(struct lk_wifi_probe *probe,int basic,unsigned active)
+{
+    if(n.probe!=probe || !probe->runtime_ready)return -1;
+    if(probe->cancelled && probe->cancelled(probe->cancel_context))return -15;
+    void *packet=(void *)(n.memory+0xf0000),*event=(void *)(n.memory+0xf1000);
+    unsigned used=0,received=0,seq=++probe->control_sequence&255;
+    int e=basic ? lk_wifi_basic_config_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
+        lk_wifi_device_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.mac,active,&used);
+    if(!e)e=lk_wifi_dma_control_exchange(&n.dma,packet,used,event,LK_WIFI_RUNTIME_EVENT_MAX,&received);
+    probe->command_status=~0U;
+    if(!e)e=lk_wifi_command_result(event,received,basic ? 0x0b:1,seq,&probe->command_status);
+    if(!e && probe->command_status)e=-7;
+    if(!e && !basic)probe->device_active=active;
+    printf("YukinoXNU: WiFi %s seq=%u status=%x rc=%d\n",basic ? "basic config":"own MAC",seq,probe->command_status,e);
+    return e;
+}
+int yukino_wifi_runtime_enable(struct lk_wifi_probe *probe,unsigned active)
+{
+    if(!probe || !probe->control_ready || active>1)return -1;
+    return control(probe,0,active);
+}
 int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*master)(void *,int),void *ctx,const struct lk_wifi_bundle *bundle,const void *nvram,unsigned nvram_bytes,struct lk_wifi_probe *probe)
 {
     if(!regs || !master || !bundle || !probe)return -1;
@@ -107,8 +128,14 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
             if(!error){++probe->nvram_submitted;error=yukino_wifi_runtime_poll(probe);}
         }
         if(!error)probe->stage=125;
-        printf("YukinoXNU: WiFi NVRAM fragments TX-complete=%u/%u rc=%d; RF calibration still deferred\n",
+        printf("YukinoXNU: WiFi NVRAM fragments TX-complete=%u/%u rc=%d\n",
             probe->nvram_submitted,cfg.tags,error);
+    }
+    if(!error && nvram && probe->nvram_stage==5 && probe->nvram_submitted==probe->nvram.tags){
+        probe->control_sequence=n.dl.sequence+1+probe->nvram.tags;
+        probe->stage=126;error=control(probe,1,0);
+        if(!error){probe->stage=127;error=control(probe,0,1);}
+        if(!error){probe->control_ready=1;probe->stage=128;}
     }
     /* Read the actual post-command state even when START never returned ACK.
      * Keep its error: a ready bit cannot substitute for a validated reply. */
@@ -135,6 +162,7 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
     /* A successful runtime query transfers this pinned arena to the native
      * IOService worker. On any error, revoke DMA before board GPIO restore. */
     if(!error && probe->runtime_ready)return 0;
+    probe->runtime_ready=0;probe->control_ready=0;
     if(n.dma.io.bus_master){int stop=lk_wifi_dma_stop(&n.dma);if(stop && !error)error=stop;}
     else (void)master(ctx,0);
     return error;
@@ -162,7 +190,7 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
 }
 int yukino_wifi_native_stop(void)
 {
-    if(n.probe)n.probe->runtime_ready=0;
+    if(n.probe){n.probe->runtime_ready=0;n.probe->control_ready=0;}
     int error=n.dma.active ? lk_wifi_dma_stop(&n.dma):0;
     n.probe=0;return error;
 }
