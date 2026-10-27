@@ -27,6 +27,10 @@
     "daemon_device_tree_names": [
       "wlan",
       "marconi-wifi"
-    ]
+    ],
+    "find_service_property": "IOInterfaceName",
+    "find_service_dictionary": "IOPropertyMatch",
+    "find_service_symbol": "__Apple80211FindService@0x1d3ed4c54",
+    "find_service_key_cfstring": "0x1dabadc58"
   }
 }

@@ -4,6 +4,8 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSString.h>
 extern "C" {
 #include <sys/param.h>
 #include <sys/errno.h>
@@ -77,10 +79,10 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
     if(cmd!=LK_WIFI_IOS_GET && cmd!=LK_WIFI_IOS_SET)return EOPNOTSUPP;
     lk_wifi_ios_request r;memcpy(&r,data,sizeof(r));
     if(strncmp(r.name,net.name,sizeof(r.name)) || !r.data || r.length>LK_WIFI_IOS_DATA_MAX ||
-       r.data>=MACH_VM_MAX_ADDRESS || r.length>MACH_VM_MAX_ADDRESS-r.data)return EINVAL;
+       r.data>=MACH_VM_MAX_ADDRESS || r.length>MACH_VM_MAX_ADDRESS-r.data)return result(r.type,cmd==LK_WIFI_IOS_SET,EINVAL);
     unsigned char buffer[LK_WIFI_IOS_DATA_MAX];unsigned used=0;
     IOLockLock(net.lock);
-    if(!net.alive){IOLockUnlock(net.lock);return ENXIO;}
+    if(!net.alive){IOLockUnlock(net.lock);return result(r.type,cmd==LK_WIFI_IOS_SET,ENXIO);}
     lk_wifi_ios_state state=net.state;
     bool log=net.logged<16;if(log)++net.logged;
     IOLockUnlock(net.lock);
@@ -162,6 +164,9 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
         yukino_wifi_network_stop();return failed(ENOMEM);
     }
     net.service->setName(net.name);net.service->setProperty("BSD Name",net.name);
+    /* __Apple80211FindService builds IOPropertyMatch{IOInterfaceName:name},
+     * not a BSD Name match. Missing it prevents binding before GET12. */
+    net.service->setProperty("IOInterfaceName",net.name);
     net.service->setProperty("IOInterfaceNamePrefix","en");
     net.service->setProperty("IOInterfaceUnit",ifnet_unit(net.interface),32);
     net.service->setProperty("IOInterfaceType",IFT_ETHER,32);
@@ -186,10 +191,22 @@ extern "C" void yukino_wifi_network_status(struct lk_wifi_network_status *status
     if(!net.lock){*status={};return;}
     IOLockLock(net.lock);*status=net.status;IOLockUnlock(net.lock);
 }
-extern "C" int yukino_wifi_network_selftest(void)
+static IOService *find_interface(const char *name)
 {
-    /* Explicit QEMU diagnostic only. No radio, firmware probe or IO80211
-     * service is fabricated. Exercise the actual DLIL APIs and detach both. */
+    OSDictionary *properties=OSDictionary::withCapacity(1),*matching=OSDictionary::withCapacity(1);
+    OSString *value=OSString::withCString(name);IOService *found=NULL;
+    if(properties && matching && value){
+        properties->setObject("IOInterfaceName",value);matching->setObject("IOPropertyMatch",properties);
+        found=IOService::copyMatchingService(matching);
+    }
+    if(value)value->release();if(properties)properties->release();if(matching)matching->release();
+    return found;
+}
+extern "C" int yukino_wifi_network_selftest(void *provider)
+{
+    /* Explicit QEMU diagnostic only. Actual DLIL/registry APIs, no radio or
+     * firmware probe. All temporary interfaces/services are torn down. */
+    if(!provider)return EINVAL;
     int old_error=0,error=0;
     for(unsigned pass=0;pass<2;++pass){
         unsigned char mac[6]={2,0,0,0,0,(unsigned char)(pass+1)},actual[6];ifnet_t interface=NULL;
@@ -214,6 +231,24 @@ extern "C" int yukino_wifi_network_selftest(void)
     }
     IOLog("YukinoXNU: WiFi BSD selftest PASS old_rc=%d MAC/header=6/14 (no radio)\n",old_error);
     IOLog("YukinoXNU: WiFi media discovery PASS iOS44 native40/48; IEEE80211 link inactive\n");
+    IO80211Interface *service=new IO80211Interface;
+    if(!service || !service->init() || !service->attach((IOService *)provider)){
+        if(service)service->release();return ENOMEM;
+    }
+    const char *name="ywt-registry";
+    service->setName(name);service->setProperty("BSD Name",name);
+    service->setProperty("YukinoTestFixture",true);
+    service->setProperty("IO80211InterfaceRole","Infrastructure");
+    service->registerService(kIOServiceSynchronous);
+    IOService *found=find_interface(name);
+    if(found){found->release();error=EINVAL;}
+    service->setProperty("IOInterfaceName",name);
+    found=find_interface(name);
+    if(found!=service)error=ENOENT;
+    if(found)found->release();
+    service->terminate(kIOServiceRequired|kIOServiceSynchronous);service->release();
+    if(error)return error;
+    IOLog("YukinoXNU: Apple80211 registry binding PASS BSD-only=no-match IOInterfaceName=match (no radio)\n");
     return 0;
 }
 extern "C" int yukino_wifi_network_request(unsigned *enabled)

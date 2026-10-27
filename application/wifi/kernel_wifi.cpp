@@ -35,7 +35,7 @@ class YukinoWiFiHardware:public IOService {
         if(IOPMrootDomain *root=IOService::getPMRootDomain())root->addPowerChild(self);
         int frontend_test=0;
         if(PE_parse_boot_argn("yukino-wifi-frontend-test",&frontend_test,sizeof(frontend_test)) && frontend_test==1){
-            int e=yukino_wifi_network_selftest();
+            int e=yukino_wifi_network_selftest(self);
             if(e)panic("WiFi BSD selftest failed rc=%d",e);
         }
         struct lk_wifi_probe s={};DTEntry node;const void *value;unsigned length;
