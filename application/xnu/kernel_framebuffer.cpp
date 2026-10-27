@@ -488,8 +488,9 @@ bool AppleCLCD::touchOverlay(void)
     if(uiCrashLock){
         IOLockLock(uiCrashLock);power=powerText[0][0]!=0 || powerText[2][0]!=0;
         if(power){
-            lineCount=powerText[2][0] && fHeight>=128 ? 3:2;
-            for(unsigned i=0;i<lineCount;++i)strlcpy(text[i],powerText[i],sizeof(text[i]));
+            lineCount=0;
+            for(unsigned i=0;i<3;++i)if(powerText[i][0] && lineCount<(fHeight>=128 ? 3U:2U))
+                strlcpy(text[lineCount++],powerText[i],sizeof(text[0]));
         }
         IOLockUnlock(uiCrashLock);
     }

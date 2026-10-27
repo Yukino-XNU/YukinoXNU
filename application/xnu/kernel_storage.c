@@ -63,6 +63,12 @@ int yukino_storage_partition_open(const char *name,struct lk_native_partition *o
     }
     lck_mtx_unlock(&storage_lock);return e;
 }
+int yukino_storage_ready(void)
+{
+    lck_mtx_lock(&storage_lock);
+    int ready=storage.initialized && !storage.error && storage.source.read;
+    lck_mtx_unlock(&storage_lock);return ready;
+}
 int yukino_storage_partition_read(void *context,lk_u64 offset,unsigned bytes,void *out)
 {
     const struct lk_native_partition *p=context;

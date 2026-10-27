@@ -15,3 +15,5 @@ int lk_xnu_platform_ufs_power(const struct lk_dma_io *,struct lk_ufs_power_state
 struct lk_native_partition {lk_u64 first,count,bytes;unsigned block_size;};
 int yukino_storage_partition_open(const char *,struct lk_native_partition *);
 int yukino_storage_partition_read(void *,lk_u64,unsigned,void *);
+/* Readiness only; never initializes or probes a controller. */
+int yukino_storage_ready(void);

@@ -1,5 +1,5 @@
 # Shared opt-in iOS/UFS bring-up policy. Devices can replace or append flags.
-XNU_BOOT_ARGS ?= -v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1 \
+XNU_BOOT_ARGS ?= serial=0 debug=0x8 keepsyms=1 -noprogress \
     rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 \
     yukino-ios-userland=1 ignition_level=1 yukino-root-rw=1 yukino-aks-test=1 \
     launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1
@@ -36,6 +36,7 @@ XNU_COMMON_SOURCES := \
     application/include/lk/wifi_runtime.h \
     application/include/lk/wifi_ios.h \
     application/include/lk/wifi_scan.h \
+    application/include/lk/wifi_registry.h \
     application/include/lk/wifi_nvram.h \
     application/include/lk/wifi_dma.h \
     application/include/lk/wifi.h \

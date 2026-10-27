@@ -153,6 +153,26 @@ int main(int argc,char **argv)
     init(&m,&io);m.captured=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,1,0);
     assert(d.rx==1 && d.rx_bytes==44 && d.rx_declared==12 && d.rx_words[0]==0x3800002c && d.rx_words[8]==0x0007000c && d.rx_words[9]==0x104 && d.rx_words[10]==2);
     assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    /* A management SW_FRAME on MCU ring6 used to be silently discarded.
+     * Preserve its original RXD and payload, recycle cache groups over wraps,
+     * and don't let it be mistaken for a unified firmware event. */
+    init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));command(&t,12,0);assert(!lk_wifi_dma_runtime_begin(&d));
+    for(unsigned i=0;i<260;++i){
+        unsigned index=m.rx_index,table=m.regs[0x560/4]-PA;
+        unsigned char *desc=m.device+table+16*index,*frame=m.device+le(desc)-PA;
+        unsigned char expected[80]={};put(expected,0x38010050U);expected[32]=0x80;expected[48]=2;
+        expected[53]=(unsigned char)i;expected[64]=100;expected[68]=0;expected[69]=4;
+        memcpy(expected+70,"test",4);expected[74]=3;expected[75]=1;expected[76]=6;
+        /* Use a complete final vendor IE to reach exactly80 bytes. */
+        expected[77]=221;expected[78]=1;expected[79]=0;
+        memcpy(frame,expected,sizeof(expected));put(desc+4,0xc0500000U);
+        m.rx_index=(index+1)%128;
+        unsigned char received[4096];unsigned count=0;
+        assert(lk_wifi_dma_runtime_poll(&d,received,sizeof(received),&count)==3 && count==80);
+        assert(!memcmp(received,expected,80));
+        struct lk_wifi_bss b;assert(!lk_wifi_scan_frame(received,count,&b) && b.channel==6 && b.ssid_bytes==4);
+    }
+    assert(!lk_wifi_dma_stop(&d));close_model(&m);
     /* Both event types, ROM length conventions, short results and padding.
      * Run each across RX cache groups and ring wrap, not just the first event. */
     for(unsigned mode=0;mode<16;++mode){init(&m,&io);m.legacy=mode>>3;m.inclusive=mode&1;m.compact=(mode>>1)&1;m.padding=(mode>>2)&1 ? 3:0;

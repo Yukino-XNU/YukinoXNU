@@ -1,5 +1,6 @@
 /* Native MT6639 firmware/runtime owner. IO80211 station frontend is separate. */
 #include <IOKit/IOService.h>
+#include <lk/wifi_registry.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
@@ -10,10 +11,11 @@
 extern "C" {
 #include <lk/wifi.h>
 #include <lk/xnu_wifi.h>
+#include <lk/xnu_storage.h>
 unsigned long ml_io_map(unsigned long,unsigned long);
 }
 static volatile UInt32 wifiClaimed;
-class YukinoWiFiHardware:public IOService {
+class YukinoWiFiHardware:public IO80211Controller {
     OSDeclareDefaultStructors(YukinoWiFiHardware);
     volatile UInt32 running,workerDone;
     static int cancelled(void *context) {
@@ -28,6 +30,9 @@ class YukinoWiFiHardware:public IOService {
         YukinoWiFiHardware *self=(YukinoWiFiHardware *)arg;
         for(unsigned i=0;i<50;++i){
             if(cancelled(self)){OSCompareAndSwap(0,1,&self->workerDone);self->release();return;}
+            /* Start as soon as the existing root storage owner is ready.
+             * No unconditional five-second delay and no parallel UFS probe. */
+            if(yukino_storage_ready())break;
             IOSleep(100);
         }
         /* IOResources can match before the platform power root exists.
@@ -140,9 +145,9 @@ class YukinoWiFiHardware:public IOService {
                     self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
                     lk_wifi_network_status status;yukino_wifi_network_status(&status);
                     if(status.stage==4){
-                        snprintf(line,sizeof(line),"WIFI GET=%u SET=%u scan=%u/%u BSS=%u err=%d last=%u/%d",
-                            status.gets,status.sets,status.scans,status.scan_done,status.results,status.scan_error,
-                            status.last_type,status.last_error);yukino_ui_wifi(line);
+                        snprintf(line,sizeof(line),"WIFI scan=%u/%u BSS=%u raw=%u drop=%u FW=%u/%u err=%d",
+                            status.scans,status.scan_done,status.results,s.scan_raw,s.scan_rejected,
+                            s.scan_firmware_beacons,s.scan_channels,status.scan_error);yukino_ui_wifi(line);
                     }
                 }
                 IOSleep(20);
@@ -176,4 +181,4 @@ public:
         quiesce();IOService::systemWillShutdown(specifier);
     }
 };
-OSDefineMetaClassAndStructors(YukinoWiFiHardware,IOService);
+OSDefineMetaClassAndStructors(YukinoWiFiHardware,IO80211Controller);
