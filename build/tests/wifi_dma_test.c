@@ -11,6 +11,7 @@ struct model {
     unsigned char expected[LK_WIFI_COMMAND_SIZE];
     int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
     unsigned inclusive,compact,padding,bad_type,bad_declared,no_last,legacy,captured;
+    unsigned reply_delay,pending;lk_u64 reply_due;
 };
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
@@ -61,13 +62,20 @@ static int wr(void *ctx,lk_u32 addr,lk_u32 value)
         unsigned offset=le(desc)-PA;assert(offset+length<=LK_WIFI_DMA_BYTES && length==m->expected_size);
         const unsigned char *packet=m->device+offset;assert(!memcmp(packet,m->expected,length));
         if(!m->stall_tx){put(desc+4,flags|0x80000000U);m->regs[(off+4)/4]=value;
-            if(m->expect_reply && !m->stall_rx){if(m->stale)ack(m,packet,1);ack(m,packet,0);}
+            if(m->expect_reply && !m->stall_rx){
+                if(m->reply_delay){assert(!m->pending);m->pending=1;m->reply_due=m->now+m->reply_delay;}
+                else{if(m->stale)ack(m,packet,1);ack(m,packet,0);}
+            }
         }
     }
     return 0;
 }
 static lk_u64 time_us(void *ctx){return ((struct model *)ctx)->now;}
-static void delay(void *ctx,unsigned us){((struct model *)ctx)->now+=us;}
+static void delay(void *ctx,unsigned us)
+{
+    struct model *m=ctx;m->now+=us;
+    if(m->pending && m->now>=m->reply_due){assert(m->master);ack(m,m->expected,0);m->pending=0;}
+}
 static int master(void *ctx,int enabled)
 {struct model *m=ctx;if(enabled){assert((m->regs[0x208/4]&5)==0);++m->enables;}m->master=enabled;return 0;}
 static void sync(void *ctx,unsigned off,unsigned n,int cpu)
@@ -130,6 +138,18 @@ int main(int argc,char **argv)
         assert(d.rx_descriptor[0]==PA+0x24000 && d.rx_words[10]==2);
         assert(!lk_wifi_dma_stop(&d));close_model(&m);
     }
+    /* WIFI_START may reply after the old 1s cutoff. Still require its actual
+     * matching ACK; readiness never substitutes for a missing/error event. */
+    for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.reply_delay=mode==0 ? 1500000:3500000;
+        assert(!lk_wifi_dma_start(&io,&d));
+        unsigned char packet[72],body[8]={3,0,0,0,0,0xc0,0x91,0},reply[64];unsigned used,got,status;
+        unsigned cid=mode==2 ? 0x10:2;
+        assert(!lk_wifi_init_packet(packet,sizeof(packet),cid,12,body,8,&used));
+        int e=exchange(&t,packet,used,reply,sizeof(reply),&got);
+        if(!mode){assert(!e && !lk_wifi_init_result(reply,got,1,12,&status) && !status && m.now==1500000);}
+        else assert(e==-3 && !d.rx && d.failed && m.now==(mode==1 ? LK_WIFI_START_ACK_US:1000000U));
+        assert(d.tx==1);assert(!lk_wifi_dma_stop(&d));close_model(&m);
+    }
     init(&m,&io);m.stale=1;assert(!lk_wifi_dma_start(&io,&d));command(&t,9,0);assert(d.discarded==1 && d.rx==2);assert(!lk_wifi_dma_stop(&d));close_model(&m);
     for(unsigned mode=0;mode<3;++mode){init(&m,&io);m.stall_tx=mode==0;m.stall_rx=mode==1;m.bad_rx=mode==2;
         assert(!lk_wifi_dma_start(&io,&d));command(&t,1,mode==2 ? -5:-3);assert(d.failed);
@@ -140,7 +160,7 @@ int main(int argc,char **argv)
     init(&m,&io);io.physical=0xfffffffffffff000ULL;assert(lk_wifi_dma_start(&io,&d)==-1 && !m.enables);io.physical=PA;io.cache_line=256;assert(lk_wifi_dma_start(&io,&d)==-1);close_model(&m);
     if(argc==2){FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long size=ftell(f);assert(size>0 && size<8*1024*1024);rewind(f);void *p=malloc(size);assert(p && fread(p,1,size,f)==(size_t)size);fclose(f);
         struct lk_wifi_bundle b;assert(!lk_wifi_bundle_open(p,size,&b));init(&m,&io);m.inclusive=1;m.compact=1;m.padding=3;assert(!lk_wifi_dma_start(&io,&d));
-        struct lk_wifi_download_io download={&t,exchange,ready,pause_us};struct lk_wifi_download status;unsigned char workspace[LK_WIFI_COMMAND_SIZE];
+        struct lk_wifi_download_io download={&t,exchange,ready,pause_us,LK_WIFI_START_DELAY_CALIBRATION};struct lk_wifi_download status;unsigned char workspace[LK_WIFI_COMMAND_SIZE];
         assert(!lk_wifi_download(&download,&b,workspace,sizeof(workspace),&status));
         assert(status.stage==9 && status.bytes==1923424 && d.tx>900 && d.rx>=12);
         printf("Real firmware through split CPU/device DMA views: TX=%u RX=%u bytes=%u\n",d.tx,d.rx,status.bytes);

@@ -151,8 +151,11 @@ int lk_wifi_dma_exchange(void *context,const void *packet,unsigned bytes,void *e
     }
     ++d->tx;d->tx_head[q]=next;
     if(!event)return 0;
+    /* Shipping wlanConfigWifiFunc gives WIFI_START 3000ms for its reply.
+     * Do not resend a start command after timeout or treat readiness as ACK. */
+    unsigned budget=p[36]==2 ? LK_WIFI_START_ACK_US:1000000U;
     d->stage=12;start=now(d);
-    for(unsigned count=0;count<20000 && now(d)-start<1000000;++count){
+    for(unsigned count=0;count<budget/50 && now(d)-start<budget;++count){
         error=receive(d,event,capacity,received,p[39]);if(!error){d->stage=14;return 0;}
         if(error!=1)goto failed;
         pause_us(d,50);

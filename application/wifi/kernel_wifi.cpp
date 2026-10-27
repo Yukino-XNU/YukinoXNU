@@ -47,9 +47,9 @@ class YukinoWiFiHardware:public IOService {
         self->setProperty("RXDeclaredLength",s.rx_declared,32);self->setProperty("RXEventHeader",s.rx_header,32);
         self->setProperty("FirmwareBytesTransferred",s.transferred,32);self->setProperty("PowerPinState",s.power,32);
         char line[112];
-        snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u F=%u TX=%u RX=%u boot=%u",s.stage,s.error,s.dma_stage,s.download_stage,s.tx,s.rx,s.boot_test);
-        if(s.error && s.rx_done)snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u N=%u/%u H=%x E=%x v=%u",
-            s.stage,s.error,s.dma_stage,s.rx_bytes,s.rx_declared,s.rx_header,s.rx_event,s.rx_error);
+        snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u F=%u TX=%u RX=%u boot=%u S=%x",s.stage,s.error,s.dma_stage,s.download_stage,s.tx,s.rx,s.boot_test,s.sync);
+        if(s.error && s.rx_done)snprintf(line,sizeof(line),"WIFI st=%u rc=%d D=%u S=%x N=%u/%u H=%x E=%x v=%u",
+            s.stage,s.error,s.dma_stage,s.sync,s.rx_bytes,s.rx_declared,s.rx_header,s.rx_event,s.rx_error);
         IOLog("YukinoXNU: %s; radio reset after bring-up, networking not active\n",line);yukino_ui_wifi(line);
         self->release();
     }

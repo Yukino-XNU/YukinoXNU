@@ -79,7 +79,8 @@ static int image(struct download *d,const struct lk_wifi_file *file,const struct
 }
 int lk_wifi_download(const struct lk_wifi_download_io *io,const struct lk_wifi_bundle *bundle,void *workspace,unsigned capacity,struct lk_wifi_download *s)
 {
-    if(!io || !io->exchange || !io->ready || !io->delay_us || !bundle || !workspace || capacity<LK_WIFI_COMMAND_SIZE || !s)return -1;
+    if(!io || !io->exchange || !io->ready || !io->delay_us || !bundle || !workspace || capacity<LK_WIFI_COMMAND_SIZE || !s ||
+       (io->start_flags&~LK_WIFI_START_DELAY_CALIBRATION))return -1;
     if(bundle->files[0].size>8*1024*1024 || bundle->files[1].size>8*1024*1024)return -1;
     *s=(struct lk_wifi_download){.stage=1};struct lk_wifi_image ram,patch;
     if(lk_wifi_connac_image(bundle->files[0].data,bundle->files[0].size,&ram) ||
@@ -105,7 +106,7 @@ int lk_wifi_download(const struct lk_wifi_download_io *io,const struct lk_wifi_b
     }
     s->stage=5;e=image(&d,&bundle->files[0],&ram,0);if(e)return e;
     s->stage=6;e=checked(&d,4,0,0,3);if(e)return e;
-    s->stage=7;le32(body,s->entry ? 1:0);le32(body+4,s->entry);
+    s->stage=7;le32(body,(s->entry ? 1U:0U)|io->start_flags);le32(body+4,s->entry);
     e=checked(&d,2,body,8,1);if(e)return e;
     s->stage=8;e=io->ready(io->context);if(e)return e;
     s->stage=9;return 0;

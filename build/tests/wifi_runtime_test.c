@@ -39,7 +39,7 @@ static void rom_test(void)
 }
 struct transport {
     struct lk_wifi_bundle bundle;struct lk_wifi_image ram,patch;
-    unsigned calls,seq,region,at,received,total,ready,patch_skipped,sema_retries;
+    unsigned calls,seq,region,at,received,total,ready,patch_skipped,sema_retries,start_flags;
     int skip,busy,bad_seq,bad_type,fail,device_error;lk_u64 delayed;
 };
 static int exchange(void *ctx,const void *packet,unsigned size,void *event,unsigned cap,unsigned *event_size)
@@ -72,7 +72,7 @@ static int exchange(void *ctx,const void *packet,unsigned size,void *event,unsig
         if(t->received==t->total){t->received=0;++t->region;}
     }else if(cid==7){assert(t->region==t->patch.count && size==68 && !le(p+64));t->patch_skipped=1;t->region=0;
     }else if(cid==4){assert(t->region==t->ram.count && size==64);eid=3;
-    }else if(cid==2){assert(size==72 && le(p+64)==1 && le(p+68)==t->ram.regions[0].address);
+    }else if(cid==2){assert(size==72 && le(p+64)==(1|t->start_flags) && le(p+68)==t->ram.regions[0].address);
     }else assert(0);
     *event_size=0;
     if(event){assert(cap>=12);unsigned char *out=event;memset(out,0,12);out[0]=12;out[3]=t->bad_type ? 0:0xe0;
@@ -90,11 +90,15 @@ static void init(struct transport *t,const struct lk_wifi_bundle *b)
 static void downloads(const struct lk_wifi_bundle *b)
 {
     struct transport t;struct lk_wifi_download s;unsigned char workspace[LK_WIFI_COMMAND_SIZE];
-    struct lk_wifi_download_io io={&t,exchange,ready,pause_us};init(&t,b);
+    struct lk_wifi_download_io io={&t,exchange,ready,pause_us,0};init(&t,b);
     assert(!lk_wifi_download(&io,b,workspace,sizeof(workspace),&s) && s.stage==9 && t.ready==1);
     unsigned total=0;for(unsigned i=0;i<t.ram.count;++i)total+=t.ram.regions[i].size;
     for(unsigned i=0;i<t.patch.count;++i)total+=t.patch.regions[i].size;
     assert(s.bytes==total && s.commands==t.calls && t.delayed==200000);
+    init(&t,b);t.start_flags=LK_WIFI_START_DELAY_CALIBRATION;io.start_flags=t.start_flags;
+    assert(!lk_wifi_download(&io,b,workspace,sizeof(workspace),&s) && s.stage==9 && t.ready==1);
+    init(&t,b);io.start_flags=4;assert(lk_wifi_download(&io,b,workspace,sizeof(workspace),&s)==-1 && !t.calls);
+    io.start_flags=0;
     init(&t,b);t.skip=1;assert(!lk_wifi_download(&io,b,workspace,sizeof(workspace),&s) && s.patch_skipped);
     init(&t,b);t.busy=1;assert(lk_wifi_download(&io,b,workspace,sizeof(workspace),&s)==-3 && t.calls==50 && !t.ready);
     init(&t,b);t.bad_seq=1;assert(lk_wifi_download(&io,b,workspace,sizeof(workspace),&s)==-4 && t.calls==1);
@@ -131,7 +135,7 @@ int main(int argc,char **argv)
     struct lk_wifi_bundle b={.files={{ram,sizeof(ram)},{patch,sizeof(patch)}}};downloads(&b);
     /* Reject unsupported compression before sending even a semaphore command. */
     ram[28]|=8;struct transport t;init(&t,&b);struct lk_wifi_download s;unsigned char w[LK_WIFI_COMMAND_SIZE];
-    struct lk_wifi_download_io io={&t,exchange,ready,pause_us};assert(lk_wifi_download(&io,&b,w,sizeof(w),&s)==-8 && !t.calls);ram[28]&=~8;
+    struct lk_wifi_download_io io={&t,exchange,ready,pause_us,0};assert(lk_wifi_download(&io,&b,w,sizeof(w),&s)==-8 && !t.calls);ram[28]&=~8;
     if(argc==2){FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long size=ftell(f);assert(size>0 && size<8*1024*1024);rewind(f);
         void *p=malloc(size);assert(p && fread(p,1,size,f)==(size_t)size);fclose(f);assert(!lk_wifi_bundle_open(p,size,&b));downloads(&b);free(p);
     }else assert(argc==1);

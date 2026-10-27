@@ -35,6 +35,12 @@ static int exchange(void *ctx,const void *packet,unsigned bytes,void *reply,unsi
         char line[112];snprintf(line,sizeof(line),"WIFI firmware stage=%u commands=%u bytes=%u TX=%u RX=%u",n->dl.stage,n->dl.commands,n->dl.bytes,n->dma.tx,n->dma.rx);
         printf("YukinoXNU: %s\n",line);yukino_ui_wifi(line);n->last_stage=n->dl.stage;
     }
+    if(n->dl.stage==7 && bytes==72){
+        const unsigned char *p=packet;
+        lk_u32 flags=p[64]|(lk_u32)p[65]<<8|(lk_u32)p[66]<<16|(lk_u32)p[67]<<24;
+        lk_u32 entry=p[68]|(lk_u32)p[69]<<8|(lk_u32)p[70]<<16|(lk_u32)p[71]<<24;
+        printf("YukinoXNU: WiFi START flags=%x entry=%x seq=%u ACK_budget_us=%u\n",flags,entry,p[39],LK_WIFI_START_ACK_US);
+    }
     return lk_wifi_dma_exchange(&n->dma,packet,bytes,reply,capacity,received);
 }
 static int ready(void *ctx)
@@ -65,10 +71,16 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
         .bytes=LK_WIFI_DMA_BYTES,.cache_line=4U<<((__builtin_arm_rsr64("CTR_EL0")>>16)&15),.sync=cache,.bus_master=bus_master};
     printf("YukinoXNU: WiFi DMA pinned PA=%llx bytes=%u cacheline=%u\n",physical,LK_WIFI_DMA_BYTES,io.cache_line);
     int error=lk_wifi_dma_start(&io,&n.dma);probe->stage=70+n.dma.stage;
-    if(!error){const struct lk_wifi_download_io download={&n,exchange,ready,pause_us};
+    if(!error){const struct lk_wifi_download_io download={&n,exchange,ready,pause_us,LK_WIFI_START_DELAY_CALIBRATION};
         error=lk_wifi_download(&download,bundle,(void *)(n.memory+0xf0000),LK_WIFI_COMMAND_SIZE,&n.dl);
         probe->stage=100+n.dl.stage;probe->boot_test=!error;
     }
+    /* Read the actual post-command state even when START never returned ACK.
+     * Keep its error: a ready bit cannot substitute for a validated reply. */
+    lk_u32 live_sync;
+    int sync_error=regs->read32(regs->context,0x7c0600f0,&live_sync);
+    probe->sync=sync_error ? ~0U:live_sync;
+    printf("YukinoXNU: WiFi post-download sync=%x read_rc=%d\n",probe->sync,sync_error);
     probe->dma_stage=n.dma.stage;probe->download_stage=n.dl.stage;probe->commands=n.dl.commands;
     probe->transferred=n.dl.bytes;probe->tx=n.dma.tx;probe->rx=n.dma.rx;
     probe->rx_done=n.dma.rx_done;probe->rx_error=n.dma.rx_error;
@@ -79,7 +91,7 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
     printf("YukinoXNU: WiFi DMA stage=%u ring=%u descriptor=%x GLO=%x IS=%x\n",
         n.dma.stage,n.dma.last_tx_ring,n.dma.last_descriptor,n.dma.glo,n.dma.interrupts);
     if(error && n.dma.rx_done){
-        printf("YukinoXNU: WiFi RX validation=%u done=%u DMAbytes=%u declared=%u DMAD=%08x %08x %08x %08x\n",
+        printf("YukinoXNU: WiFi last RX validation=%u done=%u DMAbytes=%u declared=%u DMAD=%08x %08x %08x %08x\n",
             n.dma.rx_error,n.dma.rx_done,n.dma.rx_bytes,n.dma.rx_declared,
             n.dma.rx_descriptor[0],n.dma.rx_descriptor[1],n.dma.rx_descriptor[2],n.dma.rx_descriptor[3]);
         for(unsigned i=0;i<16;i+=4)printf("YukinoXNU: WiFi RX +%02x: %08x %08x %08x %08x\n",i*4,

@@ -22,7 +22,12 @@ struct lk_wifi_download_io {
     int (*exchange)(void *,const void *,unsigned,void *,unsigned,unsigned *);
     int (*ready)(void *);
     void (*delay_us)(void *,unsigned);
+    /* MT6639 delays calibration until board efuse/NVRAM buffer mode setup.
+     * This flag does not supply calibration or make the radio network-ready. */
+    unsigned start_flags;
 };
+#define LK_WIFI_START_DELAY_CALIBRATION 2U
+#define LK_WIFI_START_ACK_US 3000000U
 #define LK_WIFI_SCATTER_SIZE 2048U
 #define LK_WIFI_COMMAND_SIZE (64U+LK_WIFI_SCATTER_SIZE)
 /* MT6639 ROM replies use 7 on corot (captured semaphore event); the generic
