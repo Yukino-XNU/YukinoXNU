@@ -16,6 +16,13 @@ struct native {
     vm_offset_t memory;unsigned last_stage;lk_u64 last_health,scan_started;
 };
 static struct native n;
+static void scan_frame(struct lk_wifi_probe *p,const void *frame,unsigned bytes)
+{
+    if(!p->scan_active)return;
+    ++p->scan_raw;struct lk_wifi_bss b;
+    if(lk_wifi_scan_frame(frame,bytes,&b)){++p->scan_rejected;return;}
+    ++p->scan_received;yukino_wifi_network_scan_bss(&b);
+}
 static void cache(void *ctx,unsigned off,unsigned bytes,int cpu)
 {
     struct native *n=ctx;
@@ -88,6 +95,7 @@ int yukino_wifi_runtime_scan(struct lk_wifi_probe *p)
     if(!e)e=lk_wifi_scan_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);
     if(!e)e=lk_wifi_dma_scan_send(&n.dma,packet,used);
     if(!e){p->scan_active=1;p->scan_sequence=seq;p->scan_received=0;p->scan_channels=0;
+        p->scan_raw=p->scan_rejected=p->scan_firmware_beacons=p->scan_firmware_state=0;
         p->scan_error=0;n.scan_started=n.regs->time_us(n.regs->context);}
     printf("YukinoXNU: WiFi passive scan seq=%u channels=1..11 rc=%d\n",seq,e);
     return e;
@@ -194,14 +202,22 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
     void *event=(void *)(n.memory+0xf1000);
     /* Bounded drain; data RX rings remain disabled until their owner exists. */
     for(unsigned i=0;i<32;++i){unsigned bytes=0;
-        int e=lk_wifi_dma_runtime_poll(&n.dma,event,LK_WIFI_RUNTIME_EVENT_MAX,&bytes);
+        int e=lk_wifi_dma_runtime_poll(&n.dma,event,4096,&bytes);
         if(e==1)break;
         if(e==2)continue;
+        if(e==3){scan_frame(probe,event,bytes);continue;}
         if(e)return e;
         ++probe->runtime_events;
         if(probe->scan_active){unsigned channels=0;
             int done=lk_wifi_scan_done(event,bytes,probe->scan_sequence,&channels);
-            if(!done){probe->scan_channels=channels;probe->scan_done=1;}
+            if(!done){probe->scan_channels=channels;probe->scan_done=1;
+                /* Fixed BASIC tag fields: firmware scan state and beacon
+                 * count separate RF reception from host parsing/filtering. */
+                const unsigned char *p=event;unsigned at=16;
+                while(at+12<=bytes){unsigned tag=p[at]|(unsigned)p[at+1]<<8,len=p[at+2]|(unsigned)p[at+3]<<8;
+                    if(!tag){probe->scan_firmware_state=p[at+5];memcpy(&probe->scan_firmware_beacons,p+at+8,4);break;}
+                    if(len<4 || len>bytes-at)break;at+=len;}
+            }
             else if(done<0)probe->scan_error=done;
         }
     }
@@ -210,11 +226,7 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
         for(unsigned i=0;i<64;++i){unsigned bytes=0;
             int e=lk_wifi_dma_management_poll(&n.dma,frame,4096,&bytes);
             if(e==1)break;if(e)return e;
-            if(probe->scan_active){struct lk_wifi_bss b;
-                if(!lk_wifi_scan_frame(frame,bytes,&b)){
-                    ++probe->scan_received;yukino_wifi_network_scan_bss(&b);
-                }
-            }
+            scan_frame(probe,frame,bytes);
         }
     }
     if(probe->scan_active && (probe->scan_done || probe->scan_error || now-n.scan_started>=6000000)){
@@ -224,6 +236,8 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
         yukino_wifi_network_scan_complete(e,probe->scan_channels,probe->scan_received);
         printf("YukinoXNU: WiFi scan done seq=%u channels=%u beacons=%u rc=%d\n",
             probe->scan_sequence,probe->scan_channels,probe->scan_received,e);
+        printf("YukinoXNU: WiFi scan RX raw=%u parsed=%u rejected=%u firmware_beacons=%u state=%u\n",
+            probe->scan_raw,probe->scan_received,probe->scan_rejected,probe->scan_firmware_beacons,probe->scan_firmware_state);
         probe->scan_done=0;
     }
     return 0;

@@ -1,5 +1,6 @@
 /* Native MT6639 firmware/runtime owner. IO80211 station frontend is separate. */
 #include <IOKit/IOService.h>
+#include <lk/wifi_registry.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
@@ -13,7 +14,7 @@ extern "C" {
 unsigned long ml_io_map(unsigned long,unsigned long);
 }
 static volatile UInt32 wifiClaimed;
-class YukinoWiFiHardware:public IOService {
+class YukinoWiFiHardware:public IO80211Controller {
     OSDeclareDefaultStructors(YukinoWiFiHardware);
     volatile UInt32 running,workerDone;
     static int cancelled(void *context) {
@@ -176,4 +177,4 @@ public:
         quiesce();IOService::systemWillShutdown(specifier);
     }
 };
-OSDefineMetaClassAndStructors(YukinoWiFiHardware,IOService);
+OSDefineMetaClassAndStructors(YukinoWiFiHardware,IO80211Controller);

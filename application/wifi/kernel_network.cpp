@@ -7,6 +7,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
 #include <IOKit/IODeviceTreeSupport.h>
+#include <lk/wifi_registry.h>
 extern "C" {
 #include <sys/param.h>
 #include <sys/errno.h>
@@ -28,10 +29,9 @@ extern "C" {
 }
 static_assert(sizeof(lk_wifi_ios_request)==40,"iOS16 ioctl size");
 static_assert(__builtin_offsetof(lk_wifi_ios_request,data)==32,"iOS16 user pointer");
-class IO80211Interface:public IOService {
-    OSDeclareDefaultStructors(IO80211Interface);
-};
-OSDefineMetaClassAndStructors(IO80211Interface,IOService);
+OSDefineMetaClassAndStructors(IONetworkInterface,IOService);
+OSDefineMetaClassAndStructors(IO80211Interface,IONetworkInterface);
+OSDefineMetaClassAndStructors(IO80211Controller,IOService);
 /* One physical adapter. Keep callback storage and its lock valid even after
  * asynchronous ifnet_detach; no callback retains the worker's stack probe. */
 static struct {
@@ -59,6 +59,12 @@ struct RequestBuffer {
     ~RequestBuffer(){if(data)IOFree(data,size);}
 };
 static unsigned get32(const unsigned char *p){return p[0]|(unsigned)p[1]<<8|(unsigned)p[2]<<16|(unsigned)p[3]<<24;}
+static bool controller_mac(IOService *controller,const unsigned char *address)
+{
+    OSData *mac=OSData::withBytes(address,6);if(!mac)return false;
+    bool ok=controller->setProperty("IOMACAddress",mac);
+    controller->setProperty("IOBuiltin",true);mac->release();return ok;
+}
 static void event(unsigned code)
 {
     struct kev_msg message={};
@@ -257,11 +263,12 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
      * even when its class and BSD name match. */
     net.service->setProperty("IO80211InterfaceRole","Infrastructure");
     net.service->setProperty("IOBuiltin",true);
+    net.service->setProperty("IOPrimaryInterface",true);
     net.service->setProperty("IO80211ControlReady",true);
     net.service->setProperty("IO80211AssociationReady",false);
     net.service->setProperty("IO80211PowerState",1,32);
-    OSData *mac=OSData::withBytes(net.mac,6);
-    if(mac){net.service->setProperty("IOMACAddress",mac);mac->release();}
+    /* configd reads the controller dictionary, not the child's MAC. */
+    if(!controller_mac((IOService *)provider,net.mac)){yukino_wifi_network_stop();return failed(ENOMEM);}
     IOLockLock(net.lock);net.alive=true;net.status.stage=4;IOLockUnlock(net.lock);
     net.service->registerService();
     IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD control ready, link down (station pending)\n",net.name);
@@ -349,15 +356,33 @@ extern "C" int yukino_wifi_network_selftest(void *provider)
     service->setProperty("YukinoTestFixture",true);
     service->setProperty("IO80211InterfaceRole","Infrastructure");
     service->registerService(kIOServiceSynchronous);
+    if(!service->metaCast("IONetworkInterface") || !((IOService *)provider)->metaCast("IO80211Controller"))error=EINVAL;
     IOService *found=find_interface(name);
     if(found){found->release();error=EINVAL;}
     service->setProperty("IOInterfaceName",name);
     found=find_interface(name);
     if(found!=service)error=ENOENT;
     if(found)found->release();
+    OSDictionary *sc_match=IOService::serviceMatching("IONetworkInterface");
+    if(sc_match){OSDictionary *filter=OSDictionary::withCapacity(1);OSString *value=OSString::withCString(name);
+        if(filter && value){filter->setObject("IOInterfaceName",value);sc_match->setObject("IOPropertyMatch",filter);
+            IOService *sc=IOService::copyMatchingService(sc_match);if(sc!=service)error=ENOENT;if(sc)sc->release();}
+        else error=ENOMEM;
+        if(filter)filter->release();if(value)value->release();sc_match->release();
+    }else error=ENOMEM;
+    OSObject *prior=((IOService *)provider)->copyProperty("IOMACAddress");
+    const unsigned char controller_test_mac[]={2,0xaa,0x11,0x22,0x33,0x44};
+    if(!controller_mac((IOService *)provider,controller_test_mac))error=ENOMEM;
+    IORegistryEntry *controller=service->getParentEntry(gIOServicePlane);
+    OSData *controller_address=controller ? OSDynamicCast(OSData,controller->getProperty("IOMACAddress")):NULL;
+    if(controller!=(IOService *)provider || !controller_address || controller_address->getLength()!=6 ||
+       memcmp(controller_address->getBytesNoCopy(),controller_test_mac,6))error=EINVAL;
+    if(prior){((IOService *)provider)->setProperty("IOMACAddress",prior);prior->release();}
+    else ((IOService *)provider)->removeProperty("IOMACAddress");
     service->terminate(kIOServiceRequired|kIOServiceSynchronous);service->release();
     if(error)return error;
     IOLog("YukinoXNU: Apple80211 registry binding PASS BSD-only=no-match IOInterfaceName=match (no radio)\n");
+    IOLog("YukinoXNU: SystemConfiguration WiFi class hierarchy PASS network interface/controller (no radio)\n");
     /* Verify the exact original MobileGestalt paths with real registry APIs,
      * restoring development metadata before returning from this fixture. */
     const char *paths[]={"/chosen","/wlan"};

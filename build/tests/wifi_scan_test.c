@@ -30,6 +30,9 @@ int main(void)
         assert(!lk_wifi_scan_frame(p,bytes,&b));
         assert(b.channel==6 && b.ssid_bytes==4 && !memcmp(b.ssid,"test",4) && b.bssid[5]==0xaa);
         assert(b.rssi==(groups&4 ? -50:-127) && b.interval==100 && b.capability==0x11);
+        assert(b.rate_count==2 && b.rates[0]==2 && b.rates[1]==4);
+        /* Keep basic-rate bits in the raw IE, clear them in the iOS rate list. */
+        assert(b.ies[8]==0x82 && b.ies[9]==0x84);
         memset(encoded,0xa5,sizeof(encoded));assert(!lk_wifi_scan_ios(&b,encoded,1164,&used));
         assert(used==1164 && encoded[1164]==0xa5 && encoded[96]==4 && encoded[22]==(unsigned char)b.rssi);
         assert(encoded[28]==2 && encoded[33]==0xaa && encoded[138]==17 && encoded[140]==0);

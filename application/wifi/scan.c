@@ -76,7 +76,7 @@ int lk_wifi_scan_frame(const void *bytes,unsigned size,struct lk_wifi_bss *out)
         unsigned id=f[at],len=f[at+1];const unsigned char *v=f+at+2;
         if(id==0){if(ssid++ || len>32)return -5;b.ssid_bytes=len;for(unsigned i=0;i<len;++i)b.ssid[i]=v[i];}
         if(id==3){if(len!=1)return -5;b.channel=v[0];}
-        if(id==1 || id==50)for(unsigned i=0;i<len && b.rate_count<15;++i)b.rates[b.rate_count++]=v[i];
+        if(id==1 || id==50)for(unsigned i=0;i<len && b.rate_count<15;++i)b.rates[b.rate_count++]=v[i]&127;
         /* Preserve complete IEs only; never emit a truncated TLV. */
         if(len+2<=LK_WIFI_SCAN_IE_MAX-b.ie_bytes){
             for(unsigned i=0;i<len+2;++i)b.ies[b.ie_bytes+i]=f[at+i];
