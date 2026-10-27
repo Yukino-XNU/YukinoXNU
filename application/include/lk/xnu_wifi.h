@@ -28,5 +28,8 @@ int yukino_wifi_network_start(void *,const struct lk_wifi_probe *);
 int yukino_wifi_network_request(unsigned *);
 void yukino_wifi_network_complete(int,unsigned);
 void yukino_wifi_network_stop(void);
+struct lk_wifi_network_status {unsigned stage,gets,sets,last_type;int error,last_error;};
+void yukino_wifi_network_status(struct lk_wifi_network_status *);
+int yukino_wifi_network_selftest(void);
 int yukino_wifi_native_stop(void);
 int yukino_wifi_board_stop(void);

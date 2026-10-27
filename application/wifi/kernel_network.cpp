@@ -13,6 +13,7 @@ extern "C" {
 #include <net/if.h>
 #include <net/if_ether.h>
 #include <net/if_types.h>
+#include <net/if_dl.h>
 #include <net/ethernet.h>
 #include <net/kpi_interface.h>
 #include <kern/clock.h>
@@ -39,6 +40,7 @@ static struct {
     unsigned char mac[6];
     char name[16];
     unsigned logged;
+    lk_wifi_network_status status;
 } net;
 static errno_t output(ifnet_t,mbuf_t packet)
 {
@@ -46,6 +48,13 @@ static errno_t output(ifnet_t,mbuf_t packet)
     mbuf_freem(packet);return ENETDOWN;
 }
 static void detached(ifnet_t interface){ifnet_release(interface);}
+static int result(unsigned type,bool set,int error)
+{
+    IOLockLock(net.lock);
+    if(set)++net.status.sets;else ++net.status.gets;
+    net.status.last_type=type;net.status.last_error=error;
+    IOLockUnlock(net.lock);return error;
+}
 static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
 {
     if(!data && cmd!=SIOCSIFFLAGS)return EINVAL;
@@ -68,11 +77,11 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
         if(!error)error=copyout(buffer,(user_addr_t)r.data,used);
         if(!error){((lk_wifi_ios_request *)data)->length=used;}
     }else{
-        if(r.type!=19)return EOPNOTSUPP;
-        if(r.length!=24)return EINVAL;
+        if(r.type!=19)return result(r.type,true,EOPNOTSUPP);
+        if(r.length!=24)return result(r.type,true,EINVAL);
         error=copyin((user_addr_t)r.data,buffer,r.length);
         unsigned enabled=0;if(!error)error=lk_wifi_ios_power(buffer,r.length,&enabled);
-        if(error)return error;
+        if(error)return result(r.type,true,error);
         IOLockLock(net.lock);
         if(!net.alive)error=ENXIO;
         else if(net.pending || net.inflight)error=EBUSY;
@@ -88,34 +97,56 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
         IOLockUnlock(net.lock);
     }
     if(log)IOLog("YukinoXNU: Apple80211 %s type=%u length=%u rc=%d\n",cmd==LK_WIFI_IOS_GET ? "GET":"SET",r.type,r.length,error);
+    return result(r.type,cmd==LK_WIFI_IOS_SET,error);
+}
+static int allocate(const char *name,unsigned unit,const unsigned char *mac,ifnet_t *interface)
+{
+    ifnet_init_eparams params={};params.ver=IFNET_INIT_CURRENT_VERSION;params.len=sizeof(params);
+    params.flags=IFNET_INIT_LEGACY|IFNET_INIT_NX_NOAUTO;
+    params.uniqueid=mac;params.uniqueid_len=6;params.name=name;params.unit=unit;
+    params.family=IFNET_FAMILY_ETHERNET;params.type=IFT_ETHER;params.subfamily=IFNET_SUBFAMILY_WIFI;
+    params.output=output;params.demux=ether_demux;params.add_proto=ether_add_proto;params.del_proto=ether_del_proto;
+    params.check_multi=ether_check_multi;params.framer_extended=ether_frameout_extended;
+    static const unsigned char broadcast[6]={255,255,255,255,255,255};
+    params.broadcast_addr=broadcast;params.broadcast_len=6;params.ioctl=ioctl;params.detach=detached;
+    int error=ifnet_allocate_extended(&params,interface);if(error)return error;
+    /* DLIL doesn't infer these from family/type. Without addrlen, attach(NULL)
+     * creates a zero-length AF_LINK address and set_lladdr(mac,6) returns EINVAL. */
+    if((error=ifnet_set_addrlen(*interface,ETHER_ADDR_LEN)) ||
+       (error=ifnet_set_hdrlen(*interface,sizeof(ether_header))) ||
+       (error=ifnet_set_mtu(*interface,1500)) ||
+       (error=ifnet_set_flags(*interface,IFF_BROADCAST|IFF_SIMPLEX|IFF_MULTICAST,0xffff))){
+        ifnet_release(*interface);*interface=NULL;
+    }
     return error;
 }
+static int attach(ifnet_t interface,const unsigned char *mac)
+{
+    sockaddr_dl address={};address.sdl_len=sizeof(address);address.sdl_family=AF_LINK;
+    address.sdl_type=IFT_ETHER;address.sdl_alen=ETHER_ADDR_LEN;
+    memcpy(LLADDR(&address),mac,ETHER_ADDR_LEN);
+    return ifnet_attach(interface,&address);
+}
+static int failed(int error){net.status.error=error;return error;}
 extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_probe *p)
 {
     if(!provider || !p || !p->control_ready || !p->device_active || p->nvram_stage!=5 || p->nvram_error)return EINVAL;
     if(net.lock)return EBUSY;
     net.lock=IOLockAlloc();if(!net.lock)return ENOMEM;
     memcpy(net.mac,p->nvram.mac,6);memcpy(net.state.country,p->nvram.country,2);net.state.enabled=1;
-    ifnet_init_eparams params={};params.ver=IFNET_INIT_CURRENT_VERSION;params.len=sizeof(params);
-    params.flags=IFNET_INIT_LEGACY|IFNET_INIT_NX_NOAUTO;
-    params.uniqueid=net.mac;params.uniqueid_len=6;params.name="en";
-    params.family=IFNET_FAMILY_ETHERNET;params.type=IFT_ETHER;params.subfamily=IFNET_SUBFAMILY_WIFI;
-    params.output=output;params.demux=ether_demux;params.add_proto=ether_add_proto;params.del_proto=ether_del_proto;
-    params.check_multi=ether_check_multi;params.framer_extended=ether_frameout_extended;
-    static const unsigned char broadcast[6]={255,255,255,255,255,255};
-    params.broadcast_addr=broadcast;params.broadcast_len=6;params.ioctl=ioctl;params.detach=detached;
-    int error=ifnet_allocate_extended(&params,&net.interface);if(error)return error;
-    ifnet_set_mtu(net.interface,1500);
-    ifnet_set_flags(net.interface,IFF_BROADCAST|IFF_SIMPLEX|IFF_MULTICAST,0xffff);
-    error=ifnet_attach(net.interface,NULL);
+    net.status.stage=1;
+    int error=allocate("en",0,net.mac,&net.interface);if(error)return failed(error);
+    net.status.stage=2;error=attach(net.interface,net.mac);
     if(error){ifnet_release(net.interface);net.interface=NULL;return error;}
-    error=ifnet_set_lladdr(net.interface,net.mac,6);
-    if(error){yukino_wifi_network_stop();return error;}
+    net.status.stage=3;unsigned char actual[6];
+    error=ifnet_lladdr_copy_bytes(net.interface,actual,sizeof(actual));
+    if(!error && (memcmp(actual,net.mac,6) || ifnet_addrlen(net.interface)!=6 || ifnet_hdrlen(net.interface)!=14))error=EINVAL;
+    if(error){yukino_wifi_network_stop();return failed(error);}
     snprintf(net.name,sizeof(net.name),"%s%u",ifnet_name(net.interface),ifnet_unit(net.interface));
     net.service=new IO80211Interface;
     if(!net.service || !net.service->init() || !net.service->attach((IOService *)provider)){
         if(net.service){net.service->release();net.service=NULL;}
-        yukino_wifi_network_stop();return ENOMEM;
+        yukino_wifi_network_stop();return failed(ENOMEM);
     }
     net.service->setName(net.name);net.service->setProperty("BSD Name",net.name);
     net.service->setProperty("IOInterfaceNamePrefix","en");
@@ -131,9 +162,35 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     net.service->setProperty("IO80211PowerState",1,32);
     OSData *mac=OSData::withBytes(net.mac,6);
     if(mac){net.service->setProperty("IOMACAddress",mac);mac->release();}
-    IOLockLock(net.lock);net.alive=true;IOLockUnlock(net.lock);
+    IOLockLock(net.lock);net.alive=true;net.status.stage=4;IOLockUnlock(net.lock);
     net.service->registerService();
     IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD control ready, link down (station pending)\n",net.name);
+    return 0;
+}
+extern "C" void yukino_wifi_network_status(struct lk_wifi_network_status *status)
+{
+    if(!status)return;
+    if(!net.lock){*status={};return;}
+    IOLockLock(net.lock);*status=net.status;IOLockUnlock(net.lock);
+}
+extern "C" int yukino_wifi_network_selftest(void)
+{
+    /* Explicit QEMU diagnostic only. No radio, firmware probe or IO80211
+     * service is fabricated. Exercise the actual DLIL APIs and detach both. */
+    int old_error=0,error=0;
+    for(unsigned pass=0;pass<2;++pass){
+        unsigned char mac[6]={2,0,0,0,0,(unsigned char)(pass+1)},actual[6];ifnet_t interface=NULL;
+        error=allocate("ywt",pass,mac,&interface);if(error)return error;
+        if(!pass){ifnet_set_addrlen(interface,0);ifnet_set_hdrlen(interface,0);}
+        error=pass ? attach(interface,mac):ifnet_attach(interface,NULL);
+        if(error){ifnet_release(interface);return error;}
+        int set_error=ifnet_set_lladdr(interface,mac,6);
+        if(!pass){old_error=set_error;if(set_error!=EINVAL)error=EINVAL;}
+        else if(set_error || ifnet_addrlen(interface)!=6 || ifnet_hdrlen(interface)!=14 ||
+                ifnet_lladdr_copy_bytes(interface,actual,6) || memcmp(actual,mac,6))error=EINVAL;
+        ifnet_detach(interface);if(error)return error;
+    }
+    IOLog("YukinoXNU: WiFi BSD selftest PASS old_rc=%d MAC/header=6/14 (no radio)\n",old_error);
     return 0;
 }
 extern "C" int yukino_wifi_network_request(unsigned *enabled)

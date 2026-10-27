@@ -33,6 +33,11 @@ class YukinoWiFiHardware:public IOService {
         /* IOResources can match before the platform power root exists.
          * Never call the generic platform's unguarded root->addPowerChild. */
         if(IOPMrootDomain *root=IOService::getPMRootDomain())root->addPowerChild(self);
+        int frontend_test=0;
+        if(PE_parse_boot_argn("yukino-wifi-frontend-test",&frontend_test,sizeof(frontend_test)) && frontend_test==1){
+            int e=yukino_wifi_network_selftest();
+            if(e)panic("WiFi BSD selftest failed rc=%d",e);
+        }
         struct lk_wifi_probe s={};DTEntry node;const void *value;unsigned length;
         struct lk_wifi_bundle bundle;struct lk_wifi_image ram,patch;
         s.stage=1;s.error=-1;s.cancel_context=self;s.cancelled=cancelled;
@@ -113,6 +118,8 @@ class YukinoWiFiHardware:public IOService {
                 self->setProperty("BSDControlError",(unsigned)e,32);
                 self->setProperty("BSDControlReady",e==0);
                 if(!e)yukino_ui_wifi("WIFI iOS control attached; station association pending");
+                else {lk_wifi_network_status status;yukino_wifi_network_status(&status);
+                    snprintf(line,sizeof(line),"WIFI iOS attach FAILED stage=%u rc=%d",status.stage,e);yukino_ui_wifi(line);}
                 IOLog("YukinoXNU: WiFi iOS frontend rc=%d\n",e);
             }
             unsigned ticks=0;
@@ -125,7 +132,14 @@ class YukinoWiFiHardware:public IOService {
                 }
                 int e=yukino_wifi_runtime_poll(&s);
                 if(e){s.error=e;break;}
-                if(++ticks==250){self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;}
+                if(++ticks==250){
+                    self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
+                    lk_wifi_network_status status;yukino_wifi_network_status(&status);
+                    if(status.stage==4){
+                        snprintf(line,sizeof(line),"WIFI iOS N=%u GET=%u SET=%u last=%u/%d; station pending",
+                            status.stage,status.gets,status.sets,status.last_type,status.last_error);yukino_ui_wifi(line);
+                    }
+                }
                 IOSleep(20);
             }
             yukino_wifi_network_stop();
