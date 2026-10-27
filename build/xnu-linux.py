@@ -51,6 +51,7 @@ def patch_series(device_config=None):
 def bootstrap_sources():
     storage = [ROOT / path for path in ("application/block/io.c", "application/block/gpt.c", "application/block/cache.c",
         "application/include/lk/block_cache.h",
+        "application/ext4/read.c", "application/include/lk/ext4.h",
         "application/virtio/block.c", "application/xnu/kernel_storage.c",
         "application/include/lk/block.h", "application/include/lk/virtio_block.h",
         "application/ufs/host.c", "application/ufs/scsi.c", "application/ufs/uic.c", "application/include/lk/ufs.h", "application/include/lk/ufshci.h",
@@ -76,6 +77,7 @@ def bootstrap_sources():
         ROOT / "application/include/lk/wifi_runtime.h",
         ROOT / "application/wifi/wfdma.c", ROOT / "application/wifi/kernel_dma.c",
         ROOT / "application/wifi/runtime.c",
+        ROOT / "application/wifi/nvram.c", ROOT / "application/include/lk/wifi_nvram.h",
         ROOT / "application/include/lk/wifi_dma.h",
         ROOT / "application/pcie/mediatek_gen3.c",
         ROOT / "platform/mediatek/MT6985/pcie.c",

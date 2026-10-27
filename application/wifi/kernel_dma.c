@@ -57,7 +57,7 @@ static int ready(void *ctx)
         pause_us(ctx,1000);
     }return -3;
 }
-int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*master)(void *,int),void *ctx,const struct lk_wifi_bundle *bundle,struct lk_wifi_probe *probe)
+int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*master)(void *,int),void *ctx,const struct lk_wifi_bundle *bundle,const void *nvram,unsigned nvram_bytes,struct lk_wifi_probe *probe)
 {
     if(!regs || !master || !bundle || !probe)return -1;
     if(n.memory)return -16;
@@ -94,6 +94,21 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
             printf("YukinoXNU: WiFi runtime capabilities tags=%u known=%x product=%x FW=%x/%u MAC=%02x:%02x:%02x:%02x:%02x:%02x valid=%u NSS=%u 5GHz=%u HE=%u EHT=%u\n",
                 c->tags,c->known,c->product,c->fw_version,c->fw_build,c->mac[0],c->mac[1],c->mac[2],c->mac[3],c->mac[4],c->mac[5],c->mac_valid,c->nss,c->band5,c->he,c->eht);
         }
+    }
+    if(!error && nvram){
+        struct lk_wifi_nvram cfg={0};
+        probe->stage=124;error=lk_wifi_nvram_open(nvram,nvram_bytes,&cfg);
+        if(!error && !cfg.enabled)error=-4;
+        for(unsigned i=0;!error && i<cfg.tags;++i){
+            if(probe->cancelled && probe->cancelled(probe->cancel_context)){error=-15;break;}
+            void *packet=(void *)(n.memory+0xf0000);unsigned used=0;
+            error=lk_wifi_nvram_packet(nvram,nvram_bytes,i,(n.dl.sequence+2+i)&255,packet,LK_WIFI_COMMAND_SIZE,&used);
+            if(!error)error=lk_wifi_dma_nvram_send(&n.dma,packet,used);
+            if(!error){++probe->nvram_submitted;error=yukino_wifi_runtime_poll(probe);}
+        }
+        if(!error)probe->stage=125;
+        printf("YukinoXNU: WiFi NVRAM fragments TX-complete=%u/%u rc=%d; RF calibration still deferred\n",
+            probe->nvram_submitted,cfg.tags,error);
     }
     /* Read the actual post-command state even when START never returned ACK.
      * Keep its error: a ready bit cannot substitute for a validated reply. */

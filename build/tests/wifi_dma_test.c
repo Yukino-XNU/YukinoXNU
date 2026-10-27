@@ -1,4 +1,5 @@
 #include <lk/wifi_dma.h>
+#include <lk/wifi_nvram.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -187,6 +188,28 @@ int main(int argc,char **argv)
             assert(lk_wifi_dma_runtime_poll(&d,reply,sizeof(reply),&got)==1 && !got);
         }else assert(e==-3 && d.discarded==2 && d.failed);
         assert(!lk_wifi_dma_stop(&d) && !d.runtime);close_model(&m);
+    }
+    /* Factory NVRAM is a SET on command15 (never scatter16), option6 without
+     * ACK. Completion must not fabricate a firmware/calibration reply. */
+    for(unsigned failure=0;failure<2;++failure){
+        unsigned char nvram[2048]={1,0,1,0,0xb8,0x44,0x33,0x22,0x11,0x66,'C','N'};
+        nvram[257]=3;nvram[259]=1;
+        unsigned char config[1556];unsigned size;
+        assert(!lk_wifi_nvram_packet(nvram,sizeof(nvram),0,14,config,sizeof(config),&size));
+        init(&m,&io);assert(!lk_wifi_dma_start(&io,&d));
+        assert(lk_wifi_dma_nvram_send(&d,config,size)==-1);
+        command(&t,12,0);assert(!lk_wifi_dma_runtime_begin(&d));
+        unsigned previous=d.tx;
+        config[43]=3;assert(lk_wifi_dma_nvram_send(&d,config,size)==-1 && d.tx==previous);config[43]=6;
+        config[34]=0x2d;assert(lk_wifi_dma_nvram_send(&d,config,size)==-1 && d.tx==previous);config[34]=0x2e;
+        assert(lk_wifi_dma_nvram_send(&d,config,size-1)==-1 && d.tx==previous);
+        m.expect_reply=0;m.expected_size=size;memcpy(m.expected,config,size);m.stall_tx=failure;
+        for(unsigned i=0;i<(failure ? 1U:260U);++i){
+            int e=lk_wifi_dma_nvram_send(&d,config,size);
+            if(failure)assert(e==-3 && d.failed && d.tx==previous);
+            else assert(!e && d.last_tx_ring==15 && !d.tx_head[1] && d.rx==1 && d.stage==14);
+        }
+        assert(!lk_wifi_dma_stop(&d) && !m.master);close_model(&m);
     }
     /* Replay the exact photographed notification without fabricating a cap
      * response: it is consumable by the owner but never a capability result. */

@@ -1,5 +1,6 @@
 #pragma once
 #include <lk/wifi_runtime.h>
+#include <lk/wifi_nvram.h>
 struct lk_wifi_probe {
     int error;unsigned stage,link,vendor,device,bar,size,sync,own,inherited,rom,power;
     unsigned dma_stage,download_stage,commands,transferred,tx,rx,boot_test;
@@ -7,12 +8,14 @@ struct lk_wifi_probe {
     lk_u32 rx_header,rx_event;
     unsigned runtime_ready,runtime_events,runtime_bytes;
     struct lk_wifi_capability capability;
+    struct lk_wifi_nvram nvram;
+    int nvram_error;unsigned nvram_stage,nvram_dirty,nvram_submitted;
     void *cancel_context;
     int (*cancelled)(void *);
     lk_u64 dma_physical;
 };
 struct lk_wifi_bundle;struct lk_wifi_register_io;
-int yukino_wifi_download_native(const struct lk_wifi_register_io *,int (*)(void *,int),void *,const struct lk_wifi_bundle *,struct lk_wifi_probe *);
+int yukino_wifi_download_native(const struct lk_wifi_register_io *,int (*)(void *,int),void *,const struct lk_wifi_bundle *,const void *,unsigned,struct lk_wifi_probe *);
 int yukino_wifi_board_probe(struct lk_wifi_probe *,const struct lk_wifi_bundle *);
 void yukino_ui_wifi(const char *);
 

@@ -538,7 +538,7 @@ out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c appl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h
+out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -561,6 +561,8 @@ out/tests/pcie_test: build/tests/pcie_test.c application/pcie/mediatek_gen3.c pl
 test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_test out/tests/pcie_test out/tests/wifi_test out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
 	./out/tests/wifi_dma_test
 	./out/tests/wifi_unified_test
+	./out/tests/wifi_nvram_test
+	python3 build/tests/test_ext4.py
 	./out/tests/wifi_runtime_test
 	./out/tests/wifi_power_test
 	./out/tests/pcie_test
@@ -664,3 +666,13 @@ out/tests/wifi_unified_test: build/tests/wifi_unified_test.c application/wifi/ru
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
 test: out/tests/wifi_unified_test
+
+out/tests/ext4_test: build/tests/ext4_test.c application/ext4/read.c application/include/lk/ext4.h application/include/lk/endian.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+out/tests/wifi_nvram_test: build/tests/wifi_nvram_test.c application/wifi/nvram.c application/include/lk/wifi_nvram.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/ext4_test out/tests/wifi_nvram_test

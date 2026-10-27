@@ -149,7 +149,7 @@ static int exchange(void *context,const void *packet,unsigned bytes,void *event,
 {
     struct lk_wifi_dma *d=context;
     if(!d || !d->active || d->failed || !packet || !received || (!bytes || bytes>LK_WIFI_COMMAND_SIZE) || (event && (capacity<(kind ? 12U:9U) || bytes<(kind ? 48U:64U))) || (!event && (capacity || bytes>LK_WIFI_SCATTER_SIZE)))return -1;
-    *received=0;const unsigned char *p=packet;unsigned q=event ? 0:1,n=d->tx_head[q],buffer=TX_BUFFER(q,n),desc=TX_TABLE(q)+16*n;
+    *received=0;const unsigned char *p=packet;unsigned q=event || kind ? 0:1,n=d->tx_head[q],buffer=TX_BUFFER(q,n),desc=TX_TABLE(q)+16*n;
     d->stage=10;d->last_tx_ring=15+q;
     for(unsigned i=0;i<bytes;++i)mem(d,buffer)[i]=p[i];
     sync(d,buffer,bytes,0);
@@ -165,7 +165,7 @@ static int exchange(void *context,const void *packet,unsigned bytes,void *event,
         pause_us(d,50);
     }
     ++d->tx;d->tx_head[q]=next;
-    if(!event)return 0;
+    if(!event){if(kind)d->stage=14;return 0;}
     /* Shipping wlanConfigWifiFunc gives WIFI_START 3000ms for its reply.
      * Do not resend a start command after timeout or treat readiness as ACK. */
     unsigned budget=kind || p[36]==2 ? LK_WIFI_START_ACK_US:1000000U;
@@ -194,6 +194,14 @@ int lk_wifi_dma_runtime_exchange(struct lk_wifi_dma *d,const void *packet,unsign
 {
     if(!d || !d->runtime || !event || bytes!=56)return -1;
     return exchange(d,packet,bytes,event,capacity,received,1);
+}
+int lk_wifi_dma_nvram_send(struct lk_wifi_dma *d,const void *packet,unsigned bytes)
+{
+    if(!d || !d->runtime || !packet || bytes!=1556)return -1;
+    const unsigned char *p=packet;
+    if(le(p)!=(1556U|(2U<<23)) || le(p+4)!=(1U<<14) || p[32]!=0xf4 || p[33]!=5 ||
+       p[34]!=0x2e || p[35] || p[37]!=0xa0 || p[43]!=6 || le(p+48) || le(p+52)!=0x05e00000)return -1;
+    unsigned ignored=0;return exchange(d,packet,bytes,0,0,&ignored,3);
 }
 int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned *received)
 {

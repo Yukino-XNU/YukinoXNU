@@ -46,6 +46,37 @@ static struct {
 static LCK_GRP_DECLARE(storage_group,"yukino-storage");
 static LCK_MTX_DECLARE(storage_lock,&storage_group);
 
+int yukino_storage_partition_open(const char *name,struct lk_native_partition *out)
+{
+    if(!name || !out)return LK_BLOCK_INVALID;
+    *out=(struct lk_native_partition){0};
+    lck_mtx_lock(&storage_lock);
+    int e=LK_BLOCK_NOT_FOUND;
+    if(storage.initialized && !storage.error && storage.source.read){
+        struct lk_gpt_partition p;
+        e=lk_gpt_find(&storage.source,name,storage.scratch,sizeof(storage.scratch),&p);
+        if(!e){
+            if(!p.count || p.first>storage.source.count || p.count>storage.source.count-p.first ||
+               p.count>~(lk_u64)0/storage.source.size)e=LK_BLOCK_INVALID;
+            else *out=(struct lk_native_partition){p.first,p.count,p.count*storage.source.size,storage.source.size};
+        }
+    }
+    lck_mtx_unlock(&storage_lock);return e;
+}
+int yukino_storage_partition_read(void *context,lk_u64 offset,unsigned bytes,void *out)
+{
+    const struct lk_native_partition *p=context;
+    if(!p || !out || !bytes || bytes>65536 || offset>p->bytes || bytes>p->bytes-offset)return LK_BLOCK_INVALID;
+    lck_mtx_lock(&storage_lock);
+    int e=LK_BLOCK_INVALID;
+    if(storage.initialized && !storage.error && storage.source.read && p->block_size==storage.source.size &&
+       p->count && p->first<=storage.source.count && p->count<=storage.source.count-p->first &&
+       p->count<=~(lk_u64)0/p->block_size && p->bytes==p->count*p->block_size &&
+       p->first<=~(lk_u64)0/p->block_size && offset<=~(lk_u64)0-p->first*p->block_size)
+        e=lk_block_read_bytes(&storage.source,p->first*p->block_size+offset,bytes,out,storage.scratch,sizeof(storage.scratch));
+    lck_mtx_unlock(&storage_lock);return e;
+}
+
 static int native_error(int error)
 {
     switch (error) {

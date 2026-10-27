@@ -1,6 +1,8 @@
 /* Native corot PCIe0/MT6639 bring-up owner; no association or data TX. */
 #include <lk/xnu_wifi.h>
 #include <lk/wifi_runtime.h>
+#include <lk/ext4.h>
+#include <lk/xnu_storage.h>
 #include <platform/pcie.h>
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
@@ -48,6 +50,31 @@ static struct bank banks[8],bar;
 static struct lk_pcie_io io[8];
 static struct lk_wifi_register_io chip;
 static struct lk_wifi_power power;
+/* Factory configuration stays private to the board owner. Never publish raw
+ * calibration, mutate nvdata, or substitute a generic firmware template. */
+static struct lk_ext4 nvfs;
+static struct lk_native_partition nvpart;
+static unsigned char nvdata[LK_WIFI_NVRAM_MAX];
+static void board_nvram(struct lk_wifi_probe *s)
+{
+    s->nvram_stage=1;
+    int e=yukino_storage_partition_open("nvdata",&nvpart);
+    if(!e){s->nvram_stage=2;const struct lk_ext4_io io={&nvpart,nvpart.bytes,yukino_storage_partition_read};
+        e=lk_ext4_open(&nvfs,&io);}
+    if(!e){s->nvram_dirty=nvfs.needs_recovery;s->nvram_stage=3;
+        /* A dirty journal may contain a newer calibration record. No replay
+         * and no RF programming from an uncommitted factory filesystem. */
+        if(s->nvram_dirty)e=LK_BLOCK_BUSY;
+        else {unsigned size=0;e=lk_ext4_file(&nvfs,"/APCFG/APRDEB/WIFI",nvdata,sizeof(nvdata),&size);
+            if(!e){s->nvram_stage=4;e=lk_wifi_nvram_open(nvdata,size,&s->nvram);}}
+    }
+    s->nvram_error=e;
+    if(e){memset(nvdata,0,sizeof(nvdata));
+        printf("YukinoXNU: WiFi nvdata read-only stage=%u rc=%d journal_pending=%u\n",s->nvram_stage,e,s->nvram_dirty);}
+    else {s->nvram_stage=5;const struct lk_wifi_nvram *n=&s->nvram;
+        printf("YukinoXNU: WiFi factory NVRAM bytes=%u version=%u/%u tags=%u enabled=%u MAC=%02x:%02x:%02x:%02x:%02x:%02x (not programmed)\n",
+            n->size,n->version,n->peer_version,n->tags,n->enabled,n->mac[0],n->mac[1],n->mac[2],n->mac[3],n->mac[4],n->mac[5]);}
+}
 int yukino_wifi_board_stop(void)
 {
     int e=yukino_wifi_native_stop();int cleanup=lk_wifi_power_end(&power);
@@ -66,6 +93,7 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
         0x1c00d000,0x1000,0x11100000,0x1000,0x11110000,0x1000,0x112f0000,0x4000,0x10005000,0x1000};
     if(memcmp(regs,expected,sizeof(regs)) || SecureDTGetProperty(node,"pins",&p,&n)!=kSuccess || n!=sizeof(pins))return -1;
     memcpy(pins,p,n);if(pins[0]!=239 || pins[1]!=241 || pins[2]!=159)return -1;
+    board_nvram(s);
     for(unsigned i=0;i<8;++i){
         banks[i]=(struct bank){ml_io_map(regs[i*2],regs[i*2+1]),(unsigned)regs[i*2+1]};
         if(!banks[i].base)return -2;
@@ -96,7 +124,8 @@ int yukino_wifi_board_probe(struct lk_wifi_probe *s,const struct lk_wifi_bundle 
         printf("YukinoXNU: WiFi ROM stage=%u rc=%d index=%x own=%x sync=%x\n",rom.stage,error,rom.index,rom.own,rom.sync);
         if(!error){
             if(ep.vendor!=0x14c3 || ep.device!=0x6639 || ep.bar_size<0x200000){error=-8;s->stage=69;}
-            else error=yukino_wifi_download_native(&chip,master,&io[6],bundle,s);
+            else {int config=s->nvram_stage==5 && !s->nvram_error && s->nvram.enabled;
+                error=yukino_wifi_download_native(&chip,master,&io[6],bundle,config ? nvdata:NULL,config ? s->nvram.size:0,s);}
         }
     }
 restore:

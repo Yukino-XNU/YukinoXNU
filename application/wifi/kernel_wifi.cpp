@@ -69,6 +69,18 @@ class YukinoWiFiHardware:public IOService {
             s.stage,s.error,s.dma_stage,s.sync,s.rx_bytes,s.rx_declared,s.rx_header,s.rx_event,s.rx_error);
         self->setProperty("RuntimeCommandReady",s.runtime_ready!=0);
         self->setProperty("RuntimeOwnsDevice",s.runtime_ready!=0);
+        self->setProperty("FactoryNVRAMStage",s.nvram_stage,32);
+        self->setProperty("FactoryNVRAMError",(unsigned)s.nvram_error,32);
+        self->setProperty("FactoryNVRAMJournalPending",s.nvram_dirty!=0);
+        self->setProperty("FactoryNVRAMValid",s.nvram_stage==5 && !s.nvram_error);
+        self->setProperty("NVRAMFragmentsSubmitted",s.nvram_submitted,32);
+        self->setProperty("RadioCalibrationReady",false);
+        if(s.nvram_stage==5 && !s.nvram_error){
+            self->setProperty("FactoryNVRAMBytes",s.nvram.size,32);
+            self->setProperty("FactoryNVRAMTags",s.nvram.tags,32);
+            OSData *mac=OSData::withBytes(s.nvram.mac,6);
+            if(mac){self->setProperty("FactoryMACAddress",mac);mac->release();}
+        }
         if(s.runtime_ready){
             const struct lk_wifi_capability *c=&s.capability;
             self->setProperty("CapabilityTagCount",c->tags,32);
@@ -87,7 +99,8 @@ class YukinoWiFiHardware:public IOService {
                 self->setProperty("SupportsHE",c->he!=0);
                 self->setProperty("SupportsEHT",c->eht!=0);
             }
-            snprintf(line,sizeof(line),"WIFI runtime ready tags=%u MAC=%s NSS=%u; native owner active",c->tags,c->mac_valid ? "valid":"unavailable",c->nss);
+            snprintf(line,sizeof(line),"WIFI runtime tags=%u NSS=%u MAC=%s NVRAM=%u/%d; network pending",c->tags,c->nss,
+                c->mac_valid ? "firmware":s.nvram_stage==5 && !s.nvram_error ? "factory":"unavailable",s.nvram_stage,s.nvram_error);
         }
         IOLog("YukinoXNU: %s\n",line);yukino_ui_wifi(line);
         /* Only this worker accesses MCU rings. Native contexts and pinned
