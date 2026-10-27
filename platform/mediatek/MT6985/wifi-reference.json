@@ -26,7 +26,9 @@
     "include/nic_uni_cmd_event.h": "8fcb1e4f3e2dc3fabddc26d57501605ca3fc9aefc3b70081ab9ca095014cad9a",
     "include/nic_cmd_event.h": "d20e91a710682a3f1f31719cc67f101fb06492e24b4a8d85ffacee2d967dba9c",
     "nic/nic_uni_cmd_event.c": "c3fc08c26088779760f5f21f7b1dc386cbac25518b69b8db1e711c56c8209363",
-    "nic/nic_cmd_event.c": "1c2fc1db62396df8cd8e73c02e5a101875d8275971c5c9664ca478047efbcfad"
+    "nic/nic_cmd_event.c": "1c2fc1db62396df8cd8e73c02e5a101875d8275971c5c9664ca478047efbcfad",
+    "include/nic/nic_connac3x_rx.h": "267a81ea102755d131c51ffe861e9b94b509c76c419578e3fe16067707fcf352",
+    "include/nic/nic_rx.h": "be7fc1c8ff19314a09dda7249d401680b172efde26472d22bf5f301d1e1e9ca1"
   },
   "prefix": "vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/"
 }

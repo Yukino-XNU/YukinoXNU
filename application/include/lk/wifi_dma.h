@@ -29,5 +29,6 @@ int lk_wifi_dma_stop(struct lk_wifi_dma *);
  * begin; init/scatter submissions are forbidden after transition. */
 int lk_wifi_dma_runtime_begin(struct lk_wifi_dma *);
 int lk_wifi_dma_runtime_exchange(struct lk_wifi_dma *,const void *,unsigned,void *,unsigned,unsigned *);
-/* Return 0 for one event, 1 for no event; caller bounds drain batches. */
+/* Return 0 for one event, 1 for no event, 2 for a consumed non-event RX.
+ * The caller bounds drain batches and must continue after 2. */
 int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *,void *,unsigned,unsigned *);

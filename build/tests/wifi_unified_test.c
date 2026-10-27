@@ -5,7 +5,7 @@
 static void u16(unsigned char *p,unsigned v){p[0]=v;p[1]=v>>8;}
 static unsigned event(unsigned char *p)
 {
-    memset(p,0,128);u16(p,80);u16(p+2,0xe000);p[4]=0x43;p[5]=13;p[6]=2;u16(p+12,4);
+    memset(p,0,128);u16(p,80);u16(p+2,0x3800);p[4]=0x43;p[5]=13;p[6]=2;u16(p+12,4);
     u16(p+16,5);u16(p+18,8);u16(p+20,0x6639);p[22]=1;
     u16(p+24,6);u16(p+26,28);u16(p+28,0x1234);u16(p+30,9);
     u16(p+52,7);u16(p+54,12);p[56]=2;p[57]=0x11;p[58]=0x22;p[59]=0x33;p[60]=0x44;p[61]=0x55;
@@ -36,8 +36,11 @@ int main(void)
     }
     memcpy(q,p,size);q[6]=0;bad(q,size);q[6]=6;assert(!lk_wifi_capability_result(q,size,&c) && c.unsolicited);
     memcpy(q,p,size);q[4]=0x44;bad(q,size);
-    memcpy(q,p,size);u16(q+2,7);assert(!lk_wifi_capability_result(q,size,&c));
-    u16(q+2,8);bad(q,size);
+    /* Runtime packed type follows the production 380f mask, not ROM values. */
+    for(unsigned type=0;type<65536;++type){memcpy(q,p,size);u16(q+2,type);
+        if((type&0x380f)==0x3800)assert(!lk_wifi_capability_result(q,size,&c));
+        else bad(q,size);
+    }
     memcpy(q,p,size);u16(q+12,0);bad(q,size);u16(q+12,65535);bad(q,size);
     memcpy(q,p,size);u16(q+64,7);bad(q,size); /* duplicate MAC tag */
     memcpy(q,p,size);q[72]=0;bad(q,size);

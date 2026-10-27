@@ -139,6 +139,7 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
     for(unsigned i=0;i<32;++i){unsigned bytes=0;
         int e=lk_wifi_dma_runtime_poll(&n.dma,event,LK_WIFI_RUNTIME_EVENT_MAX,&bytes);
         if(e==1)return 0;
+        if(e==2)continue;
         if(e)return e;
         ++probe->runtime_events;
     }

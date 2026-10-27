@@ -99,14 +99,23 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
      * never use that untrusted length as a copy or cache-maintenance size. */
     for(unsigned i=0;i<16;++i)d->rx_words[i]=le(mem(d,buffer+i*4));
     const unsigned char *p=mem(d,buffer+32);
-    unsigned declared=p[0]|(unsigned)p[1]<<8;d->rx_declared=declared;
+    unsigned declared=0;int match=0;d->rx_declared=0;
     if(!(flags&0x40000000U)){d->rx_error=1;return -5;}
-    /* Only status (one byte after the eight-byte init header) is consumed.
-     * Reserved result bytes need not be transmitted by every ROM revision. */
+    /* Runtime first classifies the outer RXD; ROM has its own wire layout. */
+    if(kind){
+        if(bytes<4 || bytes>4096){d->rx_error=2;return -5;}
+        lk_u32 rxd=le(mem(d,buffer));unsigned total=rxd&0xffff;
+        if(total<4 || total>bytes || bytes-total>3){d->rx_error=5;return -5;}
+        /* Event ring also carries other RX packet classes. Classify the RXD
+         * before reading an event header, as the production receive path does. */
+        if(!lk_wifi_runtime_event_type(rxd>>16))goto consumed;
+    }
+    /* Runtime event header12 versus ROM header8 plus one status byte. */
     unsigned minimum=kind ? 12U:9U;
     if(bytes<32+minimum || bytes>4096){d->rx_error=2;return -5;}
+    declared=p[0]|(unsigned)p[1]<<8;d->rx_declared=declared;
     unsigned type=p[2]|(unsigned)p[3]<<8;
-    if(!lk_wifi_event_type(type)){d->rx_error=3;return -5;}
+    if(kind ? !lk_wifi_runtime_event_type(type):!lk_wifi_event_type(type)){d->rx_error=3;return -5;}
     unsigned length;
     /* ROM event byte counts may include the RXD. Strip it exactly once;
      * allow at most DWORD transfer padding, not arbitrary trailing data. */
@@ -115,13 +124,15 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
     else{d->rx_error=4;return -5;}
     /* The startup capability event may be unsolicited: production dispatches
      * by unified event ID. Polling accepts other events for the owner to drain. */
-    int match=kind==2 || (kind==1 ? (p[4]==eid && (p[6]&2)):p[5]==seq);
+    match=kind==2 || (kind==1 ? (p[4]==eid && (p[6]&2)):p[5]==seq);
     if(match){if(length>capacity)return -6;
         for(unsigned i=0;i<length;++i)((unsigned char *)event)[i]=p[i];
         ((unsigned char *)event)[0]=(unsigned char)length;
         ((unsigned char *)event)[1]=(unsigned char)(length>>8);
         *size=length;
-    }else ++d->discarded;
+    }
+consumed:
+    if(!match)++d->discarded;
     ++d->rx;d->rx_head=(n+1)%LK_WIFI_RX_COUNT;
     /* All eight descriptors in this 128B group have completed. Device cannot
      * revisit them until CIDX is published after the entire group is clean. */
@@ -132,7 +143,7 @@ static int receive(struct lk_wifi_dma *d,void *event,unsigned capacity,unsigned 
         sync(d,RX_TABLE+first*16,128,0);
         if(wr(d,0x568,n))return -2;
     }
-    return match ? 0:1;
+    return match ? 0:(kind ? 2:1);
 }
 static int exchange(void *context,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received,unsigned kind)
 {
@@ -161,7 +172,7 @@ static int exchange(void *context,const void *packet,unsigned bytes,void *event,
     d->stage=12;start=now(d);
     for(unsigned count=0;count<budget/50 && now(d)-start<budget;++count){
         error=receive(d,event,capacity,received,p[39],kind,0x43);if(!error){d->stage=14;return 0;}
-        if(error!=1)goto failed;
+        if(error!=1 && error!=2)goto failed;
         pause_us(d,50);
     }
     error=-3;

@@ -18,7 +18,7 @@ int lk_wifi_capability_result(const void *bytes,unsigned size,struct lk_wifi_cap
 {
     if(!bytes || !out || size<16 || size>LK_WIFI_RUNTIME_EVENT_MAX)return -1;
     const unsigned char *p=bytes;
-    if(u16(p)!=size || !lk_wifi_event_type(u16(p+2)) || p[4]!=0x43 || !(p[6]&2))return -4;
+    if(u16(p)!=size || !lk_wifi_runtime_event_type(u16(p+2)) || p[4]!=0x43 || !(p[6]&2))return -4;
     unsigned count=u16(p+12),at=16;if(!count || count>256 || count>(size-at)/4)return -5;
     struct lk_wifi_capability c={.tags=count,.sequence=p[5],.unsolicited=!!(p[6]&4)};
     for(unsigned i=0;i<count;++i){

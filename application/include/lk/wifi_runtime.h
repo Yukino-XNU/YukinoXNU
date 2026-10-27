@@ -31,8 +31,8 @@ struct lk_wifi_download_io {
 #define LK_WIFI_SCATTER_SIZE 2048U
 #define LK_WIFI_COMMAND_SIZE (64U+LK_WIFI_SCATTER_SIZE)
 /* MT6639 ROM replies use 7 on corot (captured semaphore event); the generic
- * gen4m event header documents E000. Keep the same bounded allowlist in both
- * DMA framing and the init/unified command result decoders. */
+ * gen4m event header documents E000. These unpacked ROM values
+ * must not be used to classify Connac3x runtime events. */
 static inline int lk_wifi_event_type(unsigned type)
 {return type==7 || type==0xe000;}
 struct lk_wifi_download {unsigned stage,sequence,commands,bytes,status,entry,patch_skipped;};
@@ -40,7 +40,11 @@ int lk_wifi_init_packet(void *,unsigned,unsigned,unsigned,const void *,unsigned,
 int lk_wifi_init_result(const void *,unsigned,unsigned,unsigned,unsigned *);
 int lk_wifi_download(const struct lk_wifi_download_io *,const struct lk_wifi_bundle *,void *,unsigned,struct lk_wifi_download *);
 
-/* Unified runtime wire protocol, separate from ROM init commands. */
+/* Unified runtime wire protocol, separate from ROM init commands.
+ * Production nic_connac3x_rx.h: packet-type bits plus SW-event subtype.
+ * Other bits may carry flags; compare the vendor mask, not literal equality. */
+static inline int lk_wifi_runtime_event_type(unsigned type)
+{return (type&0x380fU)==0x3800U;}
 #define LK_WIFI_RUNTIME_EVENT_MAX 4064U
 struct lk_wifi_capability {
     unsigned tags,known,mac_valid,product,eco,fw_version,fw_build,sequence,unsolicited;
