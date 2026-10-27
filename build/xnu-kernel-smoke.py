@@ -86,6 +86,7 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("--embedded", action="store_true", help="test bundled XNU against unrelated/missing Android initrd")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "out/xnu/linux/kernel")
     args = parser.parse_args()
     global OUT
     if args.output: OUT = args.output.resolve()
@@ -97,7 +98,7 @@ def main():
     if Path(qemu) == local:
         env["LD_LIBRARY_PATH"] = str(local.parent.parent / "lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
     OUT.mkdir(parents=True, exist_ok=True)
-    kernel = ROOT / "out/xnu/linux/kernel"
+    kernel = args.kernel
     spec = importlib.util.spec_from_file_location("pack_xnu", ROOT / "build/pack-xnu.py")
     packer = importlib.util.module_from_spec(spec); spec.loader.exec_module(packer)
     payload = OUT / "payload.bin"

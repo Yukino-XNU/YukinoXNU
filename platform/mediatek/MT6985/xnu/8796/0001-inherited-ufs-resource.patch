@@ -5,8 +5,8 @@
  libkern/yukino/ufs_host.c		standard
  libkern/yukino/ufs_scsi.c		standard
 +
-+libkern/yukino/mt6985_ufs.c		standard
-+libkern/yukino/mt6985_xnu_storage.c	standard
++libkern/yukino/platform_ufs.c		standard
++libkern/yukino/platform_xnu_storage.c	standard
 --- a/libkern/conf/Makefile.template
 +++ b/libkern/conf/Makefile.template
 @@ -228,3 +228,8 @@
@@ -15,6 +15,6 @@
  endif
 +
 +ifeq ($(CURRENT_MACHINE_CONFIG),VMAPPLE)
-+mt6985_ufs.o_CFLAGS_ADD += -mgeneral-regs-only
-+mt6985_xnu_storage.o_CFLAGS_ADD += -mgeneral-regs-only
++platform_ufs.o_CFLAGS_ADD += -mgeneral-regs-only
++platform_xnu_storage.o_CFLAGS_ADD += -mgeneral-regs-only
 +endif

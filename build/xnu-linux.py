@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,12 +20,36 @@ TOOLS = ROOT / "build/tools/xnu-linux"
 OUT = ROOT / "out/xnu/linux"
 LLVM = ROOT / "build/tools/llvm/usr/lib/llvm-18/bin"
 MANIFEST = ROOT / "build/xnu-linux.json"
-DEVICE_CONFIG = ROOT / "devices/mediatek/xiaomi-corot/device.mk"
+DEVICE_CONFIG = None
+sys.path.insert(0, str(ROOT / "build"))
+from config import configuration, products
+from functools import lru_cache
+
+
+@lru_cache(maxsize=None)
+def native_configuration(path):
+    config = configuration(path)
+    if config["XNU_NATIVE_SUPPORTED"] != "1":
+        raise ValueError(f"native XNU is not enabled by {path}")
+    return config
+
+
+def selected_device():
+    if DEVICE_CONFIG is not None:
+        return Path(DEVICE_CONFIG).resolve()
+    available = []
+    for _, path in sorted(set(products().values())):
+        config = configuration(ROOT / path)
+        if config["XNU_NATIVE_SUPPORTED"] == "1":
+            available.append(ROOT / path)
+    if len(available) != 1:
+        raise ValueError("select a native XNU device with --device-config")
+    return available[0]
 
 
 def patch_series(device_config=None):
     """Apply shared, SoC and device overlays in that order, without make evaluation."""
-    config = Path(device_config or DEVICE_CONFIG).resolve()
+    config = Path(device_config or selected_device()).resolve()
     if not config.is_relative_to((ROOT / "devices").resolve()) or config.name != "device.mk":
         raise ValueError("XNU device configuration must be a devices/.../device.mk file")
     values = {}
@@ -49,74 +74,32 @@ def patch_series(device_config=None):
 
 
 def bootstrap_sources():
-    storage = [ROOT / path for path in ("application/block/io.c", "application/block/gpt.c", "application/block/cache.c",
-        "application/include/lk/block_cache.h",
-        "application/ext4/read.c", "application/include/lk/ext4.h",
-        "application/virtio/block.c", "application/xnu/kernel_storage.c",
-        "application/include/lk/block.h", "application/include/lk/virtio_block.h",
-        "application/ufs/host.c", "application/ufs/scsi.c", "application/ufs/uic.c", "application/include/lk/ufs.h", "application/include/lk/ufshci.h",
-        "application/include/lk/xnu_storage.h", "application/include/lk/endian.h",
-        "platform/mediatek/MT6985/ufs.c", "platform/mediatek/MT6985/xnu_storage.c",
-        "platform/mediatek/MT6985/include/platform/ufs.h")]
-    return storage + [ROOT / "application/entropy" / name for name in ("arm64.c", "random.c", "seed.c", "secure_provider.c")] + [
-        ROOT / "application/arch/arm64/smccc.S",
-        ROOT / "application/xnu/kernel_console.c", ROOT / "application/include/lk/xnu_console.h",
-        ROOT / "application/xnu/kernel_sample.c",
-        ROOT / "application/xnu/kernel_task_sample.c",
-        ROOT / "application/spi/mediatek.c", ROOT / "application/touch/goodix.c",
-        ROOT / "application/spmi/pmif.c", ROOT / "application/spmi/kernel_pmif.c",
-        ROOT / "devices/mediatek/xiaomi-corot/xnu_touch.c",
-        ROOT / "devices/mediatek/xiaomi-corot/xnu_buttons.c",
-        ROOT / "devices/mediatek/xiaomi-corot/xnu_power.c",
-        ROOT / "platform/mediatek/MT6985/kernel_i2c.c",
-        ROOT / "application/i2c/mediatek.c",
-        ROOT / "application/power/bq28z610.c", ROOT / "application/power/mt6375.c",
-        ROOT / "application/power/kernel_battery.cpp",
-        ROOT / "application/gpio/mediatek.c", ROOT / "application/include/lk/gpio.h",
-        ROOT / "application/wifi/power.c", ROOT / "application/wifi/rom.c", ROOT / "application/wifi/command.c",
-        ROOT / "application/include/lk/wifi_runtime.h",
-        ROOT / "application/wifi/wfdma.c", ROOT / "application/wifi/kernel_dma.c",
-        ROOT / "application/wifi/runtime.c",
-        ROOT / "application/wifi/nvram.c", ROOT / "application/include/lk/wifi_nvram.h",
-        ROOT / "application/include/lk/wifi_dma.h",
-        ROOT / "application/pcie/mediatek_gen3.c",
-        ROOT / "platform/mediatek/MT6985/pcie.c",
-        ROOT / "platform/mediatek/MT6985/include/platform/pcie.h",
-        ROOT / "application/wifi/firmware.c", ROOT / "application/wifi/bundle.c",
-        ROOT / "application/wifi/mt6639.c", ROOT / "application/wifi/kernel_wifi.cpp",
-        ROOT / "devices/mediatek/xiaomi-corot/xnu_wifi.c",
-        ROOT / "application/include/lk/wifi.h", ROOT / "application/include/lk/pcie.h",
-        ROOT / "application/include/lk/xnu_wifi.h",
-        ROOT / "application/include/lk/power.h", ROOT / "application/include/lk/xnu_power.h",
-        ROOT / "application/include/lk/xnu_pmif.h", ROOT / "application/include/lk/xnu_buttons.h",
-        ROOT / "application/include/lk/buttons.h",
-        ROOT / "application/include/lk/spi.h", ROOT / "application/include/lk/goodix.h",
-        ROOT / "application/include/lk/pmif.h", ROOT / "application/include/lk/xnu_touch.h",
-        ROOT / "application/xnu/kernel_platform.cpp", ROOT / "application/xnu/kernel_cpu.cpp",
-        ROOT / "application/xnu/kernel_keystore.cpp", ROOT / "application/xnu/kernel_watchdog.cpp",
-        ROOT / "application/xnu/kernel_surface.cpp", ROOT / "application/xnu/kernel_framebuffer.cpp",
-        ROOT / "application/include/lk/xnu_surface.h", ROOT / "application/include/lk/xnu_frame_refs.h", ROOT / "application/include/lk/fb_blit.h",
-        ROOT / "application/include/lk/xnu_surface_use.h",
-        ROOT / "application/include/lk/xnu_swap.h",
-        ROOT / "application/include/lk/xnu_user_memory.h",
-        ROOT / "application/include/lk/xnu_keybag_state.h",
-        ROOT / "application/simplefb/blit.c",
-        ROOT / "application/hid/kernel_hid.cpp", ROOT / "application/hid/event_service.h",
-        ROOT / "application/hid/debug.h", ROOT / "application/hid/graphics_types.h",
-        ROOT / "application/xnu/kernel_trace.c", ROOT / "application/xnu/kernel_trace_vectors.S", ROOT / "application/include/lk/xnu_trace.h",
-        ROOT / "application/include/lk/xnu_trace_asm.h",
-        ROOT / "application/include/lk/secure_rng.h", ROOT / "application/include/lk/smccc.h",
-        ROOT / "application/simplefb/layout.c",
-        ROOT / "application/include/lk/font.h",
-        ROOT / "application/include/lk/simplefb.h", ROOT / "application/include/lk/fdt.h",
-        ROOT / "application/include/lk/memory.h",
-        ROOT / "platform/mediatek/MT6985/xnu_console.c", ROOT / "platform/mediatek/MT6985/display.c",
-        ROOT / "platform/mediatek/MT6985/include/platform/display.h",
-        ROOT / "application/xnu/kernel_random.c", ROOT / "application/include/lk/xnu_random.h",
-        ROOT / "application/gic/affinity.c", ROOT / "application/gic/group1.c",
-        ROOT / "application/xnu/kernel_irq.c", ROOT / "application/include/lk/xnu_irq.h",
-        ROOT / "application/include/lk/gic.h", ROOT / "application/include/lk/memory_map.h",
-        ROOT / "application/include/lk/entropy.h", ROOT / "application/include/lk/types.h"]
+    config = native_configuration(str(selected_device()))
+    result = []
+    for key in ("XNU_COMMON_SOURCES", "XNU_PLATFORM_SOURCES", "XNU_DEVICE_SOURCES"):
+        for name in config[key].split():
+            path = (ROOT / name).resolve()
+            if not path.is_relative_to(ROOT) or not path.is_file():
+                raise ValueError(f"invalid native source: {name}")
+            if path in result:
+                raise ValueError(f"duplicate native source: {name}")
+            result.append(path)
+    return result
+
+
+def stage_target(path):
+    config = native_configuration(str(selected_device()))
+    mappings = dict(item.split("=", 1) for item in config["XNU_SOURCE_MAP"].split())
+    name = str(path.relative_to(ROOT))
+    if name in mappings:
+        target = Path(mappings[name])
+    else:
+        filename = (path.parent.name + "_" + path.name if path.parent.name in ("block", "virtio", "ufs", "gpio", "i2c")
+                    else "smccc.s" if path.suffix == ".S" else path.name)
+        target = Path("libkern/yukino") / filename
+    if target.is_absolute() or ".." in target.parts:
+        raise ValueError(f"invalid native staging destination: {target}")
+    return target
 
 
 def digest(path):
@@ -144,7 +127,9 @@ def hid_patches():
 
 
 def build_fingerprint():
-    files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json", DEVICE_CONFIG]
+    files = [Path(__file__), MANIFEST, ROOT / "xnu/source.json", selected_device(),
+             ROOT / "build/xnu.mk", ROOT / "build/config.mk", ROOT / "build/config.py",
+             ROOT / native_configuration(str(selected_device()))["PLATFORM_CONFIG"]]
     files += sorted(path for path in (ROOT / "build/linux").rglob("*")
                     if path.is_file() and "__pycache__" not in path.parts)
     files += patch_series()
@@ -272,41 +257,58 @@ def prepare_source():
     run([sys.executable, ROOT / "build/fetch-xnu.py"], "xnu-source")
     patches = patch_series()
     fingerprint = hashlib.sha256((ROOT / "xnu/source.json").read_bytes() +
+                                 json.dumps(native_configuration(str(selected_device())), sort_keys=True).encode() +
                                  b"".join(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes()
                                           for path in patches)).hexdigest()
     stamp = OUT / "source-patches.json"
     source = OUT / "source"
     if source.exists():
         if not stamp.exists() or json.loads(stamp.read_text())["sha256"] != fingerprint:
-            raise ValueError(f"build source has a different source pin or patch set; move {source} and {stamp} aside")
-    else:
+            history = OUT / "history" / ("source-" + str(time.time_ns()))
+            history.mkdir(parents=True)
+            source.rename(history / "source")
+            if stamp.exists():
+                stamp.rename(history / stamp.name)
+            print(f"Preserved previous generated source: {history}", flush=True)
+    if not source.exists():
         shutil.copytree(ROOT / "xnu/upstream", source, ignore=shutil.ignore_patterns(".git"))
         for patch in patches:
             run(["patch", "--batch", "--fuzz=0", "-p1", "-i", patch], patch.stem, source)
         stamp.write_text(json.dumps({"sha256": fingerprint}) + "\n")
     destination = source / "libkern/yukino"
     destination.mkdir(parents=True, exist_ok=True)
+    targets = set()
     for path in bootstrap_sources():
         if path.suffix in (".c", ".S", ".cpp"):
-            target = (source / "iokit/Kernel/arm/YukinoPlatformExpert.cpp" if path.name == "kernel_platform.cpp"
-                      else source / "iokit/Kernel/arm/YukinoCPU.cpp" if path.name == "kernel_cpu.cpp"
-                      else source / "osfmk/arm64/yukino_irq.c" if path.name == "kernel_irq.c"
-                      else source / "osfmk/arm64/yukino_trace.c" if path.name == "kernel_trace.c"
-                      else source / "osfmk/arm64/yukino_trace_vectors.s" if path.name == "kernel_trace_vectors.S"
-                      else source / "osfmk/arm64/yukino_console.c" if path.name == "kernel_console.c"
-                      else source / "osfmk/arm64/yukino_display.c" if path.name == "xnu_console.c"
-                      else source / "bsd/dev/yukino_storage.c" if path.name == "kernel_storage.c"
-                      else source / "bsd/dev/yukino_sample.c" if path.name == "kernel_sample.c"
-                      else source / "osfmk/kern/yukino_task_sample.c" if path.name == "kernel_task_sample.c"
-                      else destination / "corot_touch.c" if path.name == "xnu_touch.c"
-                      else destination / "i2c_mediatek.c" if path.parent.name == "i2c"
-                      else destination / "gpio_mediatek.c" if path.parent.name == "gpio"
-                      else destination / ("mt6985_"+path.name) if path.parent.name == "MT6985" and path.name in ("ufs.c", "xnu_storage.c", "pcie.c")
-                      else destination / (path.parent.name+"_"+path.name) if path.parent.name in ("block", "virtio", "ufs")
-                      else destination / "smccc.s" if path.suffix == ".S"
-                      else destination / path.name)
+            target = source / stage_target(path)
+            if target in targets:
+                raise ValueError(f"native sources collide at {target}")
+            targets.add(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists() or target.read_bytes() != path.read_bytes():
                 shutil.copy2(path, target)
+    # Historical patches contain registration entries for the first port.
+    # Retain only the selected native modules; additional adapters register from
+    # their configuration, without editing common patches or this builder.
+    selected = {str(path.relative_to(source)) for path in targets}
+    registered = set()
+    for registry in ("libkern/conf/files", "iokit/conf/files.arm64"):
+        path = source / registry
+        lines = []
+        for line in path.read_text().splitlines():
+            words = line.split()
+            if words and words[0].startswith("libkern/yukino/"):
+                if words[0] not in selected:
+                    continue
+                registered.add(words[0])
+            lines.append(line)
+        text = "\n".join(lines) + "\n"
+        if path.read_text() != text:
+            path.write_text(text)
+    with (source / "iokit/conf/files.arm64").open("a") as output:
+        for name in sorted(selected - registered):
+            if name.startswith("libkern/yukino/"):
+                output.write(name + " optional iokitcpp\n")
     for executable in (ROOT / "build/linux").glob("*.py"):
         executable.chmod(0o755)
     return source
@@ -412,7 +414,8 @@ def make_options(source, jobs):
     # wrappers/profile must invalidate objects just like changing the compiler.
     options["OTHER_CFLAGS"] = ("-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16] +
                               " -I" + str(ROOT / "application/include") +
-                              " -I" + str(ROOT / "platform/mediatek/MT6985/include") +
+                              "".join(" -I" + str(ROOT / item) for item in
+                                      native_configuration(str(selected_device()))["PLATFORM_INCLUDES"].split()) +
                               " -I" + str(source / "iokit/Kernel/arm/yukino_hid"))
     warnings = "unused-parameter missing-field-initializers unknown-warning-option deprecated-declarations unused-but-set-variable enum-enum-conversion enum-conversion reserved-identifier single-bit-bitfield-constant-conversion null-pointer-subtraction invalid-offsetof gnu-folding-constant reorder-init-list void-pointer-to-enum-cast void-pointer-to-int-cast pointer-to-int-cast sign-compare c99-designator cast-function-type-strict"
     options["WARNFLAGS_STD"] = "-Wall -Wextra -Werror " + " ".join("-Wno-" + name for name in warnings.split())
@@ -509,7 +512,7 @@ def finish(kernel, manifest, fingerprint):
                "manifest_sha256": digest(MANIFEST),
                "build_fingerprint": fingerprint,
                "bootstrap_sources": {str(path.relative_to(ROOT)): digest(path) for path in bootstrap_sources()},
-               "device_config": str(DEVICE_CONFIG.relative_to(ROOT)),
+               "device_config": str(selected_device().relative_to(ROOT)),
                "patches": {str(path.relative_to(ROOT)): digest(path) for path in patches},
                "provider_patches": {str(path.relative_to(ROOT)): digest(path)
                                     for path in pthread_patches() + crypto_patches() + hfs_patches() + hid_patches()},
@@ -519,18 +522,24 @@ def finish(kernel, manifest, fingerprint):
                              for path in (output, OUT / "payload.bin")}}
     (OUT / "build.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"Linux source-only XNU: {output}")
-    print("Mach-O inspection and payload packaging passed; MT6985 boot is not verified.")
+    print("Mach-O inspection and payload packaging passed; hardware boot is not verified.")
 
 
 def main():
-    global DEVICE_CONFIG
+    global DEVICE_CONFIG, OUT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("tools", "headers", "kernel"))
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 1, 12))
     parser.add_argument("--device-config", type=Path, default=DEVICE_CONFIG,
-                        help="device.mk selecting SoC and device XNU overlays (default: corot)")
+                        help="device.mk selecting native sources and overlays; auto-selects only if exactly one native product exists")
+    parser.add_argument("--out", type=Path, help="isolated build output directory under out/")
     args = parser.parse_args()
-    DEVICE_CONFIG = args.device_config.resolve()
+    DEVICE_CONFIG = (args.device_config or selected_device()).resolve()
+    if args.stage != "tools":
+        native_configuration(str(DEVICE_CONFIG))
+    OUT = (args.out or ROOT / "out" / DEVICE_CONFIG.parent.name / "xnu/linux").resolve()
+    if not OUT.is_relative_to(ROOT / "out") or OUT == ROOT / "out":
+        parser.error("--out must be a product build directory under out/")
     patch_series()  # Reject unsupported configuration before downloading or building.
     if not 1 <= args.jobs <= 128:
         parser.error("--jobs must be between 1 and 128")

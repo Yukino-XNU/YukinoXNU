@@ -1,8 +1,17 @@
 .DEFAULT_GOAL := all
 
-DEVICE ?= corot
+DEVICE ?= qemu-virt
 DIAGNOSTIC ?= none
 LK_DEBUG ?= 0
+DEVICE_CONFIG ?= $(shell python3 build/config.py --resolve '$(DEVICE)')
+ifeq ($(strip $(DEVICE_CONFIG)),)
+$(error Select a supported DEVICE with ./build.sh --list)
+endif
+include $(DEVICE_CONFIG)
+ifeq ($(strip $(PLATFORM_CONFIG)),)
+$(error device.mk must include its PLATFORM_CONFIG)
+endif
+include build/xnu.mk
 DEBUG_SUFFIX :=
 ifeq ($(LK_DEBUG),1)
 BUILD_MODE := debug
@@ -16,14 +25,13 @@ else
 $(error LK_DEBUG must be 0 or 1)
 endif
 ifneq ($(DIAGNOSTIC),none)
-ifeq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog ramoops-display),)
-$(error Unsupported DIAGNOSTIC: $(DIAGNOSTIC))
+ifeq ($(filter $(DIAGNOSTIC),$(DEVICE_DIAGNOSTICS)),)
+$(error Device $(DEVICE) does not support DIAGNOSTIC=$(DIAGNOSTIC))
 endif
-ifneq ($(DEVICE),corot)
-$(error The ramoops firmware profile is only available for corot)
-endif
-DIAGNOSTIC_FLAGS := -DLK_DIAGNOSTIC_RAMOOPS
 DIAGNOSTIC_SUFFIX := -$(DIAGNOSTIC)
+ifneq ($(filter $(DIAGNOSTIC),ramoops ramoops-watchdog ramoops-display),)
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_RAMOOPS
+endif
 ifneq ($(filter $(DIAGNOSTIC),ramoops-watchdog ramoops-display),)
 DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_WATCHDOG
 endif
@@ -31,21 +39,13 @@ ifeq ($(DIAGNOSTIC),ramoops-display)
 DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_DISPLAY
 endif
 endif
-DEVICE_CONFIG_corot := devices/mediatek/xiaomi-corot/device.mk
-DEVICE_CONFIG_qemu-virt := devices/qemu-virt/device.mk
-ifeq ($(DEVICE_CONFIG_$(DEVICE)),)
-$(error Unsupported DEVICE: $(DEVICE))
-endif
-include $(DEVICE_CONFIG_$(DEVICE))
-PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
-include $(PLATFORM_CONFIG)
 LK_XNU_BOOTSTRAP ?= 0
 ifeq ($(LK_XNU_BOOTSTRAP),1)
-ifneq ($(DEVICE),corot)
-$(error The native XNU hardware bring-up profile is only available for corot)
+ifeq ($(strip $(XNU_BOOTSTRAP_DIAGNOSTIC)),)
+$(error Device $(DEVICE) has no native XNU bootstrap profile)
 endif
-ifneq ($(DIAGNOSTIC),ramoops-display)
-$(error XNU hardware bring-up requires the inherited display profile)
+ifneq ($(DIAGNOSTIC),$(XNU_BOOTSTRAP_DIAGNOSTIC))
+$(error XNU bootstrap requires DIAGNOSTIC=$(XNU_BOOTSTRAP_DIAGNOSTIC))
 endif
 DIAGNOSTIC_FLAGS += -DLK_XNU_BOOTSTRAP
 DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-xnu-bootstrap
@@ -73,7 +73,7 @@ $(error LK_RNG_TEST must be 0 or 1)
 endif
 LK_XNU_SMP_TEST ?= 0
 ifeq ($(LK_XNU_SMP_TEST),1)
-ifneq ($(DEVICE),qemu-virt)
+ifneq ($(DEVICE_EMULATOR),1)
 $(error LK_XNU_SMP_TEST is a QEMU-only fixture)
 endif
 DIAGNOSTIC_FLAGS += -DLK_XNU_SMP_TEST
@@ -83,7 +83,7 @@ $(error LK_XNU_SMP_TEST must be 0 or 1)
 endif
 LK_XNU_GUI_TEST ?= 0
 ifeq ($(LK_XNU_GUI_TEST),1)
-ifneq ($(DEVICE):$(LK_XNU_SMP_TEST),qemu-virt:1)
+ifneq ($(DEVICE_EMULATOR):$(LK_XNU_SMP_TEST),1:1)
 $(error LK_XNU_GUI_TEST requires the QEMU SMP fixture)
 endif
 DIAGNOSTIC_FLAGS += -DLK_XNU_GUI_TEST
@@ -93,7 +93,7 @@ $(error LK_XNU_GUI_TEST must be 0 or 1)
 endif
 LK_XNU_WIFI_OWNER_TEST ?= 0
 ifeq ($(LK_XNU_WIFI_OWNER_TEST),1)
-ifneq ($(DEVICE):$(LK_XNU_SMP_TEST),qemu-virt:1)
+ifneq ($(DEVICE_EMULATOR):$(LK_XNU_SMP_TEST),1:1)
 $(error LK_XNU_WIFI_OWNER_TEST requires the QEMU SMP fixture)
 endif
 DIAGNOSTIC_FLAGS += -DLK_XNU_WIFI_OWNER_TEST
@@ -166,8 +166,22 @@ CFLAGS := $(TARGET_FLAGS) $(DIAGNOSTIC_FLAGS) $(PLATFORM_FLAGS) $(DEBUG_FLAGS) \
           -fno-stack-protector -fpie -fvisibility=hidden -ffunction-sections -fdata-sections -mgeneral-regs-only -mstrict-align \
           -Wall -Wextra -Werror $(APP_INCLUDE_FLAGS) $(PLATFORM_INCLUDE_FLAGS) -MMD -MP
 
+# CLI flags are build inputs, including when a user reuses --out. Preserve the
+# stamp's mtime on identical settings so normal incremental builds stay fast.
+export LK_CFG_CFLAGS := $(CFLAGS)
+export LK_CFG_COMPILER := $(COMPILER)
+export LK_CFG_SOURCES := $(SOURCES)
+export LK_CFG_DEVICE_CONFIG := $(DEVICE_CONFIG)
+.PHONY: force-lk-config
+$(OUT)/build-config.json: force-lk-config build/stamp.py
+	@python3 build/stamp.py "$@"
+
 .PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke rng-smoke check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
+
+.PHONY: ios-tools
+ios-tools:
+	python3 build/bootstrap-ios-tools.py --jobs "$(XNU_JOBS)"
 
 xnu-source:
 	python3 build/fetch-xnu.py
@@ -175,11 +189,13 @@ xnu-source:
 # Linux native host tools and an experimental source-only ARM64 XNU kernel.
 # The original Apple checkout remains untouched; hardware testing is separate.
 xnu-linux:
-	python3 build/xnu-linux.py kernel
+	python3 build/xnu-linux.py kernel --device-config "$(DEVICE_CONFIG)" --jobs "$(XNU_JOBS)" --out "$(XNU_BUILD_OUT)"
 
 # Prepare a separately selected physical disk-root payload. Does not flash,
 # format, resize or select a root device for normal/probe builds.
-XNU_KERNEL ?= out/xnu/linux/kernel
+XNU_BUILD_OUT ?= out/$(DEVICE)/xnu/linux
+XNU_JOBS ?= 8
+XNU_KERNEL ?= $(XNU_BUILD_OUT)/kernel
 XNU_STORAGE_STATS ?= 0
 XNU_TOUCH_DEBUG ?= 0
 XNU_POWER_DEBUG ?= 0
@@ -211,7 +227,7 @@ XNU_UI_FLAGS := yukino-crash-log=1
 else ifneq ($(XNU_UI_DIAGNOSTICS),0)
 $(error XNU_UI_DIAGNOSTICS must be 0 or 1)
 endif
-XNU_UFS_PAYLOAD := out/$(DEVICE)/xnu-ufs-root.bin
+XNU_UFS_PAYLOAD ?= out/$(DEVICE)/xnu-ufs-root.bin
 ifeq ($(XNU_DESKTOP),1)
 XNU_DESKTOP_FLAGS := yukino-desktop=1
 else ifneq ($(XNU_DESKTOP),0)
@@ -220,43 +236,44 @@ endif
 
 .PHONY: xnu-ufs-payload
 xnu-ufs-payload:
+	@test -n "$(XNU_CPU_COUNT)" || { echo 'Set the device XNU_CPU_COUNT'; exit 1; }
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
-		--command-line "-v serial=3 debug=0x8 keepsyms=1 -noprogress cpus=8 yukino-irq-test=1 rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 yukino-ios-userland=1 ignition_level=1 yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) yukino-root-rw=1 yukino-aks-test=1 launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_WIFI_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
+		--command-line "$(XNU_BOOT_ARGS) cpus=$(XNU_CPU_COUNT) yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_WIFI_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 xnu-linux-tools:
-	python3 build/xnu-linux.py tools
+	python3 build/xnu-linux.py tools --device-config "$(DEVICE_CONFIG)" --jobs "$(XNU_JOBS)" --out "$(XNU_BUILD_OUT)"
 
 xnu-linux-headers:
-	python3 build/xnu-linux.py headers
+	python3 build/xnu-linux.py headers --device-config "$(DEVICE_CONFIG)" --jobs "$(XNU_JOBS)" --out "$(XNU_BUILD_OUT)"
 
 xnu-linux-smoke: xnu-linux
-	$(MAKE) DEVICE=qemu-virt LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
-	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
+	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=out/qemu-virt/llvm$(DEBUG_SUFFIX) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= TOOLCHAIN=llvm out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin
+	python3 build/xnu-kernel-smoke.py out/qemu-virt/llvm$(DEBUG_SUFFIX)/xnu-kernel.bin --kernel "$(XNU_KERNEL)"
 
 # Requires an already built source-only kernel; never refreshes shared tools
 # while a compiler may be running in another validation job.
 xnu-bundle-smoke:
-	python3 build/pack-xnu.py --kernel out/xnu/linux/kernel \
+	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
 		--command-line '-v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1' \
 		--output out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin
-	$(MAKE) DEVICE=qemu-virt LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE=out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin \
+	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE=out/xnu/embedded-smoke/$(TOOLCHAIN)/payload.bin \
 		out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin
 	python3 build/xnu-kernel-smoke.py out/qemu-virt/$(TOOLCHAIN)-xnu-bundle$(DEBUG_SUFFIX)/xnu-kernel.bin \
-		--embedded --output out/xnu/embedded-smoke/$(TOOLCHAIN)
+		--embedded --kernel "$(XNU_KERNEL)" --output out/xnu/embedded-smoke/$(TOOLCHAIN)
 
 irq-smoke:
-	$(MAKE) DEVICE=qemu-virt LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
-	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --firmware out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin --output out/platform/mt6985/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
+	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= LK_IRQ_TEST=1 out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin
+	python3 build/irq-smoke.py out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-test.bin --firmware out/qemu-virt/$(TOOLCHAIN)-irq-test$(DEBUG_SUFFIX)/irq-secure.bin --output out/tests/irq/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 rng-smoke:
-	$(MAKE) DEVICE=qemu-virt LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=0 LK_RNG_TEST=1 \
+	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=0 LK_RNG_TEST=1 \
 		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
 		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin
 	python3 build/secure-rng-smoke.py out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
 		--firmware out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin \
-		--output out/platform/mt6985/rng/$(TOOLCHAIN)$(DEBUG_SUFFIX)
+		--output out/tests/rng/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
 ifeq ($(TOOLCHAIN),gnu)
@@ -265,11 +282,11 @@ else
 	@test -x "$(COMPILER)" -a -x "$(LINKER)" -a -x "$(OBJCOPY)"
 endif
 
-$(OUT)/%.c.o: %.c build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) | toolchain
+$(OUT)/%.c.o: %.c build/lk.mk $(DEVICE_CONFIG) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) $(OUT)/build-config.json | toolchain
 	@mkdir -p $(@D)
 	$(COMPILER) $(CFLAGS) -std=c11 -c $< -o $@
 
-$(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG_$(DEVICE)) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) | toolchain
+$(OUT)/%.S.o: %.S build/lk.mk $(DEVICE_CONFIG) $(PLATFORM_CONFIG) $(MODULE_CONFIGS) $(OUT)/build-config.json | toolchain
 	@mkdir -p $(@D)
 	$(COMPILER) $(CFLAGS) -c $< -o $@
 
@@ -367,252 +384,7 @@ $(OUT)/secure-rng-firmware.bin: $(OUT)/secure-rng-firmware.elf | toolchain
 check: all
 	python3 build/check-image.py $(OUT)/lk.bin --elf $(OUT)/lk.elf
 
-HOST_CC ?= cc
-out/tests/runtime_memory.o: application/runtime/memory.c application/include/lk/memory.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Dmemcpy=lk_test_memcpy -Dmemset=lk_test_memset -c $< -o $@
-
-out/tests/runtime_memory_test: build/tests/runtime_memory_test.c out/tests/runtime_memory.o build/lk.mk
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(filter %.c %.o,$^) -o $@
-
-out/tests/cpu_test: build/tests/cpu_test.c application/cpu/dsu.c application/cpu/counter.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/cpu_test.c application/cpu/dsu.c application/cpu/counter.c -o $@
-
-out/tests/hardware_test: build/tests/hardware_test.c application/runtime/hardware.c application/memory/emi.c application/cpu/dsu.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/hardware_test.c application/runtime/hardware.c application/memory/emi.c application/cpu/dsu.c -o $@
-
-out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/fdt_test.c application/fdt/fdt.c application/fdt/resources.c -o $@
-
-out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/include/lk/fdt.h application/include/lk/memory_map.h application/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DIAGNOSTIC_RAMOOPS -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
-
-out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
-		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/bootinfo.c -o $@
-
-out/tests/watchdog_test: build/tests/watchdog_test.c platform/mediatek/MT6985/watchdog.c platform/mediatek/MT6985/include/platform/watchdog.h application/fdt/fdt.c application/fdt/resources.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/watchdog_test.c \
-		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/watchdog.c -o $@
-
-out/tests/log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c application/include/lk/pstore.h application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
-
-out/tests/debug_log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
-
-DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c platform/mediatek/MT6985/display_resources.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
-out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) -o $@
-
-out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c application/pstore/console.c platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DEBUG -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(DISPLAY_TEST_SOURCES) \
-		application/log/log.c application/pstore/console.c -o $@
-
-SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c \
-                         application/fdt/fdt.c application/fdt/resources.c application/log/log.c application/pstore/console.c \
-                         platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
-out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(SIMPLEFB_TEST_SOURCES) -o $@
-
-XNU_TEST_SOURCES := build/tests/xnu_test.c application/xnu/macho.c application/xnu/prepare.c application/xnu/platform.c application/xnu/payload.c \
-                    application/xnu/trace.c \
-                    application/xnu/adt.c application/xnu/boot_args.c application/memu/state.c application/memory/ranges.c \
-                    application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
-out/tests/xnu_test: $(XNU_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_TEST_SOURCES) -o $@
-
-XNU_ABI_TEST_SOURCES := build/tests/xnu_abi_test.c application/xnu/adt.c application/xnu/boot_args.c application/xnu/payload.c application/xnu/macho.c application/memory/ranges.c \
-                        application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
-out/tests/xnu_abi_test: $(XNU_ABI_TEST_SOURCES) $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(XNU_ABI_TEST_SOURCES) -o $@
-
-out/tests/entropy_test: build/tests/entropy_test.c application/entropy/seed.c application/include/lk/entropy.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/random_test: build/tests/random_test.c application/entropy/random.c application/include/lk/entropy.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/keys_test: build/tests/keys_test.c application/memu/keys.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
-
-out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/buttons.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
-
-out/tests/pmif_test: build/tests/pmif_test.c application/spmi/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
-
-out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c application/spmi/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
-
-out/tests/gic_test: build/tests/gic_test.c application/gic/redistributor.c application/gic/affinity.c application/include/lk/gic.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/secure_rng_test: build/tests/secure_rng_test.c application/entropy/secure_probe.c application/entropy/secure_provider.c application/entropy/seed.c platform/mediatek/MT6985/entropy.c application/fdt/fdt.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
-
-# Optional read-only check against a captured live FDT, supplied as argv[1].
-out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c devices/mediatek/xiaomi-corot/power.c devices/mediatek/xiaomi-corot/wifi.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c platform/mediatek/MT6985/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
-
-test: out/tests/buttons_test out/tests/keys_test out/tests/pmif_test out/tests/corot_keys_test out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
-XNU_CONSOLE_TEST_SOURCES := build/tests/xnu_console_test.c application/xnu/kernel_console.c platform/mediatek/MT6985/xnu_console.c $(filter-out build/tests/display_test.c,$(DISPLAY_TEST_SOURCES))
-out/tests/xnu_console_test: $(XNU_CONSOLE_TEST_SOURCES) build/tests/display_test.c $(wildcard build/tests/xnu_headers/*/*.h) $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		-Ibuild/tests/xnu_headers $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(XNU_CONSOLE_TEST_SOURCES) -o $@
-
-out/tests/xnu_trace_test: build/tests/xnu_trace_test.c application/xnu/trace.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/block_test: build/tests/block_test.c application/block/io.c application/block/gpt.c application/virtio/block.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -lz -o $@
-
-out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c application/ufs/uic.c platform/mediatek/MT6985/ufs.c platform/mediatek/MT6985/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
-
-out/tests/block_cache_test: build/tests/block_cache_test.c application/block/cache.c application/block/io.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-test: out/tests/block_cache_test
-
-out/tests/fb_blit_test: build/tests/fb_blit_test.c application/simplefb/blit.c $(wildcard application/include/lk/*.h) build/lk.mk
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/xnu_frame_refs_test: build/tests/xnu_frame_refs_test.cpp application/include/lk/xnu_frame_refs.h application/include/lk/xnu_surface_use.h
-	@mkdir -p $(@D)
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -O2 -g -pthread -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
-
-out/tests/xnu_swap_test: build/tests/xnu_swap_test.c application/include/lk/xnu_swap.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
-
-out/tests/xnu_user_memory_test: build/tests/xnu_user_memory_test.cpp build/tests/xnu_memory_headers/IOKit/IOMemoryDescriptor.h application/include/lk/xnu_user_memory.h
-	@mkdir -p $(@D)
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibuild/tests/xnu_memory_headers -Iapplication/include $< -o $@
-
-out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c application/power/mt6375.c application/i2c/mediatek.c application/include/lk/power.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/wifi_runtime_test: build/tests/wifi_runtime_test.c application/wifi/rom.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_runtime.h application/include/lk/wifi.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/wifi_power_test: build/tests/wifi_power_test.c application/gpio/mediatek.c application/wifi/power.c application/include/lk/wifi.h application/include/lk/gpio.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c application/wifi/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/pcie_test: build/tests/pcie_test.c application/pcie/mediatek_gen3.c platform/mediatek/MT6985/pcie.c application/include/lk/pcie.h platform/mediatek/MT6985/include/platform/pcie.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
-
-test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_test out/tests/pcie_test out/tests/wifi_test out/tests/power_test out/tests/xnu_swap_test out/tests/xnu_frame_refs_test out/tests/secure_rng_test out/tests/xnu_trace_test out/tests/xnu_console_test out/tests/block_test out/tests/ufs_test out/tests/fb_blit_test out/tests/xnu_user_memory_test
-	./out/tests/wifi_dma_test
-	./out/tests/wifi_unified_test
-	./out/tests/wifi_nvram_test
-	python3 build/tests/test_ext4.py
-	./out/tests/wifi_runtime_test
-	./out/tests/wifi_power_test
-	./out/tests/pcie_test
-	./out/tests/wifi_test
-	./out/tests/power_test
-	./out/tests/xnu_keybag_state_test
-	./out/tests/touch_test
-	./out/tests/xnu_frame_refs_test
-	./out/tests/xnu_swap_test
-	./out/tests/xnu_user_memory_test
-	./out/tests/block_cache_test
-	./out/tests/fb_blit_test
-	./out/tests/block_test
-	./out/tests/ufs_test
-	./out/tests/xnu_console_test
-	./out/tests/xnu_trace_test
-	./out/tests/secure_rng_test
-	./out/tests/xnu_platform_test
-	./out/tests/entropy_test
-	./out/tests/random_test
-	./out/tests/gic_test
-	./out/tests/buttons_test
-	./out/tests/keys_test
-	./out/tests/pmif_test
-	./out/tests/corot_keys_test
-	./out/tests/xnu_abi_test
-	./out/tests/xnu_test
-	./out/tests/runtime_memory_test
-	./out/tests/hardware_test
-	./out/tests/cpu_test
-	./out/tests/fdt_test
-	./out/tests/memory_test
-	./out/tests/bootinfo_test
-	./out/tests/watchdog_test
-	./out/tests/display_test
-	./out/tests/debug_display_test
-	./out/tests/log_test
-	./out/tests/debug_log_test
-	./out/tests/simplefb_test
-	python3 build/tests/test_boot.py
-	python3 build/tests/test_boot_v2.py
-	python3 build/tests/test_capture.py
-	python3 build/tests/test_inspect_lk.py
-	python3 build/tests/test_log.py
-	python3 build/tests/test_image.py
-	python3 build/tests/test_pstore_log.py
-	python3 build/tests/test_xnu_payload.py
-	python3 build/tests/test_xnu_linux.py
-	python3 build/tests/test_mininit.py
-	python3 build/tests/test_ios_root.py
+include build/tests.mk
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
@@ -628,7 +400,7 @@ boot-v2: all
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
-	$(MAKE) DEVICE=qemu-virt LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
+	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=$(QEMU_OUT) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) $(QEMU_OUT)/lk.bin
 	python3 build/smoke.py $(if $(filter 1,$(LK_DEBUG)),--debug) --exception $(QEMU_OUT)/exception.bin
 	./out/tests/simplefb_test --dtb out/tests/simplefb.dtb
@@ -647,32 +419,3 @@ clean:
 	rm -rf -- $(OUT)
 
 -include $(DEPFILES)
-
-out/tests/touch_test: build/tests/touch_test.c application/touch/goodix.c application/spi/mediatek.c application/include/lk/goodix.h application/include/lk/spi.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-test: out/tests/touch_test
-
-out/tests/xnu_keybag_state_test: build/tests/xnu_keybag_state_test.c application/include/lk/xnu_keybag_state.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g $(APP_INCLUDE_FLAGS) $< -o $@
-
-test: out/tests/xnu_keybag_state_test
-
-
-out/tests/wifi_unified_test: build/tests/wifi_unified_test.c application/wifi/runtime.c application/include/lk/wifi_runtime.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-test: out/tests/wifi_unified_test
-
-out/tests/ext4_test: build/tests/ext4_test.c application/ext4/read.c application/include/lk/ext4.h application/include/lk/endian.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-out/tests/wifi_nvram_test: build/tests/wifi_nvram_test.c application/wifi/nvram.c application/include/lk/wifi_nvram.h
-	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
-
-test: out/tests/ext4_test out/tests/wifi_nvram_test
