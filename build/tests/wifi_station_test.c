@@ -61,7 +61,7 @@ static void start(struct lk_wifi_station *s,struct model *m,int secure)
     const struct lk_wifi_station_io io={m,cmd,tx,random_bytes,status,input};
     assert(!lk_wifi_station_begin(s,&io,mac,&j,&a,100));assert(!m->run && !m->tx);
     assert(m->commands[0]==LK_WIFI_STA_BSS);assert(m->command[52+25]==6);
-    assert(u16(m->command+52+26)==254 && m->command[52+4]==1);
+    assert(u16(m->command+52+26)==254 && m->command[52+4]==1 && m->command[64]==1);
     ack(s);assert(m->commands[1]==LK_WIFI_STA_PEER);ack(s);
     assert(s->status.phase==LK_WIFI_STA_CHANNEL && !m->run && !m->tx);
     unsigned char grant[36]={36,0,0,0x38,0x27,0,6};grant[18]=20;grant[21]=s->token;grant[23]=6;grant[25]=1;
@@ -84,8 +84,9 @@ static void associate(struct lk_wifi_station *s,struct model *m,int secure)
 {
     start(s,m,secure);reply(s,0xb0);assert(m->commands[3]==LK_WIFI_STA_PEER_AUTH);ack(s);
     assert(m->management && m->frame[0]==0);reply(s,0x10);assert(!m->run && m->commands[4]==LK_WIFI_STA_PEER_ASSOC);
-    ack(s);ack(s);assert(!m->run);
-    if(!secure){assert(s->pending==LK_WIFI_STA_PORT_OPEN+1);ack(s);assert(m->run==1);}
+    ack(s);assert(m->commands[m->count-1]==LK_WIFI_STA_CONNECTED && m->command[64]==0);
+    ack(s);assert(!m->run);
+    if(!secure){assert(s->pending==LK_WIFI_STA_PORT_OPEN+1 && m->command[64]==0);ack(s);assert(m->run==1);}
     else assert(s->status.phase==LK_WIFI_STA_KEYS);
 }
 static void crypto(void)
@@ -156,7 +157,7 @@ static void negative(void)
     assert(s.status.failed_phase==LK_WIFI_STA_AUTH && !s.status.failed_command);
     assert(m.commands[m.count-3]==LK_WIFI_STA_CH_RELEASE &&
            m.commands[m.count-2]==LK_WIFI_STA_PEER_REMOVE && m.commands[m.count-1]==LK_WIFI_STA_BSS_IDLE);
-    assert(m.command[56]==1 && m.command[64]==0 && u16(m.command+78)==254 && m.command[43]==6);
+    assert(m.command[56]==1 && m.command[64]==1 && u16(m.command+78)==254 && m.command[43]==6);
     for(unsigned i=66;i<72;++i)assert(!m.command[i]); /* No stale AP BSSID. */
     /* Retry on the same owner after failure, including open-hotspot flow. */
     const struct lk_wifi_station_io retry={&m,cmd,tx,random_bytes,status,input};

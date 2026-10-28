@@ -90,7 +90,11 @@ int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,
         /* Keep BSS0 active but disconnected for subsequent scans. Turning it
          * off here left DEVINFO active and the next scan with no active BSS. */
         t=tag(&at,0,32);t[4]=1;t[7]=255;p32(t+8,0x10001);
-        t[12]=cmd==LK_WIFI_STA_PORT_OPEN ? 2:cmd==LK_WIFI_STA_CONNECTED ? 1:0;
+        /* BSS uses ENUM_PARAM_MEDIA_STATE, NOT the peer/WTBL port state.
+         * Vendor nicUniCmdBssInfoTagBasic copies bss->eConnectionState:
+         * MEDIA_STATE_CONNECTED=0, DISCONNECTED=1. STATE_PORT_SECURE=2
+         * belongs to STAREC and means roaming-disconnect in this BSS ABI. */
+        t[12]=(cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN) ? 0:1;
         if(!idle){memcpy(t+14,s->ap.bssid,6);}p16(t+20,1);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
         /* cnm_mem.h: STA_REC_INDEX_NOT_FOUND is 0xfe, not WLAN_IDX_INVALID. */
         p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:0);p16(t+28,1);t[31]=255;
