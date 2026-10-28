@@ -23,6 +23,15 @@ int lk_wifi_scan_packet(void *bytes,unsigned capacity,unsigned seq,unsigned *use
     for(unsigned i=0;i<11;++i){p[96+2*i]=1;p[97+2*i]=(unsigned char)(i+1);}
     *used=120;return 0;
 }
+int lk_wifi_scan_cancel_packet(void *bytes,unsigned capacity,unsigned seq,unsigned scan,unsigned *used)
+{
+    if(!bytes || !used || capacity<60 || seq>255 || scan>255)return -1;
+    unsigned char *p=bytes;for(unsigned i=0;i<60;++i)p[i]=0;
+    put32(p,60U|(2U<<23));put32(p+4,1U<<14);put16(p+32,28);
+    p[34]=0x16;p[37]=0xa0;p[39]=(unsigned char)seq;p[43]=6;
+    p[48]=(unsigned char)scan;put16(p+52,2);put16(p+54,8);
+    *used=60;return 0;
+}
 int lk_wifi_scan_done(const void *bytes,unsigned size,unsigned seq,unsigned *channels)
 {
     if(!bytes || !channels || size<12 || size>LK_WIFI_RUNTIME_EVENT_MAX || seq>255)return -1;

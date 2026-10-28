@@ -285,9 +285,12 @@ int lk_wifi_dma_management_poll(struct lk_wifi_dma *d,void *bytes,unsigned capac
 }
 int lk_wifi_dma_scan_send(struct lk_wifi_dma *d,const void *packet,unsigned bytes)
 {
-    if(!d || !d->management || !d->runtime || !packet || bytes!=120)return -1;
+    if(!d || !d->management || !d->runtime || !packet || (bytes!=120 && bytes!=60))return -1;
     unsigned char expected[120];unsigned used;
-    if(lk_wifi_scan_packet(expected,sizeof(expected),((const unsigned char *)packet)[39],&used))return -1;
+    const unsigned char *p=packet;
+    int e=bytes==120 ? lk_wifi_scan_packet(expected,sizeof(expected),p[39],&used):
+        lk_wifi_scan_cancel_packet(expected,sizeof(expected),p[39],p[48],&used);
+    if(e)return -1;
     for(unsigned i=0;i<used;++i)if(expected[i]!=((const unsigned char *)packet)[i])return -1;
     unsigned ignored=0;return exchange(d,packet,bytes,0,0,&ignored,3);
 }

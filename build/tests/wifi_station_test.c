@@ -61,6 +61,7 @@ static void start(struct lk_wifi_station *s,struct model *m,int secure)
     const struct lk_wifi_station_io io={m,cmd,tx,random_bytes,status,input};
     assert(!lk_wifi_station_begin(s,&io,mac,&j,&a,100));assert(!m->run && !m->tx);
     assert(m->commands[0]==LK_WIFI_STA_BSS);assert(m->command[52+25]==6);
+    assert(u16(m->command+52+26)==254 && m->command[52+4]==1);
     ack(s);assert(m->commands[1]==LK_WIFI_STA_PEER);ack(s);
     assert(s->status.phase==LK_WIFI_STA_CHANNEL && !m->run && !m->tx);
     unsigned char grant[36]={36,0,0,0x38,0x27,0,6};grant[18]=20;grant[21]=s->token;grant[23]=6;grant[25]=1;
@@ -152,6 +153,16 @@ static void negative(void)
     struct lk_wifi_station s;struct model m;start(&s,&m,0);
     lk_wifi_station_tick(&s,1000200);lk_wifi_station_tick(&s,2000200);lk_wifi_station_tick(&s,3000200);
     assert(s.status.phase==LK_WIFI_STA_FAILED && s.status.result==9 && !m.run);
+    assert(s.status.failed_phase==LK_WIFI_STA_AUTH && !s.status.failed_command);
+    assert(m.commands[m.count-3]==LK_WIFI_STA_CH_RELEASE &&
+           m.commands[m.count-2]==LK_WIFI_STA_PEER_REMOVE && m.commands[m.count-1]==LK_WIFI_STA_BSS_IDLE);
+    assert(m.command[56]==1 && m.command[64]==0 && u16(m.command+78)==254 && m.command[43]==6);
+    for(unsigned i=66;i<72;++i)assert(!m.command[i]); /* No stale AP BSSID. */
+    /* Retry on the same owner after failure, including open-hotspot flow. */
+    const struct lk_wifi_station_io retry={&m,cmd,tx,random_bytes,status,input};
+    struct lk_wifi_bss retry_ap=ap(0);struct lk_wifi_join retry_join=join(0);
+    assert(!lk_wifi_station_begin(&s,&retry,mac,&retry_join,&retry_ap,4000200));
+    assert(s.status.phase==LK_WIFI_STA_CONFIG && !s.status.failed_phase && !s.status.failed_command);
     associate(&s,&m,0);unsigned used;unsigned char o[64];assert(!lk_wifi_station_ios_get(&s.status,13,o,8,&used) && o[4]==4);
     assert(!lk_wifi_station_ios_get(&s.status,9,o,10,&used) && !memcmp(o+4,apmac,6));
     assert(lk_wifi_station_ios_get(&s.status,9,o,9,&used)==22);

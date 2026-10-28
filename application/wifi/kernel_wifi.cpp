@@ -159,7 +159,12 @@ class YukinoWiFiHardware:public IO80211Controller {
                     if(status.stage==4){
                         snprintf(line,sizeof(line),"WIFI GET=%u SET=%u scan=%u/%u BSS=%u err=%d last=%u/%d",
                             status.gets,status.sets,status.scans,status.scan_done,status.results,status.scan_error,
-                            status.last_type,status.last_error);yukino_ui_wifi(line);
+                            status.last_type,status.last_error);
+                        if(status.station_phase==LK_WIFI_STA_FAILED)
+                            snprintf(line,sizeof(line),"WIFI join err=%d phase=%u cmd=%u scan=%u/%u BSS=%u err=%d",
+                                status.station_error,status.failed_phase,status.failed_command,
+                                status.scans,status.scan_done,status.results,status.scan_error);
+                        yukino_ui_wifi(line);
                     }
                 }
                 IOSleep(20);

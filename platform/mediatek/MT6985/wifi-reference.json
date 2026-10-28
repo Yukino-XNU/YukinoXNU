@@ -50,7 +50,8 @@
     "nic/nic_rx.c": "e5e04b1c48e0dc5757cb8564e01ac0a564f0a2744e5fd138aa6d798401fb4fac",
     "nic/nic_txd_v3.c": "1a617643368efc865ef7fad9dd4dd1cffb61b89d9095b7143ddaf59af77809ba",
     "nic/que_mgt.c": "77b5f656d66c9263a57b61c1cd3c204b8b50d689a037272ba36bf2a2175d324c",
-    "include/nic/nic_tx.h": "a261ea09369fb0ec5696fd3d7a0d797bb24214d12a8ae23636e63766ffd050b2"
+    "include/nic/nic_tx.h": "a261ea09369fb0ec5696fd3d7a0d797bb24214d12a8ae23636e63766ffd050b2",
+    "include/mgmt/cnm_mem.h": "935fb8adaad52f66b06dc93162b1958425e4f44812ec7ce6a292887f203eda8c"
   },
   "prefix": "vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/"
 }

@@ -122,7 +122,7 @@ int yukino_wifi_runtime_scan(struct lk_wifi_probe *p)
     void *packet=(void *)(n.memory+0xf0000);
     if(!e)e=lk_wifi_scan_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);
     if(!e)e=lk_wifi_dma_scan_send(&n.dma,packet,used);
-    if(!e){p->scan_active=1;p->scan_sequence=seq;p->scan_received=0;p->scan_channels=0;
+    if(!e){p->scan_active=1;p->scan_done=0;p->scan_sequence=seq;p->scan_received=0;p->scan_channels=0;
         p->scan_raw=p->scan_rejected=p->scan_firmware_beacons=p->scan_firmware_state=0;
         p->scan_error=0;n.scan_started=n.regs->time_us(n.regs->context);}
     printf("YukinoXNU: WiFi passive scan seq=%u channels=1..11 rc=%d\n",seq,e);
@@ -261,6 +261,13 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
     if(probe->scan_active && (probe->scan_done || probe->scan_error || now-n.scan_started>=6000000)){
         int e=probe->scan_error;
         if(!probe->scan_done && !e)e=-3;
+        if(!probe->scan_done){
+            void *packet=(void *)(n.memory+0xf0000);unsigned used=0;
+            int cancel=lk_wifi_scan_cancel_packet(packet,LK_WIFI_COMMAND_SIZE,
+                ++probe->control_sequence&255,probe->scan_sequence,&used);
+            if(!cancel)cancel=lk_wifi_dma_scan_send(&n.dma,packet,used);
+            printf("YukinoXNU: WiFi scan cancel seq=%u rc=%d (submission only)\n",probe->scan_sequence,cancel);
+        }
         probe->scan_active=0;probe->scan_error=e;
         yukino_wifi_network_scan_complete(e,probe->scan_channels,probe->scan_received);
         printf("YukinoXNU: WiFi scan done seq=%u channels=%u beacons=%u rc=%d\n",

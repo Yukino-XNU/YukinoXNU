@@ -83,16 +83,20 @@ static unsigned char *tag(unsigned char **p,unsigned id,unsigned n)
 {unsigned char *t=*p;p16(t,id);p16(t+2,n);*p+=n;return t;}
 int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,unsigned seq,void *output,unsigned cap,unsigned *used)
 {
-    if(!s || !output || !used || cap<256 || seq>255 || cmd>LK_WIFI_STA_BSS_STOP)return -1;
+    if(!s || !output || !used || cap<256 || seq>255 || cmd>LK_WIFI_STA_BSS_IDLE)return -1;
     unsigned char *p=output;memset(p,0,256);unsigned char *at=p+52,*t;unsigned cid=2,option=7;
-    if(cmd==LK_WIFI_STA_BSS || cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN || cmd==LK_WIFI_STA_BSS_STOP){
-        t=tag(&at,0,32);t[4]=cmd!=LK_WIFI_STA_BSS_STOP;t[7]=255;p32(t+8,0x10001);
+    if(cmd==LK_WIFI_STA_BSS || cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN || cmd==LK_WIFI_STA_BSS_IDLE){
+        int idle=cmd==LK_WIFI_STA_BSS_IDLE;if(idle)option=6;
+        /* Keep BSS0 active but disconnected for subsequent scans. Turning it
+         * off here left DEVINFO active and the next scan with no active BSS. */
+        t=tag(&at,0,32);t[4]=1;t[7]=255;p32(t+8,0x10001);
         t[12]=cmd==LK_WIFI_STA_PORT_OPEN ? 2:cmd==LK_WIFI_STA_CONNECTED ? 1:0;
-        memcpy(t+14,s->ap.bssid,6);p16(t+20,1);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
-        p16(t+26,0);p16(t+28,1);t[31]=255;
+        if(!idle){memcpy(t+14,s->ap.bssid,6);}p16(t+20,1);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
+        /* cnm_mem.h: STA_REC_INDEX_NOT_FOUND is 0xfe, not WLAN_IDX_INVALID. */
+        p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:0);p16(t+28,1);t[31]=255;
         t=tag(&at,2,16);t[4]=(unsigned char)s->ap.channel;t[8]=t[9]=1;t[12]=1;
         t=tag(&at,0x0b,16);p16(t+4,rates(&s->ap,0));p16(t+6,rates(&s->ap,1));
-        t=tag(&at,0x10,8);t[4]=s->join.auth_upper ? 7:0;t[5]=s->join.auth_upper ? 6:1;
+        t=tag(&at,0x10,8);t[4]=!idle && s->join.auth_upper ? 7:0;t[5]=!idle && s->join.auth_upper ? 6:1;
         t=tag(&at,0x1a,16);t[4]=255;t[5]=0;memcpy(t+6,s->mac,6);t[12]=t[13]=255;
     }else if(cmd==LK_WIFI_STA_CH_REQUEST || cmd==LK_WIFI_STA_CH_RELEASE){
         cid=0x27;option=6;

@@ -13,6 +13,7 @@ struct lk_wifi_bss {
 /* Listen-only 2.4 GHz channels1..11. No RF transmissions, random MACs, or
  * invented BSS entries. Wider/active scans need regulatory/calibration work. */
 int lk_wifi_scan_packet(void *,unsigned,unsigned,unsigned *);
+int lk_wifi_scan_cancel_packet(void *,unsigned,unsigned,unsigned,unsigned *);
 int lk_wifi_scan_done(const void *,unsigned,unsigned,unsigned *);
 /* Connac3x RXD, groups4/1/2/3/5 and raw beacon/probe-response IE validation. */
 int lk_wifi_scan_frame(const void *,unsigned,struct lk_wifi_bss *);

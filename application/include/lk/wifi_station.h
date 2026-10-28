@@ -14,7 +14,7 @@ enum lk_wifi_station_command {
     LK_WIFI_STA_CH_REQUEST, LK_WIFI_STA_CH_RELEASE,
     LK_WIFI_STA_CONNECTED, LK_WIFI_STA_PAIRWISE_KEY, LK_WIFI_STA_GROUP_KEY,
     LK_WIFI_STA_PEER_AUTH, LK_WIFI_STA_PEER_ASSOC, LK_WIFI_STA_PORT_OPEN,
-    LK_WIFI_STA_PEER_REMOVE, LK_WIFI_STA_BSS_STOP
+    LK_WIFI_STA_PEER_REMOVE, LK_WIFI_STA_BSS_IDLE
 };
 struct lk_wifi_join {
     unsigned ssid_bytes,auth_upper,pmk_bytes,rsn_bytes;
@@ -23,6 +23,7 @@ struct lk_wifi_join {
 struct lk_wifi_station_status {
     unsigned phase,result,channel,aid,auth_upper;
     int error,rssi;
+    unsigned failed_phase,failed_command;
     unsigned tx,rx,rejected;
     unsigned char bssid[6],ssid[32];unsigned ssid_bytes;
 };

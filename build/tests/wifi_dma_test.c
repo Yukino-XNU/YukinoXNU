@@ -315,6 +315,10 @@ int main(int argc,char **argv)
     m.expected_size=used;memcpy(m.expected,scan,used);m.expect_reply=0;
     assert(!lk_wifi_dma_scan_send(&d,scan,used) && d.last_tx_ring==15);
     scan[56]=1;assert(lk_wifi_dma_scan_send(&d,scan,used)==-1); /* active probes forbidden */
+    assert(!lk_wifi_scan_cancel_packet(scan,sizeof(scan),100,99,&used));
+    m.expected_size=used;memcpy(m.expected,scan,used);
+    assert(!lk_wifi_dma_scan_send(&d,scan,used) && d.last_tx_ring==15);
+    scan[56]=1;assert(lk_wifi_dma_scan_send(&d,scan,used)==-1);
     /* Native station submissions use the owned command ring and never wait
      * for/consume asynchronous authentication RX. Key DMA buffers are erased
      * only after device consumption, including every ring wrap. */

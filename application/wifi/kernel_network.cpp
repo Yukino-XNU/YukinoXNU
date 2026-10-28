@@ -348,10 +348,15 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
 {
     if(!net.lock || !s)return;
     IOLockLock(net.lock);unsigned before=net.station.phase;bool up=s->phase==LK_WIFI_STA_RUN;
-    net.station=*s;if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
+    net.station=*s;net.status.station_phase=s->phase;net.status.station_error=s->error;
+    net.status.failed_phase=s->failed_phase;net.status.failed_command=s->failed_command;
+    if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
     bool alive=net.alive;IOLockUnlock(net.lock);
     IOLog("YukinoXNU: WiFi station phase=%u result=%u rc=%d channel=%u AID=%u TX=%u RX=%u rejected=%u\n",
         s->phase,s->result,s->error,s->channel,s->aid,s->tx,s->rx,s->rejected);
+    if(s->phase==LK_WIFI_STA_FAILED)
+        IOLog("YukinoXNU: WiFi join failed at phase=%u command=%u (zero=no pending MCU command)\n",
+            s->failed_phase,s->failed_command);
     if(!alive)return;
     if(net.service)net.service->setProperty("IO80211Associated",up);
     if(up || before==LK_WIFI_STA_RUN){

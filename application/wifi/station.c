@@ -36,12 +36,13 @@ static void secrets(struct lk_wifi_station *s)
 void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
 {
     if(!s || !s->io.command)return;
+    if(error){s->status.failed_phase=s->status.phase;s->status.failed_command=s->pending;}
     if(s->status.phase!=LK_WIFI_STA_DOWN && s->status.phase!=LK_WIFI_STA_FAILED){
         /* Fire-and-forget cleanup never waits inside BSD callbacks. The worker
          * retains DMA ownership; no radio reset or unrelated service teardown. */
         s->io.command(s->io.context,s,LK_WIFI_STA_CH_RELEASE,++s->sequence&255);
         s->io.command(s->io.context,s,LK_WIFI_STA_PEER_REMOVE,++s->sequence&255);
-        s->io.command(s->io.context,s,LK_WIFI_STA_BSS_STOP,++s->sequence&255);
+        s->io.command(s->io.context,s,LK_WIFI_STA_BSS_IDLE,++s->sequence&255);
     }
     s->pending=0;s->deadline=0;s->status.phase=error ? LK_WIFI_STA_FAILED:LK_WIFI_STA_DOWN;
     s->status.error=error;if(!error)s->status.result=0;

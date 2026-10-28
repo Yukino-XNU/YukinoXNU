@@ -23,6 +23,12 @@ int main(void)
     assert(p[34]==0x16 && p[39]==255 && p[43]==6 && p[48]==255 && p[56]==0 && p[57]==0);
     for(unsigned i=0;i<11;++i)assert(p[96+2*i]==1 && p[97+2*i]==i+1);
     assert(lk_wifi_scan_packet(p,119,0,&used));assert(lk_wifi_scan_packet(p,sizeof(p),256,&used));
+    memset(p,0xa5,sizeof(p));assert(!lk_wifi_scan_cancel_packet(p,sizeof(p),4,255,&used) && used==60);
+    assert(p[32]==28 && p[34]==0x16 && p[39]==4 && p[43]==6 && p[48]==255 &&
+           p[52]==2 && p[54]==8 && !p[56] && p[60]==0xa5);
+    for(unsigned n=0;n<60;++n)assert(lk_wifi_scan_cancel_packet(p,n,4,255,&used));
+    assert(lk_wifi_scan_cancel_packet(p,sizeof(p),256,0,&used));
+    assert(lk_wifi_scan_cancel_packet(p,sizeof(p),0,256,&used));
     /* Every optional RXD group combination, exact 32-byte fixed descriptor,
      * bad lengths/IEs/FCS, and transactional rejection under sanitizers. */
     for(unsigned groups=0;groups<32;++groups){
