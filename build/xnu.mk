@@ -2,7 +2,7 @@
 XNU_BOOT_ARGS ?= -v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1 \
     rd=yukino0 yukino-test-init=1 yukino-no-rtc=1 yukino-unsealed-root=1 \
     yukino-ios-userland=1 ignition_level=1 yukino-root-rw=1 yukino-aks-test=1 \
-    launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1
+    launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 yukino-panic-halt=1
 
 # Shared native XNU source set. Hardware adapters are supplied by device/SoC.
 XNU_COMMON_SOURCES := \
