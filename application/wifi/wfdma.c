@@ -220,8 +220,17 @@ int lk_wifi_dma_nvram_send(struct lk_wifi_dma *d,const void *packet,unsigned byt
 }
 int lk_wifi_dma_control_exchange(struct lk_wifi_dma *d,const void *packet,unsigned bytes,void *event,unsigned capacity,unsigned *received)
 {
-    if(!d || !d->runtime || !packet || bytes!=64 || !event || capacity<20)return -1;
+    if(!d || !d->runtime || !packet || !event || capacity<20)return -1;
     const unsigned char *p=packet;
+    if(bytes==LK_WIFI_CALIBRATION_BYTES){
+        unsigned char expected[LK_WIFI_CALIBRATION_BYTES];unsigned used;
+        if(lk_wifi_calibration_packet(expected,sizeof(expected),p[39],&used))return -1;
+        /* Whitelist only selecting existing factory eFuse contents. Never
+         * pass arbitrary ACCESS tags, replacement calibration or fuse data. */
+        for(unsigned i=0;i<used;++i)if(p[i]!=expected[i])return -1;
+        return exchange(d,packet,bytes,event,capacity,received,4);
+    }
+    if(bytes!=64)return -1;
     if(le(p)!=(64U|(2U<<23)) || le(p+4)!=(1U<<14) || p[32]!=32 || p[33] || p[35] ||
        p[37]!=0xa0 || p[43]!=7 || p[54]!=12 || p[55])return -1;
     if(p[34]==0x0b){if(le(p+48) || le(p+52)!=0x000c0003 || le(p+56) || le(p+60))return -1;}

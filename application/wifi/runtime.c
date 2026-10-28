@@ -19,6 +19,18 @@ int lk_wifi_basic_config_packet(void *bytes,unsigned capacity,unsigned seq,unsig
     /* Shipping WSYS tag3: checksum offloads disabled until implemented. */
     int e=command(bytes,capacity,seq,0x0b,used);if(!e)((unsigned char *)bytes)[52]=3;return e;
 }
+int lk_wifi_calibration_packet(void *bytes,unsigned capacity,unsigned seq,unsigned *used)
+{
+    if(!bytes || !used || capacity<LK_WIFI_CALIBRATION_BYTES || seq>255)return -1;
+    unsigned char *p=bytes;for(unsigned i=0;i<LK_WIFI_CALIBRATION_BYTES;++i)p[i]=0;
+    /* nicUniCmdEfuseBufferMode: CID2d, four reserved bytes, tag2 of
+     * sizeof(UNI_CMD_EFUSE_BUFFER_MODE)=8+1024. Source0=eFuse,
+     * whole-content format1, count0. The fixed tail is required even
+     * without an external EEPROM bin. This resumes START_DELAY_CALIBRATION. */
+    put(p,LK_WIFI_CALIBRATION_BYTES|(2U<<23));put(p+4,1U<<14);
+    p[32]=28;p[33]=4;p[34]=0x2d;p[37]=0xa0;p[39]=(unsigned char)seq;p[43]=7;
+    p[52]=2;p[54]=8;p[55]=4;p[57]=1;*used=LK_WIFI_CALIBRATION_BYTES;return 0;
+}
 int lk_wifi_device_packet(void *bytes,unsigned capacity,unsigned seq,const unsigned char *mac,unsigned active,unsigned *used)
 {
     if(!mac || active>1 || (mac[0]&1))return -1;

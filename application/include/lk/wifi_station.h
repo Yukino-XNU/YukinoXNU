@@ -24,6 +24,10 @@ struct lk_wifi_station_status {
     unsigned phase,result,channel,aid,auth_upper;
     int error,rssi;
     unsigned failed_phase,failed_command;
+    /* CNM: ACK 0=absent,1=accepted,2=rejected. Grant 0=absent,
+     * 1=accepted,2=other BSS,3=other token,4=rejected,5=channel,
+     * 6=band,7=malformed. Retained through disconnect for diagnostics. */
+    unsigned channel_ack,channel_grant,channel_firmware_status;
     unsigned tx,rx,rejected;
     unsigned char bssid[6],ssid[32];unsigned ssid_bytes;
 };

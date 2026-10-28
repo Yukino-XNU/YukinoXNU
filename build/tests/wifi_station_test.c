@@ -1,5 +1,6 @@
 #include <lk/wifi_station.h>
 #include <lk/wifi_ios.h>
+#include <lk/wifi_runtime.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -64,9 +65,58 @@ static void start(struct lk_wifi_station *s,struct model *m,int secure)
     assert(u16(m->command+52+26)==254 && m->command[52+4]==1 && m->command[64]==1);
     ack(s);assert(m->commands[1]==LK_WIFI_STA_PEER);ack(s);
     assert(s->status.phase==LK_WIFI_STA_CHANNEL && !m->run && !m->tx);
+    assert(m->command[34]==0x27 && m->command[43]==7 && u16(m->command+54)==24);
+    assert(m->command[58]==6 && m->command[60]==1 && u32(m->command+68)==5000 && m->command[72]==255);
     unsigned char grant[36]={36,0,0,0x38,0x27,0,6};grant[18]=20;grant[21]=s->token;grant[23]=6;grant[25]=1;
     ++grant[21];assert(lk_wifi_station_event(s,grant,sizeof(grant),200)==1 && !m->tx);--grant[21];
     assert(!lk_wifi_station_event(s,grant,sizeof(grant),200));assert(m->tx==1 && m->management && m->frame[0]==0xb0);
+}
+static void channel(void)
+{
+    /* No invented grant: ACK only confirms the firmware accepted CID27.
+     * Exercise the actual asynchronous order and retain the failing stage. */
+    for(unsigned mode=0;mode<4;++mode){
+        struct model m={0};struct lk_wifi_station s={0};
+        struct lk_wifi_bss a=ap(0);struct lk_wifi_join j=join(0);
+        const struct lk_wifi_station_io io={&m,cmd,tx,random_bytes,status,input};
+        assert(!lk_wifi_station_begin(&s,&io,mac,&j,&a,100));ack(&s);ack(&s);
+        unsigned char reply[20]={20,0,0,0x38,1,0,2};reply[5]=s.sequence;reply[12]=0x27;
+        if(mode==0)reply[5]--; /* another command's result cannot count */
+        if(mode==1)reply[16]=1; /* firmware rejection is not a timeout */
+        int e=lk_wifi_station_event(&s,reply,sizeof(reply),200);
+        assert(!m.tx && !m.run);
+        if(mode==1){assert(e==-7 && s.status.channel_ack==2 && s.status.channel_firmware_status==1);}
+        else {
+            assert(e==(mode==0 ? 1:0) && s.status.channel_ack==(mode==0 ? 0:1));
+            assert(s.status.phase==LK_WIFI_STA_CHANNEL && s.pending==LK_WIFI_STA_CH_REQUEST+1);
+            if(mode==3){
+                unsigned char grant[36]={36,0,0,0x38,0x27,0,6};grant[18]=20;grant[21]=s.token;grant[23]=6;grant[25]=1;
+                assert(!lk_wifi_station_event(&s,grant,sizeof(grant),300));
+                assert(s.status.channel_grant==1 && s.status.phase==LK_WIFI_STA_AUTH && m.tx==1);
+                /* A late ACK cannot restart authentication or clear its timer. */
+                assert(lk_wifi_station_event(&s,reply,sizeof(reply),400)==1 && m.tx==1);
+                continue;
+            }
+            lk_wifi_station_tick(&s,3000200);
+            assert(s.status.error==-3 && s.status.channel_grant==0);
+        }
+        assert(s.status.failed_phase==LK_WIFI_STA_CHANNEL && s.status.failed_command==LK_WIFI_STA_CH_REQUEST+1);
+        unsigned saved=s.status.channel_ack;lk_wifi_station_disconnect(&s,0);
+        assert(s.status.channel_ack==saved);
+    }
+}
+static void calibration(void)
+{
+    unsigned char p[1085];unsigned used=999;
+    for(unsigned n=0;n<1084;++n){memset(p,0xa5,sizeof(p));
+        assert(lk_wifi_calibration_packet(p,n,17,&used)==-1 && used==999 && p[0]==0xa5);}
+    memset(p,0xa5,sizeof(p));assert(!lk_wifi_calibration_packet(p,1084,17,&used) && used==1084 && p[1084]==0xa5);
+    /* Pinned vendor ABI: fixed12-byte EFUSE body header+1024-byte zero
+     * content, source=eFuse0/whole1/count0, acknowledged UNI CID0x2d. */
+    assert(u32(p)==(1084U|(2U<<23)) && u16(p+32)==1052 && u16(p+34)==0x2d);
+    assert(p[39]==17 && p[43]==7 && !u32(p+48) && u16(p+52)==2 && u16(p+54)==1032);
+    assert(p[56]==0 && p[57]==1 && !u16(p+58));
+    for(unsigned i=60;i<1084;++i)assert(!p[i]);
 }
 static unsigned raw(unsigned char *out,const void *frame,unsigned bytes,int ethernet,int encrypted,unsigned pn)
 {
@@ -206,4 +256,4 @@ static void queries(void)
     assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
     puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
 }
-int main(void){crypto();ios();wpa();negative();queries();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, RX/TX and timeout PASS (no radio)");}
+int main(void){crypto();ios();wpa();negative();queries();channel();calibration();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, factory calibration ABI, RX/TX and timeout PASS (no radio)");}

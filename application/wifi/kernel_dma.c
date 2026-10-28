@@ -98,14 +98,16 @@ static int control(struct lk_wifi_probe *probe,int basic,unsigned active)
     if(probe->cancelled && probe->cancelled(probe->cancel_context))return -15;
     void *packet=(void *)(n.memory+0xf0000),*event=(void *)(n.memory+0xf1000);
     unsigned used=0,received=0,seq=++probe->control_sequence&255;
-    int e=basic ? lk_wifi_basic_config_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
+    unsigned cid=basic==2 ? 0x2d:basic ? 0x0b:1;
+    int e=basic==2 ? lk_wifi_calibration_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
+        basic ? lk_wifi_basic_config_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
         lk_wifi_device_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.mac,active,&used);
     if(!e)e=lk_wifi_dma_control_exchange(&n.dma,packet,used,event,LK_WIFI_RUNTIME_EVENT_MAX,&received);
     probe->command_status=~0U;
-    if(!e)e=lk_wifi_command_result(event,received,basic ? 0x0b:1,seq,&probe->command_status);
+    if(!e)e=lk_wifi_command_result(event,received,cid,seq,&probe->command_status);
     if(!e && probe->command_status)e=-7;
     if(!e && !basic)probe->device_active=active;
-    printf("YukinoXNU: WiFi %s seq=%u status=%x rc=%d\n",basic ? "basic config":"own MAC",seq,probe->command_status,e);
+    printf("YukinoXNU: WiFi %s seq=%u status=%x rc=%d\n",basic==2 ? "factory eFuse calibration":basic ? "basic config":"own MAC",seq,probe->command_status,e);
     return e;
 }
 int yukino_wifi_runtime_enable(struct lk_wifi_probe *probe,unsigned active)
@@ -183,7 +185,12 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
     }
     if(!error && nvram && probe->nvram_stage==5 && probe->nvram_submitted==probe->nvram.tags){
         probe->control_sequence=n.dl.sequence+1+probe->nvram.tags;
-        probe->stage=126;error=control(probe,1,0);
+        /* Firmware was started with START_DELAY_CALIBRATION. NVRAM fragment
+         * consumption does not resume RF calibration: shipping gen4m sends
+         * EFUSE BUFFER MODE before enabling the interface. */
+        probe->stage=129;yukino_ui_wifi("WIFI factory eFuse RF calibration starting");
+        error=control(probe,2,0);
+        if(!error){probe->stage=126;error=control(probe,1,0);}
         if(!error){probe->stage=127;error=control(probe,0,1);}
         if(!error){probe->control_ready=1;probe->stage=128;}
     }

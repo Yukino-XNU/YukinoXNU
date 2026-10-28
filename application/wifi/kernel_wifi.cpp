@@ -157,10 +157,10 @@ class YukinoWiFiHardware:public IO80211Controller {
                     self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
                     lk_wifi_network_status status;yukino_wifi_network_status(&status);
                     if(status.stage==4){
-                        snprintf(line,sizeof(line),"WIFI scan=%u/%u BSS=%u err=%d join=%u/%d fail=%u cmd=%u last=%u/%d",
+                        snprintf(line,sizeof(line),"WIFI scan=%u/%u BSS=%u err=%d join=%u/%d fail=%u cmd=%u CNM=%u/%u fw=%x",
                             status.scans,status.scan_done,status.results,status.scan_error,
                             status.station_phase,status.station_error,status.failed_phase,status.failed_command,
-                            status.last_type,status.last_error);
+                            status.channel_ack,status.channel_grant,status.channel_firmware_status);
                         yukino_ui_wifi(line);
                     }
                 }

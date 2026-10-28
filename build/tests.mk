@@ -298,9 +298,9 @@ out/tests/wifi_scan_test: build/tests/wifi_scan_test.c application/wifi/scan.c a
 
 test: out/tests/wifi_scan_test
 
-WIFI_STATION_SOURCES := application/wifi/station.c application/wifi/station_wire.c application/wifi/station_crypto.c application/wifi/ios.c
+WIFI_STATION_SOURCES := application/wifi/station.c application/wifi/station_wire.c application/wifi/station_crypto.c application/wifi/ios.c application/wifi/runtime.c
 WIFI_CRYPTO_SOURCES := $(addprefix build/tools/bearssl-source/src/,hash/sha1.c codec/dec32be.c codec/enc32be.c symcipher/aes_ct.c symcipher/aes_ct_dec.c symcipher/aes_ct_cbcdec.c)
-out/tests/wifi_station_test: build/tests/wifi_station_test.c $(WIFI_STATION_SOURCES) $(WIFI_CRYPTO_SOURCES) application/include/lk/wifi_station.h application/include/lk/wifi_ios.h
+out/tests/wifi_station_test: build/tests/wifi_station_test.c $(WIFI_STATION_SOURCES) $(WIFI_CRYPTO_SOURCES) application/include/lk/wifi_station.h application/include/lk/wifi_ios.h application/include/lk/wifi_runtime.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-misleading-indentation -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
 		-Ibuild/tools/bearssl-source/inc -Ibuild/tools/bearssl-source/src $(filter %.c,$^) -o $@

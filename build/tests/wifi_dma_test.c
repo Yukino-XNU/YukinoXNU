@@ -263,12 +263,20 @@ int main(int argc,char **argv)
         assert(!lk_wifi_dma_runtime_begin(&d));m.control_ack=1;m.inject_sleep=1;
         m.stale=mode==1;m.bad_eid=mode==2;m.bad_cid=mode==3;
         m.unsolicited=mode==4;m.unified_bad=mode==5;m.fw_status=mode==6 ? 3:0;
-        unsigned char control[64],result[64];unsigned bytes,received;lk_u32 status;
+        unsigned char control[LK_WIFI_CALIBRATION_BYTES],result[64];unsigned bytes,received;lk_u32 status;
         for(unsigned i=0;i<(mode==0 ? 270U:1U);++i){
             const unsigned char mac[6]={0x02,0xaa,0x11,0x22,0x33,0x44};
-            if(i&1)assert(!lk_wifi_device_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));
+            if(i%3==0)assert(!lk_wifi_calibration_packet(control,sizeof(control),i&255,&bytes));
+            else if(i%3==1)assert(!lk_wifi_device_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));
             else assert(!lk_wifi_basic_config_packet(control,sizeof(control),i&255,&bytes));
             memcpy(m.expected,control,bytes);m.expected_size=bytes;m.expect_reply=1;
+            if(i%3==0){
+                unsigned prior=d.tx;
+                control[56]=1;assert(lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received)==-1);control[56]=0;
+                control[52]=1;assert(lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received)==-1);control[52]=2;
+                control[60]=1;assert(lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received)==-1);control[60]=0;
+                assert(d.tx==prior); /* Never submit replacement data or ACCESS. */
+            }
             int e=lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received);
             if(mode>=2 && mode<=5){assert(e==-3 && d.failed);break;}
             assert(!e && !lk_wifi_command_result(result,received,control[34],i&255,&status) && status==m.fw_status);

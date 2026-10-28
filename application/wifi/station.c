@@ -146,16 +146,32 @@ int lk_wifi_station_event(struct lk_wifi_station *s,const void *data,unsigned n,
     if(le16(p)!=n || (le16(p+2)&0x380f)!=0x3800 || !(p[6]&2))return 1;
     if(p[4]==0x27 && n>=36 && s->status.phase==LK_WIFI_STA_CHANNEL){
         unsigned at=16;
-        while(at+4<=n){unsigned len=le16(p+at+2);if(len<4 || len>n-at)return -4;
-            if(!le16(p+at) && len>=20 && p[at+4]==0 && p[at+5]==s->token){
-                if(p[at+6] || p[at+7]!=s->ap.channel || p[at+9]!=1)return fail(s,-4,9);
+        while(at+4<=n){unsigned len=le16(p+at+2);if(len<4 || len>n-at){s->status.channel_grant=7;return -4;}
+            if(!le16(p+at)){
+                if(len<20){s->status.channel_grant=7;return -4;}
+                if(p[at+4]){s->status.channel_grant=2;at+=len;continue;}
+                if(p[at+5]!=s->token){s->status.channel_grant=3;at+=len;continue;}
+                s->status.channel_firmware_status=p[at+6];
+                if(p[at+6]){s->status.channel_grant=4;return fail(s,-7,9);}
+                if(p[at+7]!=s->ap.channel){s->status.channel_grant=5;return fail(s,-4,9);}
+                if(p[at+9]!=1){s->status.channel_grant=6;return fail(s,-4,9);}
+                s->status.channel_grant=1;
                 s->pending=0;return auth(s);}
             at+=len;}
         return 1;
     }
     if(p[4]!=1 || n!=20 || !s->pending || p[5]!=(s->sequence&255) || (p[6]&4))return 1;
     unsigned cmd=s->pending-1,cid=(cmd==LK_WIFI_STA_BSS || cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN) ? 2:3;
+    if(cmd==LK_WIFI_STA_CH_REQUEST)cid=0x27;
     if(le16(p+12)!=cid)return 1;
+    if(cmd==LK_WIFI_STA_CH_REQUEST){
+        unsigned code=p[16]|(unsigned)p[17]<<8|(unsigned)p[18]<<16|(unsigned)p[19]<<24;
+        s->status.channel_ack=code ? 2:1;s->status.channel_firmware_status=code;
+        if(code)return fail(s,-7,9);
+        /* An accepted command is not a channel grant. Keep pending/deadline;
+         * only the token/channel/band-validated CNM event may send auth. */
+        return 0;
+    }
     if(p[16]|p[17]|p[18]|p[19])return fail(s,-7,2);
     s->pending=0;
     switch(cmd){

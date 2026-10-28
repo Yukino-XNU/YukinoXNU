@@ -354,6 +354,8 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(s->phase==LK_WIFI_STA_FAILED || s->phase==LK_WIFI_STA_CONFIG || s->phase==LK_WIFI_STA_RUN){
         net.status.station_error=s->error;net.status.failed_phase=s->failed_phase;
         net.status.failed_command=s->failed_command;
+        net.status.channel_ack=s->channel_ack;net.status.channel_grant=s->channel_grant;
+        net.status.channel_firmware_status=s->channel_firmware_status;
     }
     if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
     bool alive=net.alive;IOLockUnlock(net.lock);
@@ -362,6 +364,9 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(s->phase==LK_WIFI_STA_FAILED)
         IOLog("YukinoXNU: WiFi join failed at phase=%u command=%u (zero=no pending MCU command)\n",
             s->failed_phase,s->failed_command);
+    if(s->phase==LK_WIFI_STA_FAILED)
+        IOLog("YukinoXNU: WiFi CNM ack=%u grant=%u firmware_status=%x\n",
+            s->channel_ack,s->channel_grant,s->channel_firmware_status);
     if(!alive)return;
     if(net.service)net.service->setProperty("IO80211Associated",up);
     if(up || before==LK_WIFI_STA_RUN){

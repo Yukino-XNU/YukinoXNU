@@ -103,7 +103,10 @@ int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,
         t=tag(&at,0x10,8);t[4]=!idle && s->join.auth_upper ? 7:0;t[5]=!idle && s->join.auth_upper ? 6:1;
         t=tag(&at,0x1a,16);t[4]=255;t[5]=0;memcpy(t+6,s->mac,6);t[12]=t[13]=255;
     }else if(cmd==LK_WIFI_STA_CH_REQUEST || cmd==LK_WIFI_STA_CH_RELEASE){
-        cid=0x27;option=6;
+        /* Request the ordinary UNI CMD_RESULT as well as the asynchronous
+         * grant. DMA consumption alone cannot tell rejection from silence.
+         * Release stays fire-and-forget, matching vendor CNM abort. */
+        cid=0x27;option=cmd==LK_WIFI_STA_CH_REQUEST ? 7:6;
         t=tag(&at,cmd==LK_WIFI_STA_CH_REQUEST ? 0:1,cmd==LK_WIFI_STA_CH_REQUEST ? 24:12);
         t[5]=(unsigned char)s->token;
         if(cmd==LK_WIFI_STA_CH_REQUEST){t[6]=(unsigned char)s->ap.channel;t[8]=1;p32(t+16,5000);t[20]=255;}
