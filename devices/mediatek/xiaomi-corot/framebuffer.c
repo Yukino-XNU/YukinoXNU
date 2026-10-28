@@ -44,9 +44,16 @@ int lk_device_framebuffer_handoff(const struct lk_fdt *tree, struct lk_framebuff
     lk_debug_event("display.vendor_tag.base", info.base);
     lk_debug_event("display.vendor_tag.size", info.size);
     lk_debug_event("display.vendor_tag.flags", info.panel_flags);
-    if (info.panel_flags != 0x10001 || !equal(info.panel_name, "m12_42_02_0a_dsc_cmd_lcm_drv")) {
+    /* Both corot panel variants use the inherited command-mode path. Panel
+     * identity only gates probing: geometry, memory and live pipe state below
+     * must still validate on this boot; Android's scanout is not reusable here.
+     */
+    if (info.panel_flags != 0x10001 ||
+        (!equal(info.panel_name, "m12_42_02_0a_dsc_cmd_lcm_drv") &&
+         !equal(info.panel_name, "m12_36_02_0b_dsc_cmd_lcm_drv"))) {
         lk_puts("YukinoXNU: display panel profile refused\n"); return -3;
     }
+    lk_puts("YukinoXNU: inherited panel "); lk_puts(info.panel_name); lk_puts("\n");
     status = mt6985_display_resources(tree, &resources);
     lk_debug_event("display.resources.status", (lk_u64)status);
     if (status) { lk_puts("YukinoXNU: display FDT resources refused\n"); return -3; }
