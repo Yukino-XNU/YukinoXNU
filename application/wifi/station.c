@@ -153,7 +153,7 @@ int lk_wifi_station_event(struct lk_wifi_station *s,const void *data,unsigned n,
     if(p[4]==0x2d && n>=48 && (s->status.phase==LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_ASSOC)){
         for(unsigned at=16;at+4<=n;){unsigned len=le16(p+at+2);
             if(len<4 || len>n-at)return -4;
-            if(!le16(p+at) && len>=32 && !p[at+8] && p[at+4]==s->status.tx_pid){
+            if(!le16(p+at) && len>=32 && p[at+8]==LK_WIFI_WLAN_AP && p[at+4]==s->status.tx_pid){
                 ++s->status.tx_done;s->status.tx_status=p[at+5];
                 s->status.tx_retries=p[at+9];s->status.tx_rate=le16(p+at+10);notify(s);
                 /* Even SUCCESS only means transmission, not association. */
@@ -274,11 +274,16 @@ static int eapol(struct lk_wifi_station *s,const unsigned char *p,unsigned n)
 int lk_wifi_station_receive(struct lk_wifi_station *s,const void *data,unsigned bytes,lk_u64 now)
 {
     if(!s || !data || s->status.phase<LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_FAILED)return 1;
+    ++s->status.rx_packets;
     struct lk_wifi_rx_packet r;if(lk_wifi_station_rx_packet(data,bytes,&r)){++s->status.rejected;return -4;}
     s->now=now;const unsigned char *p=r.data;unsigned n=r.bytes;unsigned char frame[LK_WIFI_STATION_FRAME];
     if(!r.ethernet && (p[0]&12)==0){
-        if(n<24 || memcmp(p+4,s->mac,6) || memcmp(p+10,s->ap.bssid,6) || memcmp(p+16,s->ap.bssid,6))return 1;
         unsigned type=p[0]&0xfc;
+        if(type==0xb0)++s->status.rx_auth;
+        if(n<24 || memcmp(p+4,s->mac,6) || memcmp(p+10,s->ap.bssid,6) || memcmp(p+16,s->ap.bssid,6)){
+            if(type==0xb0)++s->status.rx_address_mismatch;
+            return 1;
+        }
         if(type==0xb0 && s->status.phase==LK_WIFI_STA_AUTH && !s->pending){
             if(n<30 || le16(p+24)!=0 || le16(p+26)!=2)return -4;
             if(le16(p+28))return fail(s,-7,6);return command(s,LK_WIFI_STA_PEER_AUTH);
@@ -291,7 +296,7 @@ int lk_wifi_station_receive(struct lk_wifi_station *s,const void *data,unsigned 
         if((type==0xc0 || type==0xa0) && n>=26)return fail(s,-7,2);
         return 1;
     }
-    if(r.wlan>1)return 1;
+    if(r.wlan!=LK_WIFI_WLAN_AP && r.wlan!=LK_WIFI_WLAN_BMC)return 1;
     if(!r.ethernet){
         unsigned fc=le16(p),header=24;
         if((fc&0x030c)!=0x0208 || (fc&0x0400) || (le16(p+22)&15) || memcmp(p+10,s->ap.bssid,6))return 1;

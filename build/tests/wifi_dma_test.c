@@ -91,7 +91,7 @@ static int wr(void *ctx,lk_u32 addr,lk_u32 value)
         if(m->management_tx){
             /* Firmware management routing, checked independently of the
              * production builder used to populate expected[]. */
-            assert(!(le(packet)>>25) && (le(packet+20)&(1U<<9)));
+            assert(!(le(packet)>>25) && (le(packet+20)&(1U<<9)) && (le(packet+4)&4095)==2);
             assert((le(packet+20)&255)>=32 && (le(packet+20)&255)<=127);
         }
         if(!m->stall_tx){put(desc+4,flags|0x80000000U);m->regs[(off+4)/4]=value;
@@ -355,7 +355,12 @@ int main(int argc,char **argv)
     unsigned char ethernet[60]={0};ethernet[0]=ethernet[6]=2;ethernet[12]=8;
     assert(!lk_wifi_station_tx_packet(ethernet,sizeof(ethernet),0,1,m.expected,sizeof(m.expected),&used));
     assert(used==92 && (le(m.expected)&65535)==92 && (le(m.expected)>>23&3)==2 && (le(m.expected+12)&2));
-    m.expected_size=used;assert(!lk_wifi_dma_station_frame(&d,ethernet,sizeof(ethernet),0,1,scratch,sizeof(scratch)));
+    m.expected_size=used;
+    for(unsigned i=0;i<270;++i){
+        put(m.expected+20,1U+d.tx%31U);
+        assert(!lk_wifi_dma_station_frame(&d,ethernet,sizeof(ethernet),0,1,scratch,sizeof(scratch)));
+        assert((le(scratch+4)&4095)==2 && le(scratch+20)>=1 && le(scratch+20)<=31);
+    }
     unsigned char auth[30]={0xb0};auth[26]=1;m.management_tx=1;
     for(unsigned i=0;i<270;++i){
         auth[22]=(unsigned char)(i<<4);auth[23]=(unsigned char)(i>>4);

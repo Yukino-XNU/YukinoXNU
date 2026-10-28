@@ -357,7 +357,8 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
         net.status.channel_ack=s->channel_ack;net.status.channel_grant=s->channel_grant;
         net.status.channel_firmware_status=s->channel_firmware_status;
     }
-    if(s->phase!=LK_WIFI_STA_DOWN){net.status.tx_done=s->tx_done;net.status.tx_status=s->tx_status;}
+    if(s->phase!=LK_WIFI_STA_DOWN){net.status.tx_done=s->tx_done;net.status.tx_status=s->tx_status;
+        net.status.rx_auth=s->rx_auth;net.status.rx_rejected=s->rejected;}
     if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
     bool alive=net.alive;IOLockUnlock(net.lock);
     IOLog("YukinoXNU: WiFi station phase=%u result=%u rc=%d channel=%u AID=%u TX=%u RX=%u rejected=%u\n",
@@ -371,9 +372,12 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(s->tx_done || s->phase==LK_WIFI_STA_FAILED)
         IOLog("YukinoXNU: WiFi air TX_DONE=%u PID=%u status=%u retry=%u rate=%x (DMA is not air TX)\n",
             s->tx_done,s->tx_pid,s->tx_status,s->tx_retries,s->tx_rate);
+    if(s->phase==LK_WIFI_STA_FAILED)
+        IOLog("YukinoXNU: WiFi RX packets=%u auth=%u address_mismatch=%u rejected=%u AP_WLAN=%u BMC_WLAN=%u\n",
+            s->rx_packets,s->rx_auth,s->rx_address_mismatch,s->rejected,LK_WIFI_WLAN_AP,LK_WIFI_WLAN_BMC);
     if(!alive)return;
     if(net.service)net.service->setProperty("IO80211Associated",up);
-    if(up || before==LK_WIFI_STA_RUN){
+    if(up || before==LK_WIFI_STA_RUN || s->phase==LK_WIFI_STA_FAILED){
         ifnet_set_flags(net.interface,up ? IFF_RUNNING:0,IFF_RUNNING);
         dlil_post_msg((struct ifnet *)net.interface,KEV_DL_SUBCLASS,up ? KEV_DL_LINK_ON:KEV_DL_LINK_OFF,NULL,0,FALSE);
         event(4);event(2);event(3);

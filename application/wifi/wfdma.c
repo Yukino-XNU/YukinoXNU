@@ -330,6 +330,9 @@ int lk_wifi_dma_station_frame(struct lk_wifi_dma *d,const void *frame,unsigned b
 {
     if(!d || !d->management || !d->runtime)return -1;
     unsigned used=0,ignored=0;int e=lk_wifi_station_tx_packet(frame,bytes,management,protected,scratch,capacity,&used);
+    /* nicTxCmdDataFrame assigns a data PID even without a host TX handler.
+     * Rotate in1..31; zero is reserved. No extra packet-global state. */
+    if(!e && !management)put((unsigned char *)scratch+20,1U+d->tx%31U);
     if(!e)e=exchange(d,scratch,used,0,0,&ignored,3);
     return e;
 }

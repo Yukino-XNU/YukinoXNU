@@ -95,9 +95,9 @@ int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,
          * MEDIA_STATE_CONNECTED=0, DISCONNECTED=1. STATE_PORT_SECURE=2
          * belongs to STAREC and means roaming-disconnect in this BSS ABI. */
         t[12]=(cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN) ? 0:1;
-        if(!idle){memcpy(t+14,s->ap.bssid,6);}p16(t+20,1);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
+        if(!idle){memcpy(t+14,s->ap.bssid,6);}p16(t+20,LK_WIFI_WLAN_BMC);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
         /* cnm_mem.h: STA_REC_INDEX_NOT_FOUND is 0xfe, not WLAN_IDX_INVALID. */
-        p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:0);p16(t+28,1);
+        p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:LK_WIFI_WLAN_AP);p16(t+28,1);
         /* Link0 must match DEVINFO activation. ff is MLD_GROUP_NONE in
          * the separate MLD tag, not a valid substitute for this link. */
         t=tag(&at,2,16);t[4]=(unsigned char)s->ap.channel;t[8]=t[9]=1;t[12]=1;
@@ -114,14 +114,14 @@ int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,
         if(cmd==LK_WIFI_STA_CH_REQUEST){t[6]=(unsigned char)s->ap.channel;t[8]=1;p32(t+16,5000);t[20]=255;}
         else t[6]=255;
     }else if(cmd==LK_WIFI_STA_PAIRWISE_KEY || cmd==LK_WIFI_STA_GROUP_KEY){
-        cid=3;at=p+56;p[49]=cmd==LK_WIFI_STA_GROUP_KEY ? 1:0;
+        cid=3;at=p+56;p[49]=cmd==LK_WIFI_STA_GROUP_KEY ? LK_WIFI_WLAN_BMC:LK_WIFI_WLAN_AP;
         t=tag(&at,0x27,68);t[4]=1;t[5]=cmd==LK_WIFI_STA_PAIRWISE_KEY;t[6]=t[5];
         memcpy(t+8,s->ap.bssid,6);t[15]=4;t[16]=(unsigned char)(t[5] ? 0:s->gtk_index);t[17]=16;t[18]=p[49];
         memcpy(t+20,t[5] ? s->ptk+32:s->gtk,16);if(!t[5])memcpy(t+52,s->rsc,6);
     }else if(cmd==LK_WIFI_STA_PEER_REMOVE){
-        cid=3;option=6;at=p+56;t=tag(&at,0x25,8);t[4]=0;
+        cid=3;option=6;at=p+56;p[49]=LK_WIFI_WLAN_AP;t=tag(&at,0x25,8);t[4]=0;
     }else if(cmd==LK_WIFI_STA_PEER || cmd==LK_WIFI_STA_PEER_AUTH || cmd==LK_WIFI_STA_PEER_ASSOC){
-        cid=3;at=p+56;
+        cid=3;at=p+56;p[49]=LK_WIFI_WLAN_AP;
         t=tag(&at,0,20);p32(t+4,0x10002);t[8]=cmd!=LK_WIFI_STA_PEER_REMOVE;
         p16(t+10,s->status.aid);memcpy(t+12,s->ap.bssid,6);p16(t+18,3);
         t=tag(&at,7,16);t[4]=cmd==LK_WIFI_STA_PEER_ASSOC ? 3:cmd==LK_WIFI_STA_PEER_AUTH ? 2:1;
@@ -139,12 +139,13 @@ int lk_wifi_station_tx_packet(const void *frame,unsigned bytes,int management,in
      * management Q1. Q1 can wait behind the not-yet-connected station port.
      * The PCIe command ring remains ring15; this is the TXD's MCU queue. */
     p32(p,(bytes+32)|((management ? 20U:14U)<<16)|(2U<<23));
-    p32(p+4,management ? (2U<<14)|(12U<<16)|(1U<<31):1U<<20);
+    p32(p+4,LK_WIFI_WLAN_AP|(management ? (2U<<14)|(12U<<16)|(1U<<31):1U<<20));
     p32(p+8,management ? (f[0]>>4)|(1U<<9):2U<<4);
     p32(p+12,(30U<<11)|(protected ? 2:0));
     /* Ask for the same MCU TX_DONE used by saaFsmRunEventTxDone. 32..127
      * is valid in both the unified and split management PID pools. */
     if(management)p32(p+20,(32U+((le16(f+22)>>4)%96))|(1U<<9));
+    else p32(p+20,1); /* Command-data also requires a non-reserved PID. */
     p32(p+24,(1U<<4)|(1U<<2)|(1U<<28)|(management ? (1U<<3)|(8U<<22):0));
     memcpy(p+32,f,bytes);*used=bytes+32;return 0;
 }

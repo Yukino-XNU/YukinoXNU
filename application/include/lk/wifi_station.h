@@ -4,6 +4,11 @@
 #define LK_WIFI_ASSOC_BYTES 592U
 #define LK_WIFI_STATION_FRAME 1600U
 #define LK_WIFI_RSN_MAX 256U
+/* Match gen4m privacy.c allocation: BMC1 is allocated at BSS activation,
+ * AP2 next. CFG_WIFI_SW_WTBL_SEARCH_FAIL skips every multiple of8, including
+ * zero. These are hardware WLAN indices, not BSS0 or OwnMAC0 indices. */
+#define LK_WIFI_WLAN_BMC 1U
+#define LK_WIFI_WLAN_AP 2U
 enum lk_wifi_station_phase {
     LK_WIFI_STA_DOWN, LK_WIFI_STA_CONFIG, LK_WIFI_STA_CHANNEL,
     LK_WIFI_STA_AUTH, LK_WIFI_STA_ASSOC, LK_WIFI_STA_KEYS,
@@ -31,6 +36,7 @@ struct lk_wifi_station_status {
     /* Firmware TX_DONE, distinct from host DMA consumption. Diagnostic only:
      * a successful TX status never substitutes for an AP authentication reply. */
     unsigned tx_pid,tx_done,tx_status,tx_retries,tx_rate;
+    unsigned rx_packets,rx_auth,rx_address_mismatch;
     unsigned tx,rx,rejected;
     unsigned char bssid[6],ssid[32];unsigned ssid_bytes;
 };

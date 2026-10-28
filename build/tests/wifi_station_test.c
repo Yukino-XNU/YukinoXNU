@@ -144,7 +144,7 @@ static void activation(void)
 static unsigned raw(unsigned char *out,const void *frame,unsigned bytes,int ethernet,int encrypted,unsigned pn)
 {
     unsigned header=encrypted ? 48:32;memset(out,0,header);put(out,(header+bytes)|(2U<<27));
-    put(out+4,encrypted ? 1U<<16:0);put(out+8,(ethernet ? 128:0)|(encrypted ? 4U<<16:0));
+    put(out+4,(encrypted ? 1U<<16:0)|LK_WIFI_WLAN_AP);put(out+8,(ethernet ? 128:0)|(encrypted ? 4U<<16:0));
     if(encrypted)out[32]=pn;memcpy(out+header,frame,bytes);return header+bytes;
 }
 static void reply(struct lk_wifi_station *s,unsigned type)
@@ -266,16 +266,16 @@ static void management_tx(void)
         /* Independent shipping TXD fields: command-format, MCU Q0, normal
          * 802.11/24-byte header, fixed1Mbps, RTS, TXS-to-MCU and legal PID. */
         assert(used==62 && (u32(packet)&65535)==62 && (u32(packet)>>23&3)==2 && !(u32(packet)>>25));
-        assert((u32(packet+4)>>14&3)==2 && (u32(packet+4)>>16&31)==12);
+        assert((u32(packet+4)&4095)==2 && (u32(packet+4)>>14&3)==2 && (u32(packet+4)>>16&31)==12);
         assert((u32(packet+8)&15)==11 && (u32(packet+8)&(1U<<9)));
         assert(u32(packet+20)==((32+sn%96)|(1U<<9)) && (u32(packet+24)&8));
         assert(!memcmp(packet+32,frame,sizeof(frame)));
     }
     struct lk_wifi_station s;struct model m;start(&s,&m,0);
-    unsigned char done[48]={48,0,0,0x38,0x2d,0,6};done[18]=32;done[20]=s.status.tx_pid;
+    unsigned char done[48]={48,0,0,0x38,0x2d,0,6};done[18]=32;done[20]=s.status.tx_pid;done[24]=2;
     done[25]=3;done[26]=7;
     ++done[20];assert(lk_wifi_station_event(&s,done,sizeof(done),300)==1 && !s.status.tx_done);--done[20];
-    done[24]=1;assert(lk_wifi_station_event(&s,done,sizeof(done),300)==1 && !s.status.tx_done);done[24]=0;
+    done[24]=0;assert(lk_wifi_station_event(&s,done,sizeof(done),300)==1 && !s.status.tx_done);done[24]=2;
     done[18]=33;assert(lk_wifi_station_event(&s,done,sizeof(done),300)<0 && !s.status.tx_done);done[18]=32;
     assert(!lk_wifi_station_event(&s,done,sizeof(done),300));
     assert(s.status.tx_done==1 && !s.status.tx_status && s.status.tx_retries==3 && s.status.tx_rate==7);
@@ -285,6 +285,32 @@ static void management_tx(void)
     reply(&s,0xb0);ack(&s);assert(s.status.phase==LK_WIFI_STA_ASSOC && s.status.tx_pid!=done[20]);
     assert(lk_wifi_station_event(&s,done,sizeof(done),500)==1 && s.status.tx_done==2);
     puts("WiFi management: MCU Q0/TXS ABI, stale/malformed TX_DONE and failure-result lifetime PASS (no radio)");
+}
+static void wlan_slots(void)
+{
+    struct lk_wifi_station s;struct model m;start(&s,&m,0);
+    unsigned char packet[512],frame[60]={0},wire[256];unsigned used;
+    const unsigned peer_commands[]={LK_WIFI_STA_PEER,LK_WIFI_STA_PEER_AUTH,LK_WIFI_STA_PEER_ASSOC,
+        LK_WIFI_STA_PEER_REMOVE,LK_WIFI_STA_PAIRWISE_KEY,LK_WIFI_STA_GROUP_KEY};
+    for(unsigned i=0;i<sizeof(peer_commands)/sizeof(peer_commands[0]);++i){
+        unsigned cmd=peer_commands[i];assert(!lk_wifi_station_command_packet(&s,cmd,1,packet,sizeof(packet),&used));
+        unsigned index=cmd==LK_WIFI_STA_GROUP_KEY ? 1:2;
+        assert(packet[48]==0 && packet[49]==index && !(index%8==0));
+        if(cmd==LK_WIFI_STA_PAIRWISE_KEY || cmd==LK_WIFI_STA_GROUP_KEY)assert(packet[74]==index);
+    }
+    assert(!lk_wifi_station_command_packet(&s,LK_WIFI_STA_CONNECTED,1,packet,sizeof(packet),&used));
+    assert(u16(packet+72)==1 && u16(packet+78)==2); /* BMC and AP, not BSS/OwnMAC IDs. */
+    associate(&s,&m,0);memcpy(frame,mac,6);memcpy(frame+6,apmac,6);frame[12]=8;
+    unsigned bytes=raw(wire,frame,sizeof(frame),1,0,0);
+    put(wire+4,0);assert(lk_wifi_station_receive(&s,wire,bytes,1000)==1 && !m.received);
+    put(wire+4,8);assert(lk_wifi_station_receive(&s,wire,bytes,1000)==1 && !m.received);
+    put(wire+4,2);assert(!lk_wifi_station_receive(&s,wire,bytes,1000) && m.received==1);
+    memset(frame,255,6);bytes=raw(wire,frame,sizeof(frame),1,0,0);put(wire+4,1);
+    assert(!lk_wifi_station_receive(&s,wire,bytes,1000) && m.received==2);
+    start(&s,&m,0);memset(frame,0,30);frame[0]=0xb0;
+    bytes=raw(wire,frame,30,0,0,0);assert(lk_wifi_station_receive(&s,wire,bytes,1000)==1);
+    assert(s.status.rx_packets==1 && s.status.rx_auth==1 && s.status.rx_address_mismatch==1);
+    puts("WiFi WTBL: AP2/BMC1 in BSS/STAREC/keys/TXD/RX; search-failure indices0/8 refused PASS (no radio)");
 }
 static void queries(void)
 {
@@ -315,4 +341,4 @@ static void queries(void)
     assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
     puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
 }
-int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();management_tx();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}
+int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();management_tx();wlan_slots();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}
