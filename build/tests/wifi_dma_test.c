@@ -266,11 +266,17 @@ int main(int argc,char **argv)
         unsigned char control[LK_WIFI_CALIBRATION_BYTES],result[64];unsigned bytes,received;lk_u32 status;
         for(unsigned i=0;i<(mode==0 ? 270U:1U);++i){
             const unsigned char mac[6]={0x02,0xaa,0x11,0x22,0x33,0x44};
-            if(i%3==0)assert(!lk_wifi_calibration_packet(control,sizeof(control),i&255,&bytes));
-            else if(i%3==1)assert(!lk_wifi_device_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));
-            else assert(!lk_wifi_basic_config_packet(control,sizeof(control),i&255,&bytes));
+            const unsigned char country[]={'C','N'};
+            switch(i%6){
+            case 0:assert(!lk_wifi_calibration_packet(control,sizeof(control),i&255,&bytes));break;
+            case 1:assert(!lk_wifi_device_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));break;
+            case 2:assert(!lk_wifi_basic_config_packet(control,sizeof(control),i&255,&bytes));break;
+            case 3:assert(!lk_wifi_domain_packet(control,sizeof(control),i&255,country,&bytes));break;
+            case 4:assert(!lk_wifi_rx_filter_packet(control,sizeof(control),i&255,&bytes));break;
+            default:assert(!lk_wifi_bss_packet(control,sizeof(control),i&255,mac,(i>>1)&1,&bytes));break;
+            }
             memcpy(m.expected,control,bytes);m.expected_size=bytes;m.expect_reply=1;
-            if(i%3==0){
+            if(i%6==0){
                 unsigned prior=d.tx;
                 control[56]=1;assert(lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received)==-1);control[56]=0;
                 control[52]=1;assert(lk_wifi_dma_control_exchange(&d,control,bytes,result,sizeof(result),&received)==-1);control[52]=2;

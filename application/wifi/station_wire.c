@@ -97,7 +97,9 @@ int lk_wifi_station_command_packet(const struct lk_wifi_station *s,unsigned cmd,
         t[12]=(cmd==LK_WIFI_STA_CONNECTED || cmd==LK_WIFI_STA_PORT_OPEN) ? 0:1;
         if(!idle){memcpy(t+14,s->ap.bssid,6);}p16(t+20,1);p16(t+22,s->ap.interval);t[24]=1;t[25]=6;
         /* cnm_mem.h: STA_REC_INDEX_NOT_FOUND is 0xfe, not WLAN_IDX_INVALID. */
-        p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:0);p16(t+28,1);t[31]=255;
+        p16(t+26,(idle || cmd==LK_WIFI_STA_BSS) ? 254:0);p16(t+28,1);
+        /* Link0 must match DEVINFO activation. ff is MLD_GROUP_NONE in
+         * the separate MLD tag, not a valid substitute for this link. */
         t=tag(&at,2,16);t[4]=(unsigned char)s->ap.channel;t[8]=t[9]=1;t[12]=1;
         t=tag(&at,0x0b,16);p16(t+4,rates(&s->ap,0));p16(t+6,rates(&s->ap,1));
         t=tag(&at,0x10,8);t[4]=!idle && s->join.auth_upper ? 7:0;t[5]=!idle && s->join.auth_upper ? 6:1;

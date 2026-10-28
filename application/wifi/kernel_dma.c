@@ -92,29 +92,41 @@ static int ready(void *ctx)
         pause_us(ctx,1000);
     }return -3;
 }
-static int control(struct lk_wifi_probe *probe,int basic,unsigned active)
+enum control_kind { CONTROL_OWN_MAC,CONTROL_BASIC,CONTROL_CALIBRATION,CONTROL_DOMAIN,CONTROL_RX_FILTER,CONTROL_BSS };
+static int control(struct lk_wifi_probe *probe,enum control_kind kind,unsigned active)
 {
     if(n.probe!=probe || !probe->runtime_ready)return -1;
     if(probe->cancelled && probe->cancelled(probe->cancel_context))return -15;
     void *packet=(void *)(n.memory+0xf0000),*event=(void *)(n.memory+0xf1000);
     unsigned used=0,received=0,seq=++probe->control_sequence&255;
-    unsigned cid=basic==2 ? 0x2d:basic ? 0x0b:1;
-    int e=basic==2 ? lk_wifi_calibration_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
-        basic ? lk_wifi_basic_config_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used):
-        lk_wifi_device_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.mac,active,&used);
+    static const unsigned ids[]={1,0x0b,0x2d,0x15,8,2};
+    static const char *names[]={"own MAC","basic config","factory eFuse calibration","factory country/channel domain","directed/multicast RX filter","BSS activation"};
+    unsigned cid=ids[kind];int e;
+    switch(kind){
+    case CONTROL_BASIC:e=lk_wifi_basic_config_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);break;
+    case CONTROL_CALIBRATION:e=lk_wifi_calibration_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);break;
+    case CONTROL_DOMAIN:e=lk_wifi_domain_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.country,&used);break;
+    case CONTROL_RX_FILTER:e=lk_wifi_rx_filter_packet(packet,LK_WIFI_COMMAND_SIZE,seq,&used);break;
+    case CONTROL_BSS:e=lk_wifi_bss_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.mac,active,&used);break;
+    default:e=lk_wifi_device_packet(packet,LK_WIFI_COMMAND_SIZE,seq,probe->nvram.mac,active,&used);break;
+    }
     if(!e)e=lk_wifi_dma_control_exchange(&n.dma,packet,used,event,LK_WIFI_RUNTIME_EVENT_MAX,&received);
     probe->command_status=~0U;
     if(!e)e=lk_wifi_command_result(event,received,cid,seq,&probe->command_status);
     if(!e && probe->command_status)e=-7;
-    if(!e && !basic)probe->device_active=active;
-    printf("YukinoXNU: WiFi %s seq=%u status=%x rc=%d\n",basic==2 ? "factory eFuse calibration":basic ? "basic config":"own MAC",seq,probe->command_status,e);
+    if(!e && kind==CONTROL_OWN_MAC)probe->device_active=active;
+    printf("YukinoXNU: WiFi %s seq=%u status=%x rc=%d\n",names[kind],seq,probe->command_status,e);
     return e;
 }
 int yukino_wifi_runtime_enable(struct lk_wifi_probe *probe,unsigned active)
 {
     if(!probe || !probe->control_ready || active>1)return -1;
+    /* Shipping activation is DEVINFO -> BSS, deactivation the reverse.
+     * A DEVINFO-only transition leaves firmware's channel owner inconsistent. */
     if(!active)yukino_wifi_runtime_disconnect();
-    return control(probe,0,active);
+    int e=control(probe,active ? CONTROL_OWN_MAC:CONTROL_BSS,active);
+    if(!e)e=control(probe,active ? CONTROL_BSS:CONTROL_OWN_MAC,active);
+    return e;
 }
 int yukino_wifi_runtime_scan(struct lk_wifi_probe *p)
 {
@@ -189,9 +201,12 @@ int yukino_wifi_download_native(const struct lk_wifi_register_io *regs,int (*mas
          * consumption does not resume RF calibration: shipping gen4m sends
          * EFUSE BUFFER MODE before enabling the interface. */
         probe->stage=129;yukino_ui_wifi("WIFI factory eFuse RF calibration starting");
-        error=control(probe,2,0);
-        if(!error){probe->stage=126;error=control(probe,1,0);}
-        if(!error){probe->stage=127;error=control(probe,0,1);}
+        error=control(probe,CONTROL_CALIBRATION,0);
+        if(!error){probe->stage=126;error=control(probe,CONTROL_BASIC,0);}
+        if(!error){probe->stage=130;error=control(probe,CONTROL_DOMAIN,0);}
+        if(!error){probe->stage=131;error=control(probe,CONTROL_RX_FILTER,0);}
+        if(!error){probe->stage=127;error=control(probe,CONTROL_OWN_MAC,1);}
+        if(!error){probe->stage=132;error=control(probe,CONTROL_BSS,1);}
         if(!error){probe->control_ready=1;probe->stage=128;}
     }
     /* Read the actual post-command state even when START never returned ACK.

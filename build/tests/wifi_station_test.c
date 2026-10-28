@@ -62,7 +62,7 @@ static void start(struct lk_wifi_station *s,struct model *m,int secure)
     const struct lk_wifi_station_io io={m,cmd,tx,random_bytes,status,input};
     assert(!lk_wifi_station_begin(s,&io,mac,&j,&a,100));assert(!m->run && !m->tx);
     assert(m->commands[0]==LK_WIFI_STA_BSS);assert(m->command[52+25]==6);
-    assert(u16(m->command+52+26)==254 && m->command[52+4]==1 && m->command[64]==1);
+    assert(u16(m->command+52+26)==254 && m->command[52+4]==1 && m->command[64]==1 && m->command[83]==0);
     ack(s);assert(m->commands[1]==LK_WIFI_STA_PEER);ack(s);
     assert(s->status.phase==LK_WIFI_STA_CHANNEL && !m->run && !m->tx);
     assert(m->command[34]==0x27 && m->command[43]==7 && u16(m->command+54)==24);
@@ -117,6 +117,29 @@ static void calibration(void)
     assert(p[39]==17 && p[43]==7 && !u32(p+48) && u16(p+52)==2 && u16(p+54)==1032);
     assert(p[56]==0 && p[57]==1 && !u16(p+58));
     for(unsigned i=60;i<1084;++i)assert(!p[i]);
+}
+static void activation(void)
+{
+    unsigned char p[256];unsigned used;const unsigned char country[]={'C','N'},world[]={0,0},bad[]={'C',0};
+    for(unsigned seq=0;seq<256;++seq){
+        assert(!lk_wifi_domain_packet(p,sizeof(p),seq,country,&used) && used==152);
+        assert(u16(p+34)==0x15 && p[39]==seq && u32(p+48)==0x4e43 && p[52]==1 && p[53]==1 && p[54]==1);
+        assert(u16(p+56)==2 && u16(p+58)==96 && p[60]==11 && !p[61] && !p[62]);
+        for(unsigned i=0;i<11;++i){assert(u16(p+64+i*8)==i+1 && !u32(p+68+i*8));}
+        assert(!lk_wifi_rx_filter_packet(p,sizeof(p),seq,&used) && used==60);
+        assert(p[34]==8 && p[48]==254 && u16(p+52)==2 && u16(p+54)==8 && u32(p+56)==13);
+        for(unsigned active=0;active<2;++active){
+            assert(!lk_wifi_bss_packet(p,sizeof(p),seq,mac,active,&used) && used==100);
+            assert(p[34]==2 && p[56]==active && p[59]==255 && u32(p+60)==0x10001 && p[64]==1);
+            assert(u16(p+78)==254 && p[83]==0); /* BSS MLD link0 = DEVINFO link0. */
+            assert(u16(p+84)==0x1a && p[88]==255 && !memcmp(p+90,mac,6) && p[96]==255 && p[97]==255);
+        }
+    }
+    assert(!lk_wifi_domain_packet(p,sizeof(p),0,world,&used) && u16(p+48)==0x3030);
+    assert(lk_wifi_domain_packet(p,sizeof(p),0,bad,&used)==-1);
+    for(unsigned cap=0;cap<152;++cap)assert(lk_wifi_domain_packet(p,cap,0,country,&used)==-1);
+    for(unsigned cap=0;cap<100;++cap)assert(lk_wifi_bss_packet(p,cap,0,mac,1,&used)==-1);
+    for(unsigned cap=0;cap<60;++cap)assert(lk_wifi_rx_filter_packet(p,cap,0,&used)==-1);
 }
 static unsigned raw(unsigned char *out,const void *frame,unsigned bytes,int ethernet,int encrypted,unsigned pn)
 {
@@ -207,7 +230,7 @@ static void negative(void)
     assert(s.status.failed_phase==LK_WIFI_STA_AUTH && !s.status.failed_command);
     assert(m.commands[m.count-3]==LK_WIFI_STA_CH_RELEASE &&
            m.commands[m.count-2]==LK_WIFI_STA_PEER_REMOVE && m.commands[m.count-1]==LK_WIFI_STA_BSS_IDLE);
-    assert(m.command[56]==1 && m.command[64]==1 && u16(m.command+78)==254 && m.command[43]==6);
+    assert(m.command[56]==1 && m.command[64]==1 && u16(m.command+78)==254 && m.command[43]==6 && !m.command[83]);
     for(unsigned i=66;i<72;++i)assert(!m.command[i]); /* No stale AP BSSID. */
     /* Retry on the same owner after failure, including open-hotspot flow. */
     const struct lk_wifi_station_io retry={&m,cmd,tx,random_bytes,status,input};
@@ -256,4 +279,4 @@ static void queries(void)
     assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
     puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
 }
-int main(void){crypto();ios();wpa();negative();queries();channel();calibration();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, factory calibration ABI, RX/TX and timeout PASS (no radio)");}
+int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}

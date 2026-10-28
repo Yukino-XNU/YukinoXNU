@@ -222,6 +222,15 @@ int lk_wifi_dma_control_exchange(struct lk_wifi_dma *d,const void *packet,unsign
 {
     if(!d || !d->runtime || !packet || !event || capacity<20)return -1;
     const unsigned char *p=packet;
+    if(bytes==152 || bytes==100 || bytes==60){
+        unsigned char expected[152];unsigned used=0;int e;
+        if(bytes==152)e=lk_wifi_domain_packet(expected,sizeof(expected),p[39],p+48,&used);
+        else if(bytes==100)e=lk_wifi_bss_packet(expected,sizeof(expected),p[39],p+90,p[56],&used);
+        else e=lk_wifi_rx_filter_packet(expected,sizeof(expected),p[39],&used);
+        if(e || used!=bytes)return -1;
+        for(unsigned i=0;i<used;++i)if(p[i]!=expected[i])return -1;
+        return exchange(d,packet,bytes,event,capacity,received,4);
+    }
     if(bytes==LK_WIFI_CALIBRATION_BYTES){
         unsigned char expected[LK_WIFI_CALIBRATION_BYTES];unsigned used;
         if(lk_wifi_calibration_packet(expected,sizeof(expected),p[39],&used))return -1;
