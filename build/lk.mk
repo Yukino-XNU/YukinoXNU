@@ -418,4 +418,8 @@ smoke: out/tests/simplefb_test out/tests/xnu_test
 clean:
 	rm -rf -- $(OUT)
 
+.PHONY: android-capture
+android-capture:
+	python3 build/android-capture.py --test
+
 -include $(DEPFILES)
