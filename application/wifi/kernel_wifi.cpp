@@ -157,12 +157,13 @@ class YukinoWiFiHardware:public IO80211Controller {
                     self->setProperty("RuntimeEventsReceived",s.runtime_events,32);ticks=0;
                     lk_wifi_network_status status;yukino_wifi_network_status(&status);
                     if(status.stage==4){
-                        snprintf(line,sizeof(line),"WIFI scan=%u/%u BSS=%u err=%d join=%u/%d fail=%u cmd=%u CNM=%u/%u fw=%x air=%u/%u rx=%u/%u",
+                        char detail[224];
+                        snprintf(detail,sizeof(detail),"WIFI scan=%u/%u BSS=%u err=%d join=%u/%d fail=%u cmd=%u\nCNM=%u/%u fw=%x air=%u/%u RX=%u auth=%u bad=%u/%u addr=%u",
                             status.scans,status.scan_done,status.results,status.scan_error,
                             status.station_phase,status.station_error,status.failed_phase,status.failed_command,
                             status.channel_ack,status.channel_grant,status.channel_firmware_status,status.tx_done,status.tx_status,
-                            status.rx_auth,status.rx_rejected);
-                        yukino_ui_wifi(line);
+                            status.rx_packets,status.rx_auth,status.rx_rejected,status.rx_reject_code,status.rx_address_mismatch);
+                        yukino_ui_wifi(detail);
                     }
                 }
                 IOSleep(20);

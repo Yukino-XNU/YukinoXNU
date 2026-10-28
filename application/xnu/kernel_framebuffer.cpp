@@ -88,11 +88,15 @@ extern unsigned char iso_font[256*16];
 static IOLock *uiCrashLock;
 static char uiCrashText[4][112];
 static unsigned uiCrashCount;
-static char powerText[3][112];
+static char powerText[4][112];
 extern "C" void yukino_ui_wifi(const char *line)
 {
     if(!uiCrashLock)return;
-    IOLockLock(uiCrashLock);strlcpy(powerText[2],line,sizeof(powerText[2]));IOLockUnlock(uiCrashLock);
+    char first[112];strlcpy(first,line,sizeof(first));
+    char *split=strchr(first,'\n');if(split)*split=0;
+    const char *next=strchr(line,'\n');
+    IOLockLock(uiCrashLock);strlcpy(powerText[2],first,sizeof(powerText[2]));
+    strlcpy(powerText[3],next ? next+1:"",sizeof(powerText[3]));IOLockUnlock(uiCrashLock);
 }
 extern "C" void yukino_ui_power(const char *a,const char *b)
 {
@@ -483,12 +487,13 @@ bool AppleCLCD::touchOverlay(void)
         }
     }
     if(overlay || fWidth<64 || fHeight<96)return overlay;
-    char text[3][128]={{0}};
+    char text[4][128]={{0}};
     bool power=false;unsigned lineCount=2;
     if(uiCrashLock){
         IOLockLock(uiCrashLock);power=powerText[0][0]!=0 || powerText[2][0]!=0;
         if(power){
             lineCount=powerText[2][0] && fHeight>=128 ? 3:2;
+            if(powerText[3][0] && fHeight>=160)lineCount=4;
             for(unsigned i=0;i<lineCount;++i)strlcpy(text[i],powerText[i],sizeof(text[i]));
         }
         IOLockUnlock(uiCrashLock);

@@ -154,8 +154,12 @@ int lk_wifi_station_rx_packet(const void *data,unsigned size,struct lk_wifi_rx_p
     if(!data || !out || size<32 || size>4096)return -1;
     const unsigned char *p=data;unsigned d0=le32(p),d1=le32(p+4),d2=le32(p+8),d3=le32(p+12);
     unsigned bytes=d0&65535,kind=d0>>27;
-    if(bytes<32 || bytes>size || size-bytes>3 || (kind!=2 && ((d0>>16)&0x380f)!=0x3801) ||
-       (d1&0x07000000U) || (d2&0x0b800000U) || (d3&(1U<<24)))return -1;
+    if(bytes<32 || bytes>size || size-bytes>3 || (kind!=2 && ((d0>>16)&0x380f)!=0x3801))return -1;
+    /* nic_rxd_v3_sanity_check rejects FCS/ICV/MIC/de-AMSDU failures for
+     * management too. CLM and LLC translation status are not unconditional
+     * integrity failures: raw, unprotected management has no Ethernet LLC
+     * header or cipher length to validate. Keep data/encrypted RX strict. */
+    if((d1&0x06000000U) || (d2&0x09800000U) || (d3&(1U<<24)))return -2;
     struct lk_wifi_rx_packet r={.ethernet=!!(d2&128),.cipher=d2>>16&31,.wlan=d1&4095,.tid=(le32(p+16)>>3)&15};
     unsigned g=d1>>16&31,at=32;
     static const unsigned char order[]={8,1,2,4,16},length[]={16,16,16,16,96};
@@ -166,5 +170,9 @@ int lk_wifi_station_rx_packet(const void *data,unsigned size,struct lk_wifi_rx_p
     }
     unsigned off=(d2>>13&7)*2;if(off>bytes-at)return -1;at+=off;
     r.data=p+at;r.bytes=bytes-at;if(r.bytes<(r.ethernet ? 14U:24U))return -1;
+    unsigned fc=le16(r.data);
+    int plain_management=!r.ethernet && !r.cipher && !(fc&0x470f) && !(le16(r.data+22)&15);
+    if(((d1&(1U<<24)) || (d2&(1U<<25))) && !plain_management)return -3;
+    r.management_status=plain_management && !!((d1&(1U<<24)) || (d2&(1U<<25)));
     *out=r;return 0;
 }

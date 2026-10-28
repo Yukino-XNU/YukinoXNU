@@ -30,7 +30,21 @@ static int station_frame(void *ctx,const void *frame,unsigned bytes,int manageme
 }
 static int station_random(void *ctx,void *bytes,unsigned n){(void)ctx;read_random(bytes,n);return 0;}
 static void station_status(void *ctx,const struct lk_wifi_station_status *s)
-{(void)ctx;yukino_wifi_network_station(s);}
+{
+    struct native *v=ctx;yukino_wifi_network_station(s);
+    if(s->phase!=LK_WIFI_STA_FAILED)return;
+    /* The one ring owner takes read-only queue snapshots after failure.
+     * Distinguish no DMA arrival from a received frame rejected by the host;
+     * no reset, CIDX update or packet/key dump is performed here. */
+    for(unsigned ring=4;ring<=6;++ring){
+        lk_u32 count=~0U,cidx=~0U,didx=~0U;unsigned base=0x7c024500U+ring*16;
+        int a=v->regs->read32(v->regs->context,base+4,&count);
+        int b=v->regs->read32(v->regs->context,base+8,&cidx);
+        int c=v->regs->read32(v->regs->context,base+12,&didx);
+        printf("YukinoXNU: WiFi RX ring%u count=%x CIDX=%x DIDX=%x head=%u read_rc=%d/%d/%d\n",
+            ring,count,cidx,didx,ring==6 ? v->dma.rx_head:v->dma.management_head[ring-4],a,b,c);
+    }
+}
 static void station_input(void *ctx,const void *p,unsigned n){(void)ctx;yukino_wifi_network_input(p,n);}
 int yukino_wifi_runtime_join(struct lk_wifi_probe *p,const struct lk_wifi_join *j,const struct lk_wifi_bss *b)
 {

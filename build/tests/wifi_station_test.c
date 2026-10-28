@@ -286,6 +286,47 @@ static void management_tx(void)
     assert(lk_wifi_station_event(&s,done,sizeof(done),500)==1 && s.status.tx_done==2);
     puts("WiFi management: MCU Q0/TXS ABI, stale/malformed TX_DONE and failure-result lifetime PASS (no radio)");
 }
+static void management_rx(void)
+{
+    /* A complete auth response with every optional RX status group plus a
+     * two-byte header offset. Firmware's raw management CLM/LLC status must
+     * not hide this valid response; actual integrity failures still drop it. */
+    unsigned char packet[256]={0};unsigned offset=32+16+16+16+16+96+2,bytes=offset+30;
+    unsigned char *f=packet+offset;f[0]=0xb0;f[26]=2;
+    memcpy(f+4,mac,6);memcpy(f+10,apmac,6);memcpy(f+16,apmac,6);
+    struct lk_wifi_station s;struct model m;struct lk_wifi_rx_packet r;
+    for(unsigned sw=0;sw<2;++sw)for(unsigned flags=0;flags<4;++flags){
+        put(packet,bytes|(sw ? 0x38010000U:2U<<27));
+        put(packet+4,2|(31U<<16)|(flags&1 ? 1U<<24:0));
+        put(packet+8,(1U<<13)|(3U<<29)|(flags&2 ? 1U<<25:0));put(packet+12,6U<<8);
+        assert(!lk_wifi_station_rx_packet(packet,bytes,&r) && r.data==f && r.bytes==30 && !r.ethernet);
+        start(&s,&m,0);assert(!lk_wifi_station_receive(&s,packet,bytes,300));
+        assert(s.pending==LK_WIFI_STA_PEER_AUTH+1 && s.status.rx_auth==1 && !s.status.rejected);
+        assert(s.status.rx_management_status==!!flags && !m.run);
+        ack(&s);assert(s.status.phase==LK_WIFI_STA_ASSOC);
+    }
+    const unsigned bad[][3]={{1U<<25,0,0},{1U<<26,0,0},{0,1U<<23,0},
+        {0,1U<<24,0},{0,1U<<27,0},{0,0,1U<<24}};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i){
+        put(packet+4,2|(31U<<16)|bad[i][0]);put(packet+8,(1U<<13)|(3U<<29)|bad[i][1]);put(packet+12,bad[i][2]);
+        start(&s,&m,0);assert(lk_wifi_station_receive(&s,packet,bytes,300)==-4);
+        assert(s.status.phase==LK_WIFI_STA_AUTH && s.status.rejected==1 && s.status.rx_reject_code==2);
+        assert(s.status.rx_reject_rxd[1]==u32(packet+4) && s.status.rx_reject_rxd[2]==u32(packet+8));
+    }
+    put(packet+12,0);put(packet+4,2|(31U<<16)|(1U<<24));put(packet+8,(1U<<13)|(3U<<29)|(1U<<25));
+    /* Never extend this exception to translated data, encrypted management,
+     * nonzero version/DS bits, or a fragment, including a forged auth body. */
+    for(unsigned mode=0;mode<5;++mode){
+        unsigned d2=(1U<<13)|(3U<<29)|(1U<<25);
+        f[0]=0xb0;f[1]=0;f[22]=0;
+        if(mode==0)d2|=128;if(mode==1)f[1]=0x40;if(mode==2)d2|=4U<<16;
+        if(mode==3)f[0]|=1;if(mode==4)f[22]=1;put(packet+8,d2);
+        assert(lk_wifi_station_rx_packet(packet,bytes,&r)==-3);
+    }
+    f[0]=0xb0;f[1]=0;f[22]=0;put(packet+8,1U<<13);
+    for(unsigned size=0;size<offset+24;++size)assert(lk_wifi_station_rx_packet(packet,size,&r)<0);
+    puts("WiFi raw management RX: full RX groups/offset, CLM/LLC auth progress and integrity/data isolation PASS (no radio)");
+}
 static void wlan_slots(void)
 {
     struct lk_wifi_station s;struct model m;start(&s,&m,0);
@@ -341,4 +382,4 @@ static void queries(void)
     assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
     puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
 }
-int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();management_tx();wlan_slots();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}
+int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();management_tx();management_rx();wlan_slots();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}

@@ -358,7 +358,9 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
         net.status.channel_firmware_status=s->channel_firmware_status;
     }
     if(s->phase!=LK_WIFI_STA_DOWN){net.status.tx_done=s->tx_done;net.status.tx_status=s->tx_status;
-        net.status.rx_auth=s->rx_auth;net.status.rx_rejected=s->rejected;}
+        net.status.rx_auth=s->rx_auth;net.status.rx_rejected=s->rejected;
+        net.status.rx_packets=s->rx_packets;net.status.rx_reject_code=s->rx_reject_code;
+        net.status.rx_address_mismatch=s->rx_address_mismatch;}
     if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
     bool alive=net.alive;IOLockUnlock(net.lock);
     IOLog("YukinoXNU: WiFi station phase=%u result=%u rc=%d channel=%u AID=%u TX=%u RX=%u rejected=%u\n",
@@ -375,6 +377,10 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(s->phase==LK_WIFI_STA_FAILED)
         IOLog("YukinoXNU: WiFi RX packets=%u auth=%u address_mismatch=%u rejected=%u AP_WLAN=%u BMC_WLAN=%u\n",
             s->rx_packets,s->rx_auth,s->rx_address_mismatch,s->rejected,LK_WIFI_WLAN_AP,LK_WIFI_WLAN_BMC);
+    if(s->phase==LK_WIFI_STA_FAILED)
+        IOLog("YukinoXNU: WiFi RX management_status=%u last_drop=%u RXD=%08x %08x %08x %08x\n",
+            s->rx_management_status,s->rx_reject_code,s->rx_reject_rxd[0],s->rx_reject_rxd[1],
+            s->rx_reject_rxd[2],s->rx_reject_rxd[3]);
     if(!alive)return;
     if(net.service)net.service->setProperty("IO80211Associated",up);
     if(up || before==LK_WIFI_STA_RUN || s->phase==LK_WIFI_STA_FAILED){

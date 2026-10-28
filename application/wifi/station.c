@@ -275,9 +275,17 @@ int lk_wifi_station_receive(struct lk_wifi_station *s,const void *data,unsigned 
 {
     if(!s || !data || s->status.phase<LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_FAILED)return 1;
     ++s->status.rx_packets;
-    struct lk_wifi_rx_packet r;if(lk_wifi_station_rx_packet(data,bytes,&r)){++s->status.rejected;return -4;}
+    struct lk_wifi_rx_packet r;int error=lk_wifi_station_rx_packet(data,bytes,&r);
+    if(error){
+        ++s->status.rejected;s->status.rx_reject_code=(unsigned)-error;
+        if(bytes>=16){const unsigned char *p=data;
+            for(unsigned i=0;i<4;++i)s->status.rx_reject_rxd[i]=le16(p+4*i)|(lk_u32)le16(p+4*i+2)<<16;}
+        return -4;
+    }
+    s->status.rx_management_status+=r.management_status;
     s->now=now;const unsigned char *p=r.data;unsigned n=r.bytes;unsigned char frame[LK_WIFI_STATION_FRAME];
     if(!r.ethernet && (p[0]&12)==0){
+        if((le16(p)&0x4703) || (le16(p+22)&15)){++s->status.rejected;return -4;}
         unsigned type=p[0]&0xfc;
         if(type==0xb0)++s->status.rx_auth;
         if(n<24 || memcmp(p+4,s->mac,6) || memcmp(p+10,s->ap.bssid,6) || memcmp(p+16,s->ap.bssid,6)){
