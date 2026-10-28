@@ -143,6 +143,9 @@ static void loading(void)
         assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
                              "/machine-timeouts","ticket-lock",&value,&length) && length==8);
         memcpy(&timeout,value,8);assert(timeout==125000000000ULL);
+        assert(!lk_adt_lookup((const void *)(lk_uptr)boot.adt,boot.adt_size,
+                             "/defaults","sleep-disabled",&value,&length) && length==4);
+        lk_u32 disabled;memcpy(&disabled,value,4);assert(disabled==1);
         /* XNU's external timeout ABI is picoseconds, independent of CNTFRQ. */
         const lk_u64 rates[]={13000000,24000000,62500000};
         for(unsigned i=0;i<3;++i){

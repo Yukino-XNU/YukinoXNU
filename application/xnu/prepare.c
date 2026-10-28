@@ -117,10 +117,19 @@ static int tree(struct lk_xnu_boot *boot, const struct lk_xnu_image *image,
        lk_adt_property(&w,"ticket-lock",&ticket_ps,8) ||
        lk_adt_property(&w,"mutex-spin",&spin_ps,8) ||
        lk_adt_property(&w,"lock-panic",&panic_ps,8) || lk_adt_end(&w))return -1;
+    /* CPU suspend/resume and peripheral wake restoration are not implemented
+     * by the native platform. Advertise that limitation to root-domain policy
+     * before it attempts to quiesce CPUs after display idle. Display blanking
+     * and ordinary per-CPU idle remain independent of system suspend. */
+    lk_u32 sleep_disabled=1;
+    if(lk_adt_begin(&w,"defaults") ||
+       lk_adt_property(&w,"sleep-disabled",&sleep_disabled,4))return -1;
     if(ios_mode(command)){
         lk_u32 no_effaceable=1;
-        if(lk_adt_begin(&w,"defaults") ||
-           lk_adt_property(&w,"no-effaceable-storage",&no_effaceable,4) || lk_adt_end(&w))return -1;
+        if(lk_adt_property(&w,"no-effaceable-storage",&no_effaceable,4))return -1;
+    }
+    if(lk_adt_end(&w))return -1;
+    if(ios_mode(command)){
         lk_u32 home=2,opposed=1;
         if(lk_adt_begin(&w,"buttons") || lk_adt_property(&w,"home-button-type",&home,4) ||
            lk_adt_property(&w,"opposed-power-vol-buttons",&opposed,4) || lk_adt_end(&w))return -1;
