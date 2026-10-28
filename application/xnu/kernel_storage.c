@@ -617,7 +617,10 @@ static int initialize(void)
         if(error)return native_error(error);
         printf("YukinoXNU: block read cache %u KiB, 4-way LRU, synchronous writes\n",LK_BLOCK_CACHE_BYTES/1024);
     }
-    int queued=1;PE_parse_boot_argn("yukino-storage-queue",&queued,sizeof(queued));
+    /* The merged worker is experimental: a PID1 smoke test does not cover
+     * clustered UPL mapping and completion paths used by the iOS shared cache.
+     * Keep the proven synchronous physical-root path unless explicitly opted in. */
+    int queued=0;PE_parse_boot_argn("yukino-storage-queue",&queued,sizeof(queued));
     if(queued){
         (void)kmem_alloc(kernel_map,&storage.merge_memory,LK_BLOCK_QUEUE_BYTES,
             KMA_DATA|KMA_PERMANENT,VM_KERN_MEMORY_IOKIT);
@@ -628,6 +631,7 @@ static int initialize(void)
                 LK_BLOCK_QUEUE_DEPTH,storage.merge_memory ? LK_BLOCK_QUEUE_BYTES/1024:0);
         }else printf("YukinoXNU: block worker unavailable; synchronous fallback\n");
     }
+    if(!storage.queued)printf("YukinoXNU: block synchronous I/O (experimental queue disabled)\n");
     int queue_test=0;
     if(virtio && PE_parse_boot_argn("yukino-storage-selftest",&queue_test,sizeof(queue_test)) && queue_test==1)
         queue_selftest();
