@@ -1,13 +1,14 @@
 #pragma once
 #include <lk/block.h>
 
-#define LK_BLOCK_CACHE_SLOTS 16U
+#define LK_BLOCK_CACHE_WAYS 4U
+#define LK_BLOCK_CACHE_SLOTS 64U
 #define LK_BLOCK_CACHE_WINDOW 16U
 #define LK_BLOCK_CACHE_BYTES (LK_BLOCK_CACHE_SLOTS*LK_BLOCK_CACHE_WINDOW*4096U)
 struct lk_block_cache {
     struct lk_block backing;
     unsigned char *data;
-    struct { lk_u64 base; lk_u32 valid; } slot[LK_BLOCK_CACHE_SLOTS];
+    struct { lk_u64 base; lk_u32 valid,age; } slot[LK_BLOCK_CACHE_SLOTS];
     lk_u64 next, hits, misses, prefetched;
     int sequential, dirty;
 };

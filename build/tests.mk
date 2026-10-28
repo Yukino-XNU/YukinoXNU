@@ -150,6 +150,12 @@ out/tests/block_cache_test: build/tests/block_cache_test.c application/block/cac
 
 test: out/tests/block_cache_test
 
+out/tests/block_queue_test: build/tests/block_queue_test.c application/block/queue.c application/include/lk/block_queue.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+
+test: out/tests/block_queue_test
+
 out/tests/fb_blit_test: build/tests/fb_blit_test.c application/simplefb/blit.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
@@ -209,6 +215,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	./out/tests/xnu_swap_test
 	./out/tests/xnu_user_memory_test
 	./out/tests/block_cache_test
+	./out/tests/block_queue_test
 	./out/tests/fb_blit_test
 	./out/tests/block_test
 	./out/tests/ufs_test

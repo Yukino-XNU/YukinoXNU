@@ -4,6 +4,26 @@
 static int bounds(const struct lk_block_cache *c,lk_u64 lba,lk_u32 count)
 {return count && lba<c->backing.count && count<=c->backing.count-lba;}
 
+/* Four ways per set retain interleaved metadata/data working sets. Ages are
+ * bounded ranks, so eviction stays correct across arbitrarily long uptimes. */
+static unsigned select_slot(struct lk_block_cache *c,lk_u64 base)
+{
+    unsigned first=(unsigned)((base/LK_BLOCK_CACHE_WINDOW)%
+        (LK_BLOCK_CACHE_SLOTS/LK_BLOCK_CACHE_WAYS))*LK_BLOCK_CACHE_WAYS;
+    unsigned victim=first,old=LK_BLOCK_CACHE_WAYS;
+    for(unsigned i=first;i<first+LK_BLOCK_CACHE_WAYS;++i){
+        if(c->slot[i].valid && c->slot[i].base==base){victim=i;old=c->slot[i].age;goto touch;}
+        if(c->slot[i].age>c->slot[victim].age)victim=i;
+    }
+    for(unsigned i=first;i<first+LK_BLOCK_CACHE_WAYS;++i)
+        if(!c->slot[i].valid){victim=i;break;}
+    c->slot[victim].base=base;c->slot[victim].valid=0;
+touch:
+    for(unsigned i=first;i<first+LK_BLOCK_CACHE_WAYS;++i)
+        if(i!=victim && c->slot[i].valid && c->slot[i].age<old)++c->slot[i].age;
+    c->slot[victim].age=0;return victim;
+}
+
 static int cached_read(void *context,lk_u64 lba,lk_u32 count,void *out)
 {
     struct lk_block_cache *c=context;
@@ -19,12 +39,12 @@ static int cached_read(void *context,lk_u64 lba,lk_u32 count,void *out)
     }
     unsigned char *p=out;
     while(count){
-        unsigned skip=lba%LK_BLOCK_CACHE_WINDOW,index=(lba/LK_BLOCK_CACHE_WINDOW)%LK_BLOCK_CACHE_SLOTS;
+        unsigned skip=lba%LK_BLOCK_CACHE_WINDOW;
         lk_u64 base=lba-skip;
+        unsigned index=select_slot(c,base);
         lk_u32 n=LK_BLOCK_CACHE_WINDOW-skip;if(n>count)n=count;
         lk_u32 mask=((1U<<n)-1)<<skip;
         unsigned char *slot=c->data+(lk_u64)index*LK_BLOCK_CACHE_WINDOW*c->backing.size;
-        if(c->slot[index].base!=base){c->slot[index].base=base;c->slot[index].valid=0;}
         if((c->slot[index].valid&mask)!=mask){
             lk_u32 fetch=sequential ? LK_BLOCK_CACHE_WINDOW-skip:n;
             if(fetch>c->backing.count-lba)fetch=(lk_u32)(c->backing.count-lba);
@@ -68,9 +88,9 @@ static int cached_write(void *context,lk_u64 lba,lk_u32 count,const void *input)
     if(error || count>=LK_BLOCK_CACHE_WINDOW)return error;
     const unsigned char *p=input;
     while(count){
-        unsigned skip=lba%LK_BLOCK_CACHE_WINDOW,index=(lba/LK_BLOCK_CACHE_WINDOW)%LK_BLOCK_CACHE_SLOTS;
+        unsigned skip=lba%LK_BLOCK_CACHE_WINDOW;
         lk_u64 base=lba-skip;lk_u32 n=LK_BLOCK_CACHE_WINDOW-skip;if(n>count)n=count;
-        if(c->slot[index].base!=base){c->slot[index].base=base;c->slot[index].valid=0;}
+        unsigned index=select_slot(c,base);
         unsigned char *slot=c->data+(lk_u64)(index*LK_BLOCK_CACHE_WINDOW+skip)*c->backing.size;
         memcpy(slot,p,(lk_u64)n*c->backing.size);
         c->slot[index].valid|=((1U<<n)-1)<<skip;

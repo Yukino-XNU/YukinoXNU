@@ -9,6 +9,8 @@ XNU_COMMON_SOURCES := \
     application/block/io.c \
     application/block/gpt.c \
     application/block/cache.c \
+    application/block/queue.c \
+    application/include/lk/block_queue.h \
     application/include/lk/block_cache.h \
     application/ext4/read.c \
     application/include/lk/ext4.h \

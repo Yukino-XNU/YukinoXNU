@@ -4,10 +4,11 @@
 #include <string.h>
 #include <lk/block_cache.h>
 
-struct disk { unsigned char *data; unsigned size,reads,writes,flushes; int fail_read,fail_write,fail_flush; };
+struct disk { unsigned char *data; unsigned size,reads,writes,flushes; int fail_read,fail_write,fail_flush; unsigned blocks; };
 static int read_blocks(void *context,lk_u64 lba,lk_u32 count,void *out)
 {
-    struct disk *d=context;++d->reads;assert(lba<515 && count<=515-lba);
+    struct disk *d=context;++d->reads;unsigned blocks=d->blocks ? d->blocks:515;
+    assert(lba<blocks && count<=blocks-lba);
     memcpy(out,d->data+lba*d->size,(lk_u64)count*d->size);
     if(d->fail_read>0){--d->fail_read;return LK_BLOCK_IO;}return 0;
 }
@@ -69,8 +70,34 @@ static void run(unsigned size)
     assert(!lk_block_cache_open(&c,&disk,memory,LK_BLOCK_CACHE_BYTES) && !disk.write && !disk.flush);
     free(m.data);free(memory);free(out);
 }
+static void associativity(void)
+{
+    struct disk m={.data=calloc(2049,512),.size=512,.blocks=2049};
+    unsigned char *memory=malloc(LK_BLOCK_CACHE_BYTES),out[512];
+    assert(m.data && memory);struct lk_block disk={&m,2049,512,read_blocks,write_blocks,flush};
+    struct lk_block_cache c;assert(!lk_block_cache_open(&c,&disk,memory,LK_BLOCK_CACHE_BYTES));
+    for(unsigned i=0;i<2049;++i)memset(m.data+i*512,(int)(i/256),512);
+    /* Old direct mapping misses every access for these four addresses. */
+    for(unsigned i=0;i<400;++i){unsigned lba=1+(i%4)*256;
+        assert(!disk.read(disk.context,lba,1,out) && out[0]==lba/256);}
+    assert(m.reads==4 && c.hits==396);
+    unsigned reads=m.reads;
+    assert(!disk.read(disk.context,1,1,out)); /* Make way0 most recent. */
+    assert(!disk.read(disk.context,1025,1,out)); /* Evicts way1, not way0. */
+    assert(!disk.read(disk.context,1,1,out) && m.reads==reads+1);
+    assert(!disk.read(disk.context,257,1,out) && m.reads==reads+2);
+    unsigned seed=7;
+    for(unsigned i=0;i<5000;++i){seed=seed*1664525U+1013904223U;unsigned lba=seed%2049;
+        if(i%4==0){memset(out,(int)(seed>>16),sizeof(out));m.fail_write=i%20==0;
+            int e=disk.write(disk.context,lba,1,out);assert(e==(m.fail_write ? LK_BLOCK_IO:0));m.fail_write=0;}
+        assert(!disk.read(disk.context,lba,1,out) && !memcmp(out,m.data+lba*512,512));
+        if(i%31==0)assert(!disk.flush(disk.context));
+    }
+    puts("4-way LRU: interleaved 400 reads -> 4 commands (old mapping: 400); 5000 mixed/ambiguous writes match media oracle");
+    free(memory);free(m.data);
+}
 int main(void)
 {
-    run(512);run(4096);
+    run(512);run(4096);associativity();
     puts("Adaptive block cache: 16 sequential reads -> 2 commands; eviction, EOF, failures, write invalidation and persistence passed");
 }
