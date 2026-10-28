@@ -2,6 +2,7 @@
  * MT6639 gen4m UNI/Connac3x wire fields. See wifi-reference.json for the
  * immutable MediaTek source; no Linux kernel ABI is exposed to XNU. */
 #include <lk/wifi_station.h>
+#include <lk/wifi_ios.h>
 #include <string.h>
 static unsigned le16(const unsigned char *p){return p[0]|(unsigned)p[1]<<8;}
 static unsigned le32(const unsigned char *p){return le16(p)|le16(p+2)<<16;}
@@ -54,6 +55,16 @@ int lk_wifi_station_ios_get(const struct lk_wifi_station_status *s,unsigned type
     if(type==16 || type==17){p32(p+4,1);p32(p+12,type==16 ? (unsigned)s->rssi:(unsigned)-95);p32(p+28,le32(p+12));}
     if(type==156){memset(p,0,n);p[0]=state!=4;p32(p+4,(unsigned)s->rssi);}
     *used=n;return 0;
+}
+int lk_wifi_ios_query(const struct lk_wifi_ios_state *state,const struct lk_wifi_station_status *station,
+                      unsigned type,void *output,unsigned capacity,unsigned *used)
+{
+    switch(type){
+    case 12:case 15:case 19:case 27:case 51:
+        return lk_wifi_ios_get(state,type,output,capacity,used);
+    default:
+        return lk_wifi_station_ios_get(station,type,output,capacity,used);
+    }
 }
 static unsigned rates(const struct lk_wifi_bss *ap,int basic)
 {

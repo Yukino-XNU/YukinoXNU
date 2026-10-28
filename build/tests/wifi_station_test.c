@@ -1,4 +1,5 @@
 #include <lk/wifi_station.h>
+#include <lk/wifi_ios.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -164,4 +165,33 @@ static void negative(void)
     start(&s,&m,1);unsigned char wrong[20]={20,0,0,0x38,1,0,2};wrong[12]=3;wrong[5]=s.sequence-1;
     unsigned before=m.count;assert(lk_wifi_station_event(&s,wrong,20,100)==1 && m.count==before);
 }
-int main(void){crypto();ios();wpa();negative();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, RX/TX and timeout PASS (no radio)");}
+static void queries(void)
+{
+    struct lk_wifi_ios_state state={.enabled=1,.station=1,.country={'C','N'}};
+    struct lk_wifi_station_status station={0};unsigned char output[141],reference[140];unsigned used;
+    const unsigned types[]={12,15,19,27,51},sizes[]={13,8,24,140,8};
+    /* Exercise the exact production dispatcher, not just the isolated
+     * base getter. GET12 previously leaked ENOTSUP45 before base discovery. */
+    for(unsigned phase=0;phase<=LK_WIFI_STA_FAILED;++phase){
+        station.phase=phase;
+        for(unsigned i=0;i<5;++i){
+            unsigned expected=0;assert(!lk_wifi_ios_get(&state,types[i],reference,sizeof(reference),&expected));
+            assert(expected==sizes[i]);
+            for(unsigned capacity=0;capacity<=sizes[i];++capacity){
+                memset(output,0xa5,sizeof(output));used=999;
+                int e=lk_wifi_ios_query(&state,&station,types[i],output,capacity,&used);
+                if(capacity<sizes[i])assert(e==22 && used==999 && output[0]==0xa5);
+                else assert(!e && used==sizes[i] && !memcmp(output,reference,used) && output[used]==0xa5);
+            }
+        }
+        assert(!lk_wifi_ios_query(&state,&station,12,output,13,&used) && output[4]==8 && output[5]==64);
+        assert(!lk_wifi_ios_query(&state,&station,13,output,8,&used));
+        assert(output[4]==(phase==LK_WIFI_STA_RUN ? 4:phase==LK_WIFI_STA_AUTH ? 2:
+            phase>=LK_WIFI_STA_ASSOC && phase<=LK_WIFI_STA_INSTALL ? 3:0));
+    }
+    station.phase=LK_WIFI_STA_DOWN;
+    assert(lk_wifi_ios_query(&state,&station,9,output,sizeof(output),&used)==6);
+    assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
+    puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
+}
+int main(void){crypto();ios();wpa();negative();queries();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, RX/TX and timeout PASS (no radio)");}

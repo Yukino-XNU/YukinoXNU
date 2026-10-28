@@ -177,8 +177,7 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
             return result(r.type,false,error);
         }
         IOLockLock(net.lock);lk_wifi_station_status station=net.station;IOLockUnlock(net.lock);
-        error=lk_wifi_station_ios_get(&station,r.type,buffer,r.length,&used);
-        if(error==EOPNOTSUPP)error=lk_wifi_ios_get(&state,r.type,buffer,r.length,&used);
+        error=lk_wifi_ios_query(&state,&station,r.type,buffer,r.length,&used);
         if(!error)error=copyout(buffer,(user_addr_t)r.data,used);
         if(!error){((lk_wifi_ios_request *)data)->length=used;}
     }else{
@@ -420,6 +419,19 @@ extern "C" int yukino_wifi_network_selftest(void *provider)
     /* Explicit QEMU diagnostic only. Actual DLIL/registry APIs, no radio or
      * firmware probe. All temporary interfaces/services are torn down. */
     if(!provider)return EINVAL;
+    {
+        lk_wifi_ios_state state={};state.enabled=state.station=1;
+        lk_wifi_station_status station={};unsigned char reply[140];unsigned used=0;
+        const unsigned types[]={12,15,19,27,51},sizes[]={13,8,24,140,8};
+        for(unsigned phase=0;phase<=LK_WIFI_STA_FAILED;++phase){
+            station.phase=phase;
+            for(unsigned i=0;i<5;++i){
+                int e=lk_wifi_ios_query(&state,&station,types[i],reply,sizes[i],&used);
+                if(e || used!=sizes[i] || reply[0]!=1)return EINVAL;
+            }
+        }
+        IOLog("YukinoXNU: WiFi query routing PASS GET12/15/19/27/51 all phases; native ENOTSUP=%d EOPNOTSUPP=%d (no radio)\n",ENOTSUP,EOPNOTSUPP);
+    }
     int old_error=0,error=0;
     for(unsigned pass=0;pass<2;++pass){
         unsigned char mac[6]={2,0,0,0,0,(unsigned char)(pass+1)},actual[6];ifnet_t interface=NULL;

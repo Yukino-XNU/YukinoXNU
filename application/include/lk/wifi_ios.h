@@ -12,6 +12,10 @@ struct lk_wifi_ios_request {
 struct lk_wifi_ios_state {unsigned enabled;unsigned char country[2];unsigned station;};
 /* Returns BSD errno values. No scan/association/key success is fabricated. */
 int lk_wifi_ios_get(const struct lk_wifi_ios_state *,unsigned,void *,unsigned,unsigned *);
+struct lk_wifi_station_status;
+/* Dispatch by query ID, never by errno aliases: native Darwin ENOTSUP and
+ * EOPNOTSUPP differ for this kernel KPI, unlike some host environments. */
+int lk_wifi_ios_query(const struct lk_wifi_ios_state *,const struct lk_wifi_station_status *,unsigned,void *,unsigned,unsigned *);
 int lk_wifi_ios_power(const void *,unsigned,unsigned *);
 int lk_wifi_ios_scan(const void *,unsigned);
 /* iOS packs ifmediareq to44 bytes; native XNU uses40/48 for32/64-bit.
