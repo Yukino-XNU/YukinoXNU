@@ -357,6 +357,7 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
         net.status.channel_ack=s->channel_ack;net.status.channel_grant=s->channel_grant;
         net.status.channel_firmware_status=s->channel_firmware_status;
     }
+    if(s->phase!=LK_WIFI_STA_DOWN){net.status.tx_done=s->tx_done;net.status.tx_status=s->tx_status;}
     if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
     bool alive=net.alive;IOLockUnlock(net.lock);
     IOLog("YukinoXNU: WiFi station phase=%u result=%u rc=%d channel=%u AID=%u TX=%u RX=%u rejected=%u\n",
@@ -367,6 +368,9 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(s->phase==LK_WIFI_STA_FAILED)
         IOLog("YukinoXNU: WiFi CNM ack=%u grant=%u firmware_status=%x\n",
             s->channel_ack,s->channel_grant,s->channel_firmware_status);
+    if(s->tx_done || s->phase==LK_WIFI_STA_FAILED)
+        IOLog("YukinoXNU: WiFi air TX_DONE=%u PID=%u status=%u retry=%u rate=%x (DMA is not air TX)\n",
+            s->tx_done,s->tx_pid,s->tx_status,s->tx_retries,s->tx_rate);
     if(!alive)return;
     if(net.service)net.service->setProperty("IO80211Associated",up);
     if(up || before==LK_WIFI_STA_RUN){

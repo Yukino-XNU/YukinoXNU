@@ -36,6 +36,7 @@ static void secrets(struct lk_wifi_station *s)
 void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
 {
     if(!s || !s->io.command)return;
+    int retain=s->status.result>1 && (s->status.phase==LK_WIFI_STA_FAILED || s->status.phase==LK_WIFI_STA_DOWN);
     if(error){s->status.failed_phase=s->status.phase;s->status.failed_command=s->pending;}
     if(s->status.phase!=LK_WIFI_STA_DOWN && s->status.phase!=LK_WIFI_STA_FAILED){
         /* Fire-and-forget cleanup never waits inside BSD callbacks. The worker
@@ -45,7 +46,11 @@ void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
         s->io.command(s->io.context,s,LK_WIFI_STA_BSS_IDLE,++s->sequence&255);
     }
     s->pending=0;s->deadline=0;s->status.phase=error ? LK_WIFI_STA_FAILED:LK_WIFI_STA_DOWN;
-    s->status.error=error;if(!error)s->status.result=0;
+    /* wifid can DISASSOCIATE before it handles our queued ASSOC_DONE event.
+     * Preserve a completed failure until the next begin(), so GET21/50 does
+     * not turn a timeout back into "result unavailable" and spin forever. */
+    if(error || !retain)s->status.error=error;
+    if(!error && !retain)s->status.result=0;
     else if(!s->status.result)s->status.result=2;secrets(s);notify(s);
 }
 static int fail(struct lk_wifi_station *s,int error,unsigned result)
@@ -58,6 +63,7 @@ static int command(struct lk_wifi_station *s,unsigned cmd)
 }
 static int transmit(struct lk_wifi_station *s,const void *p,unsigned bytes,int management,int protect,int save)
 {
+    if(management && bytes>=24)s->status.tx_pid=32U+((le16((const unsigned char *)p+22)>>4)%96);
     int e=s->io.transmit(s->io.context,p,bytes,management,protect);
     if(e)return fail(s,e,2);
     ++s->status.tx;
@@ -144,6 +150,19 @@ int lk_wifi_station_event(struct lk_wifi_station *s,const void *data,unsigned n,
     if(!s || !data || n<12)return -1;
     const unsigned char *p=data;s->now=now;
     if(le16(p)!=n || (le16(p+2)&0x380f)!=0x3800 || !(p[6]&2))return 1;
+    if(p[4]==0x2d && n>=48 && (s->status.phase==LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_ASSOC)){
+        for(unsigned at=16;at+4<=n;){unsigned len=le16(p+at+2);
+            if(len<4 || len>n-at)return -4;
+            if(!le16(p+at) && len>=32 && !p[at+8] && p[at+4]==s->status.tx_pid){
+                ++s->status.tx_done;s->status.tx_status=p[at+5];
+                s->status.tx_retries=p[at+9];s->status.tx_rate=le16(p+at+10);notify(s);
+                /* Even SUCCESS only means transmission, not association. */
+                return 0;
+            }
+            at+=len;
+        }
+        return 1;
+    }
     if(p[4]==0x27 && n>=36 && s->status.phase==LK_WIFI_STA_CHANNEL){
         unsigned at=16;
         while(at+4<=n){unsigned len=le16(p+at+2);if(len<4 || len>n-at){s->status.channel_grant=7;return -4;}

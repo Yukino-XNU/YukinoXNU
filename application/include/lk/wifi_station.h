@@ -28,6 +28,9 @@ struct lk_wifi_station_status {
      * 1=accepted,2=other BSS,3=other token,4=rejected,5=channel,
      * 6=band,7=malformed. Retained through disconnect for diagnostics. */
     unsigned channel_ack,channel_grant,channel_firmware_status;
+    /* Firmware TX_DONE, distinct from host DMA consumption. Diagnostic only:
+     * a successful TX status never substitutes for an AP authentication reply. */
+    unsigned tx_pid,tx_done,tx_status,tx_retries,tx_rate;
     unsigned tx,rx,rejected;
     unsigned char bssid[6],ssid[32];unsigned ssid_bytes;
 };

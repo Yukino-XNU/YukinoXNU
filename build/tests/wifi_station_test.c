@@ -228,6 +228,13 @@ static void negative(void)
     lk_wifi_station_tick(&s,1000200);lk_wifi_station_tick(&s,2000200);lk_wifi_station_tick(&s,3000200);
     assert(s.status.phase==LK_WIFI_STA_FAILED && s.status.result==9 && !m.run);
     assert(s.status.failed_phase==LK_WIFI_STA_AUTH && !s.status.failed_command);
+    /* Reproduce wifid's asynchronous cleanup before GET_ASSOC_RESULT. Two
+     * DISASSOCIATE requests must not erase the pending failure event result. */
+    lk_wifi_station_disconnect(&s,0);lk_wifi_station_disconnect(&s,0);
+    unsigned char result[8];unsigned result_bytes;
+    assert(s.status.phase==LK_WIFI_STA_DOWN && s.status.error==-3 && s.status.result==9);
+    assert(!lk_wifi_station_ios_get(&s.status,21,result,sizeof(result),&result_bytes) && u32(result+4)==9);
+    assert(!lk_wifi_station_ios_get(&s.status,50,result,sizeof(result),&result_bytes) && u32(result+4)==1);
     assert(m.commands[m.count-3]==LK_WIFI_STA_CH_RELEASE &&
            m.commands[m.count-2]==LK_WIFI_STA_PEER_REMOVE && m.commands[m.count-1]==LK_WIFI_STA_BSS_IDLE);
     assert(m.command[56]==1 && m.command[64]==1 && u16(m.command+78)==254 && m.command[43]==6 && !m.command[83]);
@@ -249,6 +256,35 @@ static void negative(void)
     /* A CMD_RESULT for another sequence cannot progress the state. */
     start(&s,&m,1);unsigned char wrong[20]={20,0,0,0x38,1,0,2};wrong[12]=3;wrong[5]=s.sequence-1;
     unsigned before=m.count;assert(lk_wifi_station_event(&s,wrong,20,100)==1 && m.count==before);
+}
+static void management_tx(void)
+{
+    unsigned char frame[30]={0xb0},packet[80];unsigned used;
+    for(unsigned sn=0;sn<4096;++sn){
+        frame[22]=(unsigned char)(sn<<4);frame[23]=(unsigned char)(sn>>4);
+        assert(!lk_wifi_station_tx_packet(frame,sizeof(frame),1,0,packet,sizeof(packet),&used));
+        /* Independent shipping TXD fields: command-format, MCU Q0, normal
+         * 802.11/24-byte header, fixed1Mbps, RTS, TXS-to-MCU and legal PID. */
+        assert(used==62 && (u32(packet)&65535)==62 && (u32(packet)>>23&3)==2 && !(u32(packet)>>25));
+        assert((u32(packet+4)>>14&3)==2 && (u32(packet+4)>>16&31)==12);
+        assert((u32(packet+8)&15)==11 && (u32(packet+8)&(1U<<9)));
+        assert(u32(packet+20)==((32+sn%96)|(1U<<9)) && (u32(packet+24)&8));
+        assert(!memcmp(packet+32,frame,sizeof(frame)));
+    }
+    struct lk_wifi_station s;struct model m;start(&s,&m,0);
+    unsigned char done[48]={48,0,0,0x38,0x2d,0,6};done[18]=32;done[20]=s.status.tx_pid;
+    done[25]=3;done[26]=7;
+    ++done[20];assert(lk_wifi_station_event(&s,done,sizeof(done),300)==1 && !s.status.tx_done);--done[20];
+    done[24]=1;assert(lk_wifi_station_event(&s,done,sizeof(done),300)==1 && !s.status.tx_done);done[24]=0;
+    done[18]=33;assert(lk_wifi_station_event(&s,done,sizeof(done),300)<0 && !s.status.tx_done);done[18]=32;
+    assert(!lk_wifi_station_event(&s,done,sizeof(done),300));
+    assert(s.status.tx_done==1 && !s.status.tx_status && s.status.tx_retries==3 && s.status.tx_rate==7);
+    assert(s.status.phase==LK_WIFI_STA_AUTH && !m.run); /* Air ACK is not AP auth. */
+    done[21]=3;assert(!lk_wifi_station_event(&s,done,sizeof(done),400));
+    assert(s.status.tx_done==2 && s.status.tx_status==3 && s.status.phase==LK_WIFI_STA_AUTH);
+    reply(&s,0xb0);ack(&s);assert(s.status.phase==LK_WIFI_STA_ASSOC && s.status.tx_pid!=done[20]);
+    assert(lk_wifi_station_event(&s,done,sizeof(done),500)==1 && s.status.tx_done==2);
+    puts("WiFi management: MCU Q0/TXS ABI, stale/malformed TX_DONE and failure-result lifetime PASS (no radio)");
 }
 static void queries(void)
 {
@@ -279,4 +315,4 @@ static void queries(void)
     assert(lk_wifi_ios_query(&state,&station,999,output,sizeof(output),&used)==45);
     puts("WiFi query routing: GET12/15/19/27/51 and station queries all phases/bounds PASS");
 }
-int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}
+int main(void){crypto();ios();wpa();negative();queries();channel();calibration();activation();management_tx();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, CNM ACK/grant order, calibration/domain/filter/BSS ABI, RX/TX and timeout PASS (no radio)");}

@@ -135,10 +135,16 @@ int lk_wifi_station_tx_packet(const void *frame,unsigned bytes,int management,in
 {
     if(!frame || !output || !used || bytes<(management ? 24U:14U) || bytes>LK_WIFI_STATION_FRAME || cap<bytes+32)return -1;
     const unsigned char *f=frame;unsigned char *p=output;memset(p,0,32);
-    p32(p,(bytes+32)|((management ? 20U:14U)<<16)|(2U<<23)|(management ? 1U<<25:0));
+    /* auth/assoc set MGNT_2_CMD_QUE in shipping gen4m: MCU Q0, not ordinary
+     * management Q1. Q1 can wait behind the not-yet-connected station port.
+     * The PCIe command ring remains ring15; this is the TXD's MCU queue. */
+    p32(p,(bytes+32)|((management ? 20U:14U)<<16)|(2U<<23));
     p32(p+4,management ? (2U<<14)|(12U<<16)|(1U<<31):1U<<20);
-    p32(p+8,management ? (f[0]>>4):2U<<4);
+    p32(p+8,management ? (f[0]>>4)|(1U<<9):2U<<4);
     p32(p+12,(30U<<11)|(protected ? 2:0));
+    /* Ask for the same MCU TX_DONE used by saaFsmRunEventTxDone. 32..127
+     * is valid in both the unified and split management PID pools. */
+    if(management)p32(p+20,(32U+((le16(f+22)>>4)%96))|(1U<<9));
     p32(p+24,(1U<<4)|(1U<<2)|(1U<<28)|(management ? (1U<<3)|(8U<<22):0));
     memcpy(p+32,f,bytes);*used=bytes+32;return 0;
 }

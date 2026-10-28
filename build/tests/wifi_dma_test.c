@@ -15,7 +15,7 @@ struct model {
     int stuck,stall_tx,stall_rx,bad_rx,stale,expect_reply;
     unsigned inclusive,compact,padding,bad_type,bad_declared,no_last,legacy,captured;
     unsigned reply_delay,pending,runtime_ack,bad_eid,unsolicited,unified_bad,captured_sleep,inject_sleep,other_rx,bad_rxd;lk_u64 reply_due;
-    unsigned control_ack,bad_cid,fw_status;
+    unsigned control_ack,bad_cid,fw_status,management_tx;
 };
 static lk_u32 le(const unsigned char *p){return p[0]|(lk_u32)p[1]<<8|(lk_u32)p[2]<<16|(lk_u32)p[3]<<24;}
 static void put(unsigned char *p,lk_u32 n){for(unsigned i=0;i<4;++i)p[i]=n>>(i*8);}
@@ -88,6 +88,12 @@ static int wr(void *ctx,lk_u32 addr,lk_u32 value)
         assert(!(flags&0x80000000U) && (flags&0x40000000U));unsigned length=(flags>>16)&0x3fff;
         unsigned offset=le(desc)-PA;assert(offset+length<=LK_WIFI_DMA_BYTES && length==m->expected_size);
         const unsigned char *packet=m->device+offset;assert(!memcmp(packet,m->expected,length));
+        if(m->management_tx){
+            /* Firmware management routing, checked independently of the
+             * production builder used to populate expected[]. */
+            assert(!(le(packet)>>25) && (le(packet+20)&(1U<<9)));
+            assert((le(packet+20)&255)>=32 && (le(packet+20)&255)<=127);
+        }
         if(!m->stall_tx){put(desc+4,flags|0x80000000U);m->regs[(off+4)/4]=value;
             if(m->expect_reply && !m->stall_rx){
                 if(m->reply_delay){assert(!m->pending);m->pending=1;m->reply_due=m->now+m->reply_delay;}
@@ -350,6 +356,13 @@ int main(int argc,char **argv)
     assert(!lk_wifi_station_tx_packet(ethernet,sizeof(ethernet),0,1,m.expected,sizeof(m.expected),&used));
     assert(used==92 && (le(m.expected)&65535)==92 && (le(m.expected)>>23&3)==2 && (le(m.expected+12)&2));
     m.expected_size=used;assert(!lk_wifi_dma_station_frame(&d,ethernet,sizeof(ethernet),0,1,scratch,sizeof(scratch)));
+    unsigned char auth[30]={0xb0};auth[26]=1;m.management_tx=1;
+    for(unsigned i=0;i<270;++i){
+        auth[22]=(unsigned char)(i<<4);auth[23]=(unsigned char)(i>>4);
+        assert(!lk_wifi_station_tx_packet(auth,sizeof(auth),1,0,m.expected,sizeof(m.expected),&used));
+        m.expected_size=used;assert(!lk_wifi_dma_station_frame(&d,auth,sizeof(auth),1,0,scratch,sizeof(scratch)));
+        assert(d.last_tx_ring==15 && !(le(m.expected)>>25));
+    }
     assert(!lk_wifi_dma_stop(&d) && !m.master);close_model(&m);
     puts("WFDMA wrap, scan RX cache-line ownership, physical addresses, timeouts and DMA revocation passed");return 0;
 }
