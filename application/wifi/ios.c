@@ -23,7 +23,7 @@ int lk_wifi_ios_get(const struct lk_wifi_ios_state *s,unsigned type,void *output
     if(type==19){put(p+4,1);put(p+8,s->enabled!=0);}
     if(type==51){p[4]=s->country[0];p[5]=s->country[1];}
     if(type==27){put(p+4,11);for(unsigned i=0;i<11;++i){put(p+8+i*12,1);put(p+12+i*12,i+1);put(p+16+i*12,10);}}
-    /* All advertised feature bits stay clear while station TX/RX is absent. */
+    if(type==12 && s->station){p[4]|=1U<<3;p[5]|=1U<<6;} /* CCMP and WPA2 only. */
     *used=n;return 0;
 }
 int lk_wifi_ios_power(const void *input,unsigned size,unsigned *enabled)

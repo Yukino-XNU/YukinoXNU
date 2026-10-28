@@ -26,6 +26,9 @@ extern "C" {
 #include <lk/xnu_wifi.h>
 #include <lk/wifi_ios.h>
 #include <lk/wifi_scan.h>
+/* Internal DLIL entry used by the source-built kernel. The full dlil.h pulls
+ * private classq headers which are intentionally absent from exported KPI. */
+int dlil_post_msg(struct ifnet *,u_int32_t,u_int32_t,struct net_event_data *,u_int32_t,boolean_t);
 }
 static_assert(sizeof(lk_wifi_ios_request)==40,"iOS16 ioctl size");
 static_assert(__builtin_offsetof(lk_wifi_ios_request,data)==32,"iOS16 user pointer");
@@ -50,6 +53,11 @@ static struct {
     unsigned char ssid[32],bssid[6],channels[32];
     lk_wifi_bss bss[LK_WIFI_SCAN_MAX];
     lk_wifi_network_status status;
+    lk_wifi_station_status station;
+    bool join_pending,disconnect_pending;
+    lk_wifi_join join;lk_wifi_bss join_ap;
+    unsigned tx_head,tx_tail,tx_count;
+    struct {unsigned size;unsigned char data[LK_WIFI_STATION_FRAME];} tx[64];
 } net;
 /* Requests include a 5456-byte scan buffer. Keep it off the 16KB kernel
  * stack and free it on every early return, including interrupted power waits. */
@@ -93,8 +101,15 @@ extern "C" void yukino_wifi_publish_mac(const unsigned char *mac)
 }
 static errno_t output(ifnet_t,mbuf_t packet)
 {
-    /* Never leak or DMA a packet before an associated data path exists. */
-    mbuf_freem(packet);return ENETDOWN;
+    if(!net.lock){mbuf_freem(packet);return ENETDOWN;}
+    unsigned bytes=(unsigned)mbuf_pkthdr_len(packet);int e=0;
+    IOLockLock(net.lock);
+    if(!net.alive || net.station.phase!=LK_WIFI_STA_RUN)e=ENETDOWN;
+    else if(bytes<14 || bytes>1514)e=EMSGSIZE;
+    else if(net.tx_count==64)e=ENOBUFS;
+    else {auto &slot=net.tx[net.tx_tail];e=mbuf_copydata(packet,0,bytes,slot.data);
+        if(!e){slot.size=bytes;net.tx_tail=(net.tx_tail+1)%64;++net.tx_count;}}
+    IOLockUnlock(net.lock);mbuf_freem(packet);return e;
 }
 static void detached(ifnet_t interface){ifnet_release(interface);}
 static int result(unsigned type,bool set,int error)
@@ -112,6 +127,8 @@ static errno_t media(void *data,unsigned size)
         if(address>=MACH_VM_MAX_ADDRESS || count>MACH_VM_MAX_ADDRESS-address)error=EFAULT;
         else {const unsigned word=0x80;error=copyout(&word,(user_addr_t)address,count);}
     }
+    if(!error && net.lock){IOLockLock(net.lock);bool up=net.station.phase==LK_WIFI_STA_RUN;IOLockUnlock(net.lock);
+        ((unsigned char *)data)[20]=up ? 3:1;}
     if(net.lock){IOLockLock(net.lock);++net.status.media;IOLockUnlock(net.lock);}
     return error;
 }
@@ -125,6 +142,10 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
         return mtu>=576 && mtu<=1500 ? ifnet_set_mtu(interface,mtu):EINVAL;}
     if(cmd!=LK_WIFI_IOS_GET && cmd!=LK_WIFI_IOS_SET)return EOPNOTSUPP;
     lk_wifi_ios_request r;memcpy(&r,data,sizeof(r));
+    if(cmd==LK_WIFI_IOS_SET && r.type==22 && !strncmp(r.name,net.name,sizeof(r.name))){
+        IOLockLock(net.lock);net.disconnect_pending=true;net.join_pending=false;lk_wifi_secret_clear(&net.join,sizeof(net.join));
+        IOLockUnlock(net.lock);return result(r.type,true,0);
+    }
     if(strncmp(r.name,net.name,sizeof(r.name)) || !r.data || !r.length || r.length>LK_WIFI_IOS_DATA_MAX ||
        r.data>=MACH_VM_MAX_ADDRESS || r.length>MACH_VM_MAX_ADDRESS-r.data)return result(r.type,cmd==LK_WIFI_IOS_SET,EINVAL);
     RequestBuffer storage(r.length);if(!storage.data)return result(r.type,cmd==LK_WIFI_IOS_SET,ENOMEM);
@@ -155,10 +176,34 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
             if(!error)((lk_wifi_ios_request *)data)->length=used;
             return result(r.type,false,error);
         }
-        error=lk_wifi_ios_get(&state,r.type,buffer,r.length,&used);
+        IOLockLock(net.lock);lk_wifi_station_status station=net.station;IOLockUnlock(net.lock);
+        error=lk_wifi_station_ios_get(&station,r.type,buffer,r.length,&used);
+        if(error==EOPNOTSUPP)error=lk_wifi_ios_get(&state,r.type,buffer,r.length,&used);
         if(!error)error=copyout(buffer,(user_addr_t)r.data,used);
         if(!error){((lk_wifi_ios_request *)data)->length=used;}
     }else{
+        if(r.type==20){
+            error=copyin((user_addr_t)r.data,buffer,r.length);lk_wifi_join join={};
+            if(!error)error=lk_wifi_ios_join(buffer,r.length,&join);
+            lk_wifi_secret_clear(buffer,r.length);
+            if(!error){
+                IOLockLock(net.lock);
+                if(!net.alive || !net.state.enabled)error=ENETDOWN;
+                else if(net.scan_busy || net.pending || net.inflight || net.join_pending ||
+                    (net.station.phase>LK_WIFI_STA_DOWN && net.station.phase<LK_WIFI_STA_RUN))error=EBUSY;
+                else {
+                    unsigned any=0;for(unsigned i=0;i<6;++i)any|=join.bssid[i];int best=-1;
+                    for(unsigned i=0;i<net.scan_count;++i){const auto &b=net.bss[i];
+                        if(b.ssid_bytes==join.ssid_bytes && !memcmp(b.ssid,join.ssid,join.ssid_bytes) &&
+                           (!any || !memcmp(b.bssid,join.bssid,6)) && (best<0 || b.rssi>net.bss[best].rssi))best=(int)i;}
+                    if(best<0)error=ENOENT;
+                    else {net.join=join;net.join_ap=net.bss[best];net.join_pending=true;}
+                }
+                IOLockUnlock(net.lock);
+            }
+            IOLog("YukinoXNU: Apple80211 associate SSID_bytes=%u WPA2=%u queued=%u rc=%d\n",join.ssid_bytes,join.auth_upper==8,!error,error);
+            lk_wifi_secret_clear(&join,sizeof(join));return result(r.type,true,error);
+        }
         if(r.type==10){
             error=copyin((user_addr_t)r.data,buffer,r.length);
             if(!error)error=lk_wifi_ios_scan(buffer,r.length);
@@ -166,7 +211,8 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
             IOLockLock(net.lock);
             if(!net.alive)error=ENXIO;
             else if(!net.state.enabled)error=ENETDOWN;
-            else if(net.scan_busy || net.pending || net.inflight)error=EBUSY;
+            else if(net.scan_busy || net.pending || net.inflight || net.join_pending ||
+                (net.station.phase>LK_WIFI_STA_DOWN && net.station.phase<=LK_WIFI_STA_RUN))error=EBUSY;
             else {
                 net.scan_pending=net.scan_busy=true;net.scan_count=net.scan_cursor=0;++net.scan_generation;
                 net.ssid_bytes=get32(buffer+16);memcpy(net.ssid,buffer+20,net.ssid_bytes);memcpy(net.bssid,buffer+8,6);
@@ -236,7 +282,7 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     if(!provider || !p || !p->control_ready || !p->device_active || p->nvram_stage!=5 || p->nvram_error)return EINVAL;
     if(net.lock)return EBUSY;
     net.lock=IOLockAlloc();if(!net.lock)return ENOMEM;
-    memcpy(net.mac,p->nvram.mac,6);memcpy(net.state.country,p->nvram.country,2);net.state.enabled=1;
+    memcpy(net.mac,p->nvram.mac,6);memcpy(net.state.country,p->nvram.country,2);net.state.enabled=net.state.station=1;
     net.status.stage=1;
     int error=allocate("en",0,net.mac,&net.interface);if(error)return failed(error);
     net.status.stage=2;error=attach(net.interface,net.mac);
@@ -265,7 +311,7 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     net.service->setProperty("IOBuiltin",true);
     net.service->setProperty("IOPrimaryInterface",true);
     net.service->setProperty("IO80211ControlReady",true);
-    net.service->setProperty("IO80211AssociationReady",false);
+    net.service->setProperty("IO80211AssociationReady",true);
     net.service->setProperty("IO80211PowerState",1,32);
     /* configd reads the controller dictionary, not the child's MAC. */
     if(!controller_mac((IOService *)provider,net.mac)){yukino_wifi_network_stop();return failed(ENOMEM);}
@@ -279,6 +325,57 @@ extern "C" int yukino_wifi_network_scan_request(void)
     if(!net.lock)return 0;
     IOLockLock(net.lock);int pending=net.alive && net.scan_pending;
     if(pending)net.scan_pending=false;IOLockUnlock(net.lock);return pending;
+}
+extern "C" int yukino_wifi_network_join_request(struct lk_wifi_join *j,struct lk_wifi_bss *b)
+{
+    if(!net.lock || !j || !b)return 0;
+    IOLockLock(net.lock);int pending=net.alive && net.join_pending;
+    if(pending){*j=net.join;*b=net.join_ap;net.join_pending=false;lk_wifi_secret_clear(&net.join,sizeof(net.join));}
+    IOLockUnlock(net.lock);return pending;
+}
+extern "C" int yukino_wifi_network_disconnect_request(void)
+{
+    if(!net.lock)return 0;IOLockLock(net.lock);int pending=net.disconnect_pending;
+    net.disconnect_pending=false;IOLockUnlock(net.lock);return pending;
+}
+extern "C" int yukino_wifi_network_transmit(void *p,unsigned capacity,unsigned *bytes)
+{
+    if(!net.lock || !p || !bytes)return 0;IOLockLock(net.lock);int ready=net.alive && net.tx_count;
+    if(ready){auto &slot=net.tx[net.tx_head];if(slot.size>capacity)ready=0;
+        else {*bytes=slot.size;memcpy(p,slot.data,slot.size);net.tx_head=(net.tx_head+1)%64;--net.tx_count;}}
+    IOLockUnlock(net.lock);return ready;
+}
+extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status *s)
+{
+    if(!net.lock || !s)return;
+    IOLockLock(net.lock);unsigned before=net.station.phase;bool up=s->phase==LK_WIFI_STA_RUN;
+    net.station=*s;if(!up)net.tx_head=net.tx_tail=net.tx_count=0;
+    bool alive=net.alive;IOLockUnlock(net.lock);
+    IOLog("YukinoXNU: WiFi station phase=%u result=%u rc=%d channel=%u AID=%u TX=%u RX=%u rejected=%u\n",
+        s->phase,s->result,s->error,s->channel,s->aid,s->tx,s->rx,s->rejected);
+    if(!alive)return;
+    if(net.service)net.service->setProperty("IO80211Associated",up);
+    if(up || before==LK_WIFI_STA_RUN){
+        ifnet_set_flags(net.interface,up ? IFF_RUNNING:0,IFF_RUNNING);
+        dlil_post_msg((struct ifnet *)net.interface,KEV_DL_SUBCLASS,up ? KEV_DL_LINK_ON:KEV_DL_LINK_OFF,NULL,0,FALSE);
+        event(4);event(2);event(3);
+    }
+    if(up || s->phase==LK_WIFI_STA_FAILED){event(9);if(up && s->auth_upper)event(20);}
+}
+extern "C" void yukino_wifi_network_input(const void *data,unsigned bytes)
+{
+    if(!net.lock || !data || bytes<14 || bytes>1514)return;
+    ifnet_t interface=NULL;IOLockLock(net.lock);
+    if(net.alive && net.station.phase==LK_WIFI_STA_RUN && !ifnet_reference(net.interface))interface=net.interface;
+    IOLockUnlock(net.lock);if(!interface)return;
+    mbuf_t m=NULL;
+    if(!mbuf_allocpacket(MBUF_DONTWAIT,bytes,NULL,&m)){
+        if(mbuf_copyback(m,0,bytes,data,MBUF_DONTWAIT)){mbuf_freem(m);}
+        else {mbuf_pkthdr_setrcvif(m,interface);mbuf_pkthdr_setheader(m,mbuf_data(m));
+            mbuf_adj(m,14);struct ifnet_stat_increment_param stats={};stats.packets_in=1;stats.bytes_in=bytes;
+            ifnet_input(interface,m,&stats);}
+    }
+    ifnet_release(interface);
 }
 extern "C" void yukino_wifi_network_scan_bss(const struct lk_wifi_bss *b)
 {
@@ -426,6 +523,7 @@ extern "C" void yukino_wifi_network_stop(void)
 {
     if(!net.lock)return;
     IOLockLock(net.lock);net.alive=false;net.pending=false;net.scan_pending=net.scan_busy=false;net.error=ENXIO;
+    net.join_pending=false;net.tx_count=0;lk_wifi_secret_clear(&net.join,sizeof(net.join));
     IOLockWakeup(net.lock,&net.completed,false);IOLockUnlock(net.lock);
     if(net.service){net.service->setProperty("IO80211ControlReady",false);
         net.service->terminate();net.service->release();net.service=NULL;}

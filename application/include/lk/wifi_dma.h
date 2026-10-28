@@ -42,3 +42,6 @@ int lk_wifi_dma_runtime_poll(struct lk_wifi_dma *,void *,unsigned,unsigned *);
 int lk_wifi_dma_management_begin(struct lk_wifi_dma *);
 int lk_wifi_dma_management_poll(struct lk_wifi_dma *,void *,unsigned,unsigned *);
 int lk_wifi_dma_scan_send(struct lk_wifi_dma *,const void *,unsigned);
+struct lk_wifi_station;
+int lk_wifi_dma_station_command(struct lk_wifi_dma *,const struct lk_wifi_station *,unsigned,unsigned,void *,unsigned);
+int lk_wifi_dma_station_frame(struct lk_wifi_dma *,const void *,unsigned,int,int,void *,unsigned);

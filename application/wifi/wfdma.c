@@ -5,6 +5,7 @@
  */
 #include <lk/wifi_dma.h>
 #include <lk/wifi_scan.h>
+#include <lk/wifi_station.h>
 #define BASE 0x7c024000U
 #define TX_TABLE(q) ((q)*0x1000U)
 #define RX_TABLE 0x2000U
@@ -289,4 +290,25 @@ int lk_wifi_dma_scan_send(struct lk_wifi_dma *d,const void *packet,unsigned byte
     if(lk_wifi_scan_packet(expected,sizeof(expected),((const unsigned char *)packet)[39],&used))return -1;
     for(unsigned i=0;i<used;++i)if(expected[i]!=((const unsigned char *)packet)[i])return -1;
     unsigned ignored=0;return exchange(d,packet,bytes,0,0,&ignored,3);
+}
+int lk_wifi_dma_station_command(struct lk_wifi_dma *d,const struct lk_wifi_station *s,unsigned cmd,unsigned seq,void *scratch,unsigned capacity)
+{
+    if(!d || !d->management || !d->runtime)return -1;
+    unsigned used=0,ignored=0;int e=lk_wifi_station_command_packet(s,cmd,seq,scratch,capacity,&used);
+    if(!e)e=exchange(d,scratch,used,0,0,&ignored,3);
+    /* The device has consumed the TX buffer before exchange returns. Do not
+     * leave key material in our retained ring or command scratch. */
+    if(cmd==LK_WIFI_STA_PAIRWISE_KEY || cmd==LK_WIFI_STA_GROUP_KEY){
+        lk_wifi_secret_clear(scratch,used);
+        if(!e){unsigned slot=(d->tx_head[0]+LK_WIFI_TX_COUNT-1)%LK_WIFI_TX_COUNT;
+            lk_wifi_secret_clear(mem(d,TX_BUFFER(0,slot)),used);sync(d,TX_BUFFER(0,slot),used,0);}
+    }
+    return e;
+}
+int lk_wifi_dma_station_frame(struct lk_wifi_dma *d,const void *frame,unsigned bytes,int management,int protected,void *scratch,unsigned capacity)
+{
+    if(!d || !d->management || !d->runtime)return -1;
+    unsigned used=0,ignored=0;int e=lk_wifi_station_tx_packet(frame,bytes,management,protected,scratch,capacity,&used);
+    if(!e)e=exchange(d,scratch,used,0,0,&ignored,3);
+    return e;
 }

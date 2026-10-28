@@ -1,6 +1,7 @@
 #pragma once
 #include <lk/wifi_runtime.h>
 #include <lk/wifi_nvram.h>
+#include <lk/wifi_station.h>
 struct lk_wifi_probe {
     int error;unsigned stage,link,vendor,device,bar,size,sync,own,inherited,rom,power;
     unsigned dma_stage,download_stage,commands,transferred,tx,rx,boot_test;
@@ -28,6 +29,14 @@ void yukino_wifi_publish_mac(const unsigned char *);
 int yukino_wifi_runtime_poll(struct lk_wifi_probe *);
 int yukino_wifi_runtime_enable(struct lk_wifi_probe *,unsigned);
 int yukino_wifi_runtime_scan(struct lk_wifi_probe *);
+int yukino_wifi_runtime_join(struct lk_wifi_probe *,const struct lk_wifi_join *,const struct lk_wifi_bss *);
+void yukino_wifi_runtime_disconnect(void);
+int yukino_wifi_runtime_output(const void *,unsigned);
+int yukino_wifi_network_join_request(struct lk_wifi_join *,struct lk_wifi_bss *);
+int yukino_wifi_network_disconnect_request(void);
+int yukino_wifi_network_transmit(void *,unsigned,unsigned *);
+void yukino_wifi_network_station(const struct lk_wifi_station_status *);
+void yukino_wifi_network_input(const void *,unsigned);
 /* BSD frontend never touches rings: its requests are serviced by the owner. */
 int yukino_wifi_network_start(void *,const struct lk_wifi_probe *);
 int yukino_wifi_network_request(unsigned *);

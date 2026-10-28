@@ -135,6 +135,22 @@ class YukinoWiFiHardware:public IO80211Controller {
                     int e=yukino_wifi_runtime_scan(&s);
                     if(e)yukino_wifi_network_scan_complete(e,0,0);
                 }
+                if(yukino_wifi_network_disconnect_request())yukino_wifi_runtime_disconnect();
+                {
+                    lk_wifi_join join;lk_wifi_bss ap;
+                    if(yukino_wifi_network_join_request(&join,&ap)){
+                        int e=yukino_wifi_runtime_join(&s,&join,&ap);
+                        lk_wifi_secret_clear(&join,sizeof(join));
+                        if(e){lk_wifi_station_status status={};status.phase=LK_WIFI_STA_FAILED;status.error=e;status.result=2;
+                            yukino_wifi_network_station(&status);}
+                    }
+                }
+                {
+                    unsigned char frame[LK_WIFI_STATION_FRAME];unsigned bytes;
+                    for(unsigned i=0;i<32 && yukino_wifi_network_transmit(frame,sizeof(frame),&bytes);++i){
+                        if(yukino_wifi_runtime_output(frame,bytes))break;
+                    }
+                }
                 int e=yukino_wifi_runtime_poll(&s);
                 if(e){s.error=e;break;}
                 if(++ticks==250){

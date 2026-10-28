@@ -1,6 +1,7 @@
 #include <lk/wifi_dma.h>
 #include <lk/wifi_nvram.h>
 #include <lk/wifi_scan.h>
+#include <lk/wifi_station.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -314,6 +315,23 @@ int main(int argc,char **argv)
     m.expected_size=used;memcpy(m.expected,scan,used);m.expect_reply=0;
     assert(!lk_wifi_dma_scan_send(&d,scan,used) && d.last_tx_ring==15);
     scan[56]=1;assert(lk_wifi_dma_scan_send(&d,scan,used)==-1); /* active probes forbidden */
+    /* Native station submissions use the owned command ring and never wait
+     * for/consume asynchronous authentication RX. Key DMA buffers are erased
+     * only after device consumption, including every ring wrap. */
+    struct lk_wifi_station station={0};station.ap.channel=6;station.gtk_index=1;
+    unsigned char scratch[4096];
+    for(unsigned i=0;i<32;++i)station.ptk[32+i]=(unsigned char)(i+1);
+    for(unsigned i=0;i<270;++i){
+        assert(!lk_wifi_station_command_packet(&station,LK_WIFI_STA_PAIRWISE_KEY,i&255,m.expected,sizeof(m.expected),&used));
+        m.expected_size=used;unsigned slot=d.tx_head[0],rx=d.rx;
+        assert(!lk_wifi_dma_station_command(&d,&station,LK_WIFI_STA_PAIRWISE_KEY,i&255,scratch,sizeof(scratch)));
+        assert(d.rx==rx && d.last_tx_ring==15);
+        for(unsigned j=0;j<used;++j)assert(!scratch[j] && !m.device[0x4000+slot*4096+j]);
+    }
+    unsigned char ethernet[60]={0};ethernet[0]=ethernet[6]=2;ethernet[12]=8;
+    assert(!lk_wifi_station_tx_packet(ethernet,sizeof(ethernet),0,1,m.expected,sizeof(m.expected),&used));
+    assert(used==92 && (le(m.expected)&65535)==92 && (le(m.expected)>>23&3)==2 && (le(m.expected+12)&2));
+    m.expected_size=used;assert(!lk_wifi_dma_station_frame(&d,ethernet,sizeof(ethernet),0,1,scratch,sizeof(scratch)));
     assert(!lk_wifi_dma_stop(&d) && !m.master);close_model(&m);
     puts("WFDMA wrap, scan RX cache-line ownership, physical addresses, timeouts and DMA revocation passed");return 0;
 }

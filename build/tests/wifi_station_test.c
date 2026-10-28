@@ -1,0 +1,167 @@
+#include <lk/wifi_station.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static unsigned u16(const unsigned char *p){return p[0]|(unsigned)p[1]<<8;}
+static unsigned u32(const unsigned char *p){return u16(p)|u16(p+2)<<16;}
+static void put(unsigned char *p,unsigned x){p[0]=x;p[1]=x>>8;p[2]=x>>16;p[3]=x>>24;}
+static unsigned unhex(const char *hex,unsigned char *out)
+{unsigned n=0,v;while(*hex){assert(sscanf(hex,"%2x",&v)==1);out[n++]=v;hex+=2;}return n;}
+static const unsigned char mac[]={2,0,0,0,0,1},apmac[]={2,0,0,0,0,2};
+static unsigned char rsnie[]={0x30,0x14,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+struct model {
+    unsigned commands[32],count,tx,bytes,management,protect,status,run,received;
+    unsigned char frame[1800],command[256];
+};
+static int cmd(void *ctx,const struct lk_wifi_station *s,unsigned which,unsigned seq)
+{
+    struct model *m=ctx;unsigned n;assert(m->count<32);m->commands[m->count++]=which;
+    assert(!lk_wifi_station_command_packet(s,which,seq,m->command,sizeof(m->command),&n));
+    assert((u32(m->command)&65535)==n && u16(m->command+32)==n-32);
+    for(unsigned at=(m->command[34]==3 ? 56:52);at<n;){
+        assert(u16(m->command+at+2)>=4 && u16(m->command+at+2)<=n-at);at+=u16(m->command+at+2);}
+    return 0;
+}
+static int tx(void *ctx,const void *data,unsigned n,int mgmt,int protect)
+{
+    struct model *m=ctx;assert(n<=sizeof(m->frame));memcpy(m->frame,data,n);
+    m->bytes=n;m->management=mgmt;m->protect=protect;++m->tx;return 0;
+}
+static int random_bytes(void *ctx,void *out,unsigned n)
+{(void)ctx;for(unsigned i=0;i<n;++i)((unsigned char *)out)[i]=64+i;return 0;}
+static void status(void *ctx,const struct lk_wifi_station_status *s)
+{struct model *m=ctx;++m->status;if(s->phase==LK_WIFI_STA_RUN){++m->run;assert(s->result==1);}}
+static void input(void *ctx,const void *p,unsigned n)
+{struct model *m=ctx;assert(n==60 && ((const unsigned char *)p)[12]==8);++m->received;}
+static struct lk_wifi_bss ap(int secure)
+{
+    struct lk_wifi_bss a={.channel=6,.ssid_bytes=3,.interval=100,.capability=1,.rssi=-42};
+    memcpy(a.bssid,apmac,6);memcpy(a.ssid,"AP1",3);
+    unsigned char ies[]={0,3,'A','P','1',1,4,0x82,0x84,0x8b,0x96};memcpy(a.ies,ies,sizeof(ies));a.ie_bytes=sizeof(ies);
+    if(secure){memcpy(a.ies+a.ie_bytes,rsnie,sizeof(rsnie));a.ie_bytes+=sizeof(rsnie);a.capability|=16;}
+    return a;
+}
+static struct lk_wifi_join join(int secure)
+{
+    struct lk_wifi_join j={.ssid_bytes=3};memcpy(j.ssid,"AP1",3);memcpy(j.bssid,apmac,6);
+    if(secure){j.auth_upper=8;j.pmk_bytes=32;j.rsn_bytes=sizeof(rsnie);memcpy(j.rsn,rsnie,sizeof(rsnie));
+        for(unsigned i=0;i<32;++i)j.pmk[i]=i;}
+    return j;
+}
+static void ack(struct lk_wifi_station *s)
+{
+    unsigned char p[20]={20,0,0,0x38,1,0,2};p[5]=s->sequence;
+    unsigned c=s->pending-1;p[12]=(c==LK_WIFI_STA_BSS || c==LK_WIFI_STA_CONNECTED || c==LK_WIFI_STA_PORT_OPEN) ? 2:3;
+    assert(s->pending && !lk_wifi_station_event(s,p,sizeof(p),s->now+1));
+}
+static void start(struct lk_wifi_station *s,struct model *m,int secure)
+{
+    memset(m,0,sizeof(*m));memset(s,0,sizeof(*s));struct lk_wifi_bss a=ap(secure);struct lk_wifi_join j=join(secure);
+    const struct lk_wifi_station_io io={m,cmd,tx,random_bytes,status,input};
+    assert(!lk_wifi_station_begin(s,&io,mac,&j,&a,100));assert(!m->run && !m->tx);
+    assert(m->commands[0]==LK_WIFI_STA_BSS);assert(m->command[52+25]==6);
+    ack(s);assert(m->commands[1]==LK_WIFI_STA_PEER);ack(s);
+    assert(s->status.phase==LK_WIFI_STA_CHANNEL && !m->run && !m->tx);
+    unsigned char grant[36]={36,0,0,0x38,0x27,0,6};grant[18]=20;grant[21]=s->token;grant[23]=6;grant[25]=1;
+    ++grant[21];assert(lk_wifi_station_event(s,grant,sizeof(grant),200)==1 && !m->tx);--grant[21];
+    assert(!lk_wifi_station_event(s,grant,sizeof(grant),200));assert(m->tx==1 && m->management && m->frame[0]==0xb0);
+}
+static unsigned raw(unsigned char *out,const void *frame,unsigned bytes,int ethernet,int encrypted,unsigned pn)
+{
+    unsigned header=encrypted ? 48:32;memset(out,0,header);put(out,(header+bytes)|(2U<<27));
+    put(out+4,encrypted ? 1U<<16:0);put(out+8,(ethernet ? 128:0)|(encrypted ? 4U<<16:0));
+    if(encrypted)out[32]=pn;memcpy(out+header,frame,bytes);return header+bytes;
+}
+static void reply(struct lk_wifi_station *s,unsigned type)
+{
+    unsigned char frame[30]={0},packet[128];frame[0]=type;memcpy(frame+4,mac,6);memcpy(frame+10,apmac,6);memcpy(frame+16,apmac,6);
+    if(type==0xb0)frame[26]=2;else {frame[28]=7;frame[29]=0xc0;}
+    unsigned bytes=raw(packet,frame,30,0,0,0);assert(!lk_wifi_station_receive(s,packet,bytes,s->now+1));
+}
+static void associate(struct lk_wifi_station *s,struct model *m,int secure)
+{
+    start(s,m,secure);reply(s,0xb0);assert(m->commands[3]==LK_WIFI_STA_PEER_AUTH);ack(s);
+    assert(m->management && m->frame[0]==0);reply(s,0x10);assert(!m->run && m->commands[4]==LK_WIFI_STA_PEER_ASSOC);
+    ack(s);ack(s);assert(!m->run);
+    if(!secure){assert(s->pending==LK_WIFI_STA_PORT_OPEN+1);ack(s);assert(m->run==1);}
+    else assert(s->status.phase==LK_WIFI_STA_KEYS);
+}
+static void crypto(void)
+{
+    unsigned char expected[128],actual[128],key[32],data[32];memset(key,0x0b,20);
+    lk_wifi_wpa_hmac(key,20,"Hi There",8,actual);
+    unhex("b617318655057264e28bc0b6fb378c8ef146be00",expected);assert(!memcmp(actual,expected,20));
+    unsigned char an[32],sn[32];for(unsigned i=0;i<32;++i){key[i]=i;an[i]=32+i;sn[i]=64+i;}
+    lk_wifi_wpa_ptk(key,mac,apmac,an,sn,actual);
+    /* Independent Python hmac oracle, not generated by the implementation. */
+    unhex("9be6b07c0c18ae4392b1831fa7b4c47113691431e82fe693967325c35c5547178ec6663d093eb76401bdfc7763646499377110960ffa0bb067ad93a5aefbc393",expected);
+    assert(!memcmp(actual,expected,64));
+    /* RFC3394 section4.1 known answer. */
+    for(unsigned i=0;i<16;++i)key[i]=i;
+    unsigned n=unhex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5",data),used=sizeof(actual);
+    assert(!lk_wifi_wpa_unwrap(key,data,n,actual,&used) && used==16);
+    unhex("00112233445566778899aabbccddeeff",expected);assert(!memcmp(actual,expected,16));
+    data[0]^=1;memset(actual,0xa5,sizeof(actual));used=sizeof(actual);
+    assert(lk_wifi_wpa_unwrap(key,data,n,actual,&used) && !used && actual[0]==0xa5);
+}
+static void ios(void)
+{
+    unsigned char p[592]={0};put(p,1);p[4]=2;p[6]=1;p[8]=8;put(p+12,3);memcpy(p+16,"AP1",3);memcpy(p+48,apmac,6);
+    put(p+56,1);put(p+60,32);put(p+64,6);for(unsigned i=0;i<32;++i)p[72+i]=i;
+    p[204]=sizeof(rsnie);memcpy(p+206,rsnie,sizeof(rsnie));struct lk_wifi_join j={0};
+    for(unsigned i=0;i<sizeof(p);++i)assert(lk_wifi_ios_join(p,i,&j)==22);
+    assert(!lk_wifi_ios_join(p,sizeof(p),&j) && j.auth_upper==8 && j.pmk_bytes==32 && j.pmk[31]==31);
+    put(p+64,10);put(p+60,12);put(p+468,32);memcpy(p+472,p+72,32);
+    assert(!lk_wifi_ios_join(p,sizeof(p),&j) && j.pmk[31]==31);
+    put(p+468,0);assert(lk_wifi_ios_join(p,sizeof(p),&j)==45);put(p+468,32);
+    p[8]=0x10;assert(lk_wifi_ios_join(p,sizeof(p),&j)==45);
+}
+static void wpa(void)
+{
+    struct lk_wifi_station s;struct model m;associate(&s,&m,1);
+    unsigned char p[1024],frame[800]={0};memcpy(frame,mac,6);memcpy(frame+6,apmac,6);frame[12]=0x88;frame[13]=0x8e;
+    unsigned char *e=frame+14;e[0]=2;e[1]=3;e[3]=95;e[4]=2;e[6]=0x8a;e[8]=16;e[16]=1;
+    for(unsigned i=0;i<32;++i)e[17+i]=32+i;
+    unsigned n=raw(p,frame,113,1,0,0);assert(!lk_wifi_station_receive(&s,p,n,1000));assert(s.handshake==2 && !m.run);
+    assert(m.bytes==14+99+sizeof(rsnie) && !m.management && m.frame[19]==1 && m.frame[20]==10);
+    unsigned char m2[512];memcpy(m2,m.frame,m.bytes);unsigned m2n=m.bytes;
+    assert(!lk_wifi_station_receive(&s,p,n,1100) && m.bytes==m2n && !memcmp(m2,m.frame,m2n));
+    unsigned ebytes=unhex("020300970213ca00100000000000000002202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000000000000000000000000000000000000000000000000000000a3d85f35cfc474c70473c264057873b200389390141e218029582e7b6e927b2cd4e9e67e1cacdebe237bc48b18366e8a828402a1f67d01c21fdc4464c81f40bffd45d3c955cc951f00b8",e);
+    /* M3 was wrapped and signed using cryptography AES keywrap + Python hmac. */
+    e[81]^=1;n=raw(p,frame,14+ebytes,1,0,0);unsigned commands=m.count;
+    assert(lk_wifi_station_receive(&s,p,n,1200)<0 && m.count==commands && !m.run);e[81]^=1;
+    n=raw(p,frame,14+ebytes,1,0,0);assert(!lk_wifi_station_receive(&s,p,n,1300));
+    assert(s.status.phase==LK_WIFI_STA_INSTALL && m.commands[m.count-1]==LK_WIFI_STA_PAIRWISE_KEY && !m.run);
+    commands=m.count;assert(!lk_wifi_station_receive(&s,p,n,1400) && m.count==commands);
+    ack(&s);assert(m.commands[m.count-1]==LK_WIFI_STA_GROUP_KEY);ack(&s);ack(&s);
+    assert(s.status.phase==LK_WIFI_STA_RUN && m.run==1 && s.keys_installed && m.bytes==113);
+    commands=m.count;unsigned sent=m.tx;assert(!lk_wifi_station_receive(&s,p,n,1500));assert(m.count==commands && m.tx==sent+1);
+    unsigned char ether[60]={0};memcpy(ether,mac,6);memcpy(ether+6,apmac,6);ether[12]=8;
+    n=raw(p,ether,sizeof(ether),1,0,0);assert(lk_wifi_station_receive(&s,p,n,2000)<0 && !m.received);
+    n=raw(p,ether,sizeof(ether),1,1,1);assert(!lk_wifi_station_receive(&s,p,n,2100) && m.received==1);
+    assert(lk_wifi_station_receive(&s,p,n,2200)<0 && m.received==1);
+    p[32]=2;assert(!lk_wifi_station_receive(&s,p,n,2300) && m.received==2);
+    memcpy(ether,apmac,6);memcpy(ether+6,mac,6);assert(!lk_wifi_station_output(&s,ether,sizeof(ether)) && m.protect);
+    lk_wifi_station_disconnect(&s,0);assert(s.status.phase==LK_WIFI_STA_DOWN);
+    for(unsigned i=0;i<32;++i)assert(!s.join.pmk[i] && !s.anonce[i] && !s.snonce[i]);
+    for(unsigned i=0;i<64;++i)assert(!s.ptk[i]);assert(lk_wifi_station_output(&s,ether,sizeof(ether))<0);
+}
+static void negative(void)
+{
+    struct lk_wifi_station s;struct model m;start(&s,&m,0);
+    lk_wifi_station_tick(&s,1000200);lk_wifi_station_tick(&s,2000200);lk_wifi_station_tick(&s,3000200);
+    assert(s.status.phase==LK_WIFI_STA_FAILED && s.status.result==9 && !m.run);
+    associate(&s,&m,0);unsigned used;unsigned char o[64];assert(!lk_wifi_station_ios_get(&s.status,13,o,8,&used) && o[4]==4);
+    assert(!lk_wifi_station_ios_get(&s.status,9,o,10,&used) && !memcmp(o+4,apmac,6));
+    assert(lk_wifi_station_ios_get(&s.status,9,o,9,&used)==22);
+    struct lk_wifi_bss b=ap(1);struct lk_wifi_join j=join(1);j.rsn[20]=64;
+    const struct lk_wifi_station_io io={&m,cmd,tx,random_bytes,status,input};
+    assert(lk_wifi_station_begin(&s,&io,mac,&j,&b,0)<0); /* Require-PMF rejected before TX. */
+    unsigned char packet[4096]={0};struct lk_wifi_rx_packet r;
+    for(unsigned n=0;n<4096;++n){put(packet,n|(2U<<27));put(packet+4,31U<<16);
+        (void)lk_wifi_station_rx_packet(packet,n,&r);}
+    /* A CMD_RESULT for another sequence cannot progress the state. */
+    start(&s,&m,1);unsigned char wrong[20]={20,0,0,0x38,1,0,2};wrong[12]=3;wrong[5]=s.sequence-1;
+    unsigned before=m.count;assert(lk_wifi_station_event(&s,wrong,20,100)==1 && m.count==before);
+}
+int main(void){crypto();ios();wpa();negative();puts("WiFi station: iOS ABI, open/WPA2 association, MIC/replay, key ACK gating, RX/TX and timeout PASS (no radio)");}

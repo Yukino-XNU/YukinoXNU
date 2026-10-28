@@ -6,6 +6,7 @@
 #include <vm/pmap.h>
 #include <vm/vm_kern.h>
 #include <libkern/libkern.h>
+#include <sys/random.h>
 extern ppnum_t pmap_find_phys(pmap_t,addr64_t);
 struct native {
     struct lk_wifi_dma dma;
@@ -14,10 +15,36 @@ struct native {
     const struct lk_wifi_register_io *regs;
     int (*master)(void *,int);void *master_context;
     vm_offset_t memory;unsigned last_stage;lk_u64 last_health,scan_started;
+    struct lk_wifi_station station;
 };
 static struct native n;
+static int station_command(void *ctx,const struct lk_wifi_station *s,unsigned cmd,unsigned seq)
+{
+    struct native *v=ctx;v->probe->control_sequence=seq;
+    return lk_wifi_dma_station_command(&v->dma,s,cmd,seq,(void *)(v->memory+0xf0000),4096);
+}
+static int station_frame(void *ctx,const void *frame,unsigned bytes,int management,int protected)
+{
+    struct native *v=ctx;
+    return lk_wifi_dma_station_frame(&v->dma,frame,bytes,management,protected,(void *)(v->memory+0xf3000),4096);
+}
+static int station_random(void *ctx,void *bytes,unsigned n){(void)ctx;read_random(bytes,n);return 0;}
+static void station_status(void *ctx,const struct lk_wifi_station_status *s)
+{(void)ctx;yukino_wifi_network_station(s);}
+static void station_input(void *ctx,const void *p,unsigned n){(void)ctx;yukino_wifi_network_input(p,n);}
+int yukino_wifi_runtime_join(struct lk_wifi_probe *p,const struct lk_wifi_join *j,const struct lk_wifi_bss *b)
+{
+    if(!p || n.probe!=p || !p->control_ready || !p->device_active || p->scan_active)return -1;
+    int e=lk_wifi_dma_management_begin(&n.dma);if(e)return e;
+    const struct lk_wifi_station_io io={&n,station_command,station_frame,station_random,station_status,station_input};
+    n.station.sequence=p->control_sequence;
+    return lk_wifi_station_begin(&n.station,&io,p->nvram.mac,j,b,n.regs->time_us(n.regs->context));
+}
+void yukino_wifi_runtime_disconnect(void){lk_wifi_station_disconnect(&n.station,0);}
+int yukino_wifi_runtime_output(const void *p,unsigned bytes){return lk_wifi_station_output(&n.station,p,bytes);}
 static void scan_frame(struct lk_wifi_probe *p,const void *frame,unsigned bytes)
 {
+    (void)lk_wifi_station_receive(&n.station,frame,bytes,n.regs->time_us(n.regs->context));
     if(!p->scan_active)return;
     ++p->scan_raw;struct lk_wifi_bss b;
     if(lk_wifi_scan_frame(frame,bytes,&b)){++p->scan_rejected;return;}
@@ -84,6 +111,7 @@ static int control(struct lk_wifi_probe *probe,int basic,unsigned active)
 int yukino_wifi_runtime_enable(struct lk_wifi_probe *probe,unsigned active)
 {
     if(!probe || !probe->control_ready || active>1)return -1;
+    if(!active)yukino_wifi_runtime_disconnect();
     return control(probe,0,active);
 }
 int yukino_wifi_runtime_scan(struct lk_wifi_probe *p)
@@ -208,6 +236,7 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
         if(e==3){scan_frame(probe,event,bytes);continue;}
         if(e)return e;
         ++probe->runtime_events;
+        (void)lk_wifi_station_event(&n.station,event,bytes,now);
         if(probe->scan_active){unsigned channels=0;
             int done=lk_wifi_scan_done(event,bytes,probe->scan_sequence,&channels);
             if(!done){probe->scan_channels=channels;probe->scan_done=1;
@@ -240,6 +269,7 @@ int yukino_wifi_runtime_poll(struct lk_wifi_probe *probe)
             probe->scan_raw,probe->scan_received,probe->scan_rejected,probe->scan_firmware_beacons,probe->scan_firmware_state);
         probe->scan_done=0;
     }
+    lk_wifi_station_tick(&n.station,now);
     return 0;
 }
 int yukino_wifi_native_stop(void)

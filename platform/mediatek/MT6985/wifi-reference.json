@@ -41,7 +41,16 @@
     "mgmt/scan_fsm.c": "9374e4f99a65e4931102c6c6a73c43d44b314f00429dff9b29fe78d51e70d048",
     "include/nic/nic_rxd_v3.h": "84a95b35bd2d70901f124ed5fe27e2ae0a26dadd050ffa4cd3dda66fb9b392f4",
     "include/mgmt/scan.h": "a6d00233140178ba233f5bb40530dd797817a3cfff97af18ac5a1717ceb0d3a5",
-    "include/config.h": "7a4159203863e2c17b9e46bfde6b7324ba548cae442e222ed5185b1471910c43"
+    "include/config.h": "7a4159203863e2c17b9e46bfde6b7324ba548cae442e222ed5185b1471910c43",
+    "mgmt/auth.c": "22fa69ff3e26639a12309dd23f0a6f03e944350e21a1224886bb3ad12449d6fa",
+    "mgmt/assoc.c": "523bb78fb859ecd72bcf67523b330e2e75676912d3753d36a6598464487e0c36",
+    "mgmt/saa_fsm.c": "d16305925b714250086175f5f2f0e0668db2d5703b46b524f9cbdc823354b3ab",
+    "mgmt/cnm.c": "e32ca43733848b78d28c850c9f634c3883a8be1e1d609ca32ad274903857635d",
+    "nic/nic_tx.c": "ac5e50e3bdac52052f3792f741d28aebcb7ae3f21f4ffc67c035dc25e861ad3b",
+    "nic/nic_rx.c": "e5e04b1c48e0dc5757cb8564e01ac0a564f0a2744e5fd138aa6d798401fb4fac",
+    "nic/nic_txd_v3.c": "1a617643368efc865ef7fad9dd4dd1cffb61b89d9095b7143ddaf59af77809ba",
+    "nic/que_mgt.c": "77b5f656d66c9263a57b61c1cd3c204b8b50d689a037272ba36bf2a2175d324c",
+    "include/nic/nic_tx.h": "a261ea09369fb0ec5696fd3d7a0d797bb24214d12a8ae23636e63766ffd050b2"
   },
   "prefix": "vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m/"
 }

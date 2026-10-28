@@ -41,6 +41,9 @@ XNU_DEVICE_SOURCES += \
     application/wifi/runtime.c \
     application/wifi/ios.c \
     application/wifi/scan.c \
+    application/wifi/station.c \
+    application/wifi/station_wire.c \
+    application/wifi/station_crypto.c \
     application/wifi/kernel_network.cpp \
     application/wifi/nvram.c \
     application/wifi/firmware.c \

@@ -170,7 +170,7 @@ out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c appl
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/runtime.c application/wifi/scan.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h application/include/lk/wifi_scan.h
+out/tests/wifi_dma_test: build/tests/wifi_dma_test.c application/wifi/wfdma.c application/wifi/station_wire.c application/wifi/runtime.c application/wifi/scan.c application/wifi/nvram.c application/wifi/command.c application/wifi/firmware.c application/wifi/bundle.c application/include/lk/wifi_dma.h application/include/lk/wifi_runtime.h application/include/lk/wifi_nvram.h application/include/lk/wifi_scan.h application/include/lk/wifi_station.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -195,6 +195,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	./out/tests/wifi_unified_test
 	./out/tests/wifi_ios_test
 	./out/tests/wifi_scan_test
+	./out/tests/wifi_station_test
 	./out/tests/wifi_nvram_test
 	python3 build/tests/test_ext4.py
 	./out/tests/wifi_runtime_test
@@ -289,3 +290,12 @@ out/tests/wifi_scan_test: build/tests/wifi_scan_test.c application/wifi/scan.c a
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
 test: out/tests/wifi_scan_test
+
+WIFI_STATION_SOURCES := application/wifi/station.c application/wifi/station_wire.c application/wifi/station_crypto.c
+WIFI_CRYPTO_SOURCES := $(addprefix build/tools/bearssl-source/src/,hash/sha1.c codec/dec32be.c codec/enc32be.c symcipher/aes_ct.c symcipher/aes_ct_dec.c symcipher/aes_ct_cbcdec.c)
+out/tests/wifi_station_test: build/tests/wifi_station_test.c $(WIFI_STATION_SOURCES) $(WIFI_CRYPTO_SOURCES) application/include/lk/wifi_station.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-misleading-indentation -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
+		-Ibuild/tools/bearssl-source/inc -Ibuild/tools/bearssl-source/src $(filter %.c,$^) -o $@
+
+test: out/tests/wifi_station_test
