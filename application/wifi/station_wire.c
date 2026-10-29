@@ -171,12 +171,16 @@ int lk_wifi_station_rx_packet(const void *data,unsigned size,struct lk_wifi_rx_p
      * integrity failures: raw, unprotected management has no Ethernet LLC
      * header or cipher length to validate. Keep data/encrypted RX strict. */
     if((d1&0x06000000U) || (d2&0x09800000U) || (d3&(1U<<24)))return -2;
-    struct lk_wifi_rx_packet r={.ethernet=!!(d2&128),.cipher=d2>>16&31,.wlan=d1&4095,.tid=(le32(p+16)>>3)&15};
+    struct lk_wifi_rx_packet r={.ethernet=!!(d2&128),.cipher=d2>>16&31,.wlan=d1&4095,.tid=(le32(p+16)>>3)&15,
+        .channel=d3>>8&255,.rssi=-127};
     unsigned g=d1>>16&31,at=32;
     static const unsigned char order[]={8,1,2,4,16},length[]={16,16,16,16,96};
     for(unsigned i=0;i<5;++i)if(g&order[i]){
         if(length[i]>bytes-at)return -1;
         if(order[i]==1){r.pn_valid=1;for(unsigned j=0;j<6;++j)r.pn|=(lk_u64)p[at+j]<<(8*j);}
+        if(order[i]==4){unsigned a=p[at+12],b=p[at+13],rcpi=a<=220 ? a:255;
+            if(b<=220 && (rcpi==255 || b>rcpi))rcpi=b;
+            if(rcpi<=220)r.rssi=(int)rcpi/2-110;}
         at+=length[i];
     }
     unsigned off=(d2>>13&7)*2;if(off>bytes-at)return -1;at+=off;

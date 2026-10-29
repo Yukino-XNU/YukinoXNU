@@ -83,7 +83,7 @@ void lk_wifi_station_disconnect(struct lk_wifi_station *,int);
 int lk_wifi_station_command_packet(const struct lk_wifi_station *,unsigned,unsigned,void *,unsigned,unsigned *);
 int lk_wifi_station_tx_packet(const void *,unsigned,int,int,void *,unsigned,unsigned *);
 /* Parse an owned Connac3x RXD into its bounded raw 802.11/Ethernet payload. */
-struct lk_wifi_rx_packet {const unsigned char *data;unsigned bytes,ethernet,cipher,wlan,tid,pn_valid,management_status;lk_u64 pn;};
+struct lk_wifi_rx_packet {const unsigned char *data;unsigned bytes,ethernet,cipher,wlan,tid,pn_valid,management_status,channel;int rssi;lk_u64 pn;};
 /* RX errors: -1 bounded layout/type, -2 integrity/fragment/length,
  * -3 cipher-length or translation status on data/protected management. */
 int lk_wifi_station_rx_packet(const void *,unsigned,struct lk_wifi_rx_packet *);

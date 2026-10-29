@@ -3,8 +3,8 @@
  * Host state and bounded iOS serialization are implemented here. */
 #include <lk/wifi_scan.h>
 #include <lk/wifi_runtime.h>
+#include <lk/wifi_station.h>
 static unsigned u16(const unsigned char *p){return p[0]|(unsigned)p[1]<<8;}
-static lk_u32 u32(const unsigned char *p){return u16(p)|(lk_u32)u16(p+2)<<16;}
 static void put16(unsigned char *p,unsigned v){p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);}
 static void put32(unsigned char *p,lk_u32 v){put16(p,v);put16(p+2,v>>16);}
 int lk_wifi_scan_packet(void *bytes,unsigned capacity,unsigned seq,unsigned *used)
@@ -52,31 +52,18 @@ int lk_wifi_scan_done(const void *bytes,unsigned size,unsigned seq,unsigned *cha
 }
 int lk_wifi_scan_frame(const void *bytes,unsigned size,struct lk_wifi_bss *out)
 {
-    if(!bytes || !out || size<32 || size>4096)return -1;
-    const unsigned char *p=bytes;unsigned total=u32(p)&65535,type=u32(p)>>27;
-    if(total>size || total<32 || size-total>3)return -5;
-    /* Hardware data or SW management frame, never an event/TX completion. */
-    if(type!=2 && (u32(p)>>16&0x380f)!=0x3801)return 1;
-    if((u32(p+12)&(1U<<24)) || (u32(p+4)&((1U<<24)|(1U<<25))))return -5;
-    if(u32(p+8)&(1U<<7))return 1; /* Ethernet-translated frames aren't beacons */
-    unsigned groups=u32(p+4)>>16&31,at=32,rcpi=255;
-    const unsigned bits[]={8,1,2,4,16},sizes[]={16,16,16,16,96};
-    for(unsigned i=0;i<5;++i)if(groups&bits[i]){
-        if(sizes[i]>total-at)return -5;
-        if(bits[i]==4){unsigned a=p[at+12],b=p[at+13];
-            if(a<=220)rcpi=a;
-            if(b<=220 && (rcpi==255 || b>rcpi))rcpi=b;
-        }
-        at+=sizes[i];
-    }
-    unsigned offset=(u32(p+8)>>13&7)*2;
-    if(offset>total-at || total-at-offset<36)return -5;
-    at+=offset;const unsigned char *f=p+at;unsigned n=total-at;
+    if(!out)return -1;
+    /* Scan and association must share integrity/CLM/header-offset handling.
+     * The former scan-only CLM rejection discarded valid unprotected beacons. */
+    struct lk_wifi_rx_packet rx;
+    if(lk_wifi_station_rx_packet(bytes,size,&rx))return -5;
+    if(rx.ethernet)return 1;
+    if(rx.bytes<36 || rx.cipher)return -5;
+    const unsigned char *f=rx.data;unsigned n=rx.bytes,at;
     if((u16(f)&0x00fc)!=0x80 && (u16(f)&0x00fc)!=0x50)return 1;
-    if((u16(f)&0x4303) || (f[16]&1))return -5;
+    if((u16(f)&0x4703) || (u16(f+22)&15) || (f[16]&1))return -5;
     unsigned any=0;for(unsigned i=16;i<22;++i)any|=f[i];if(!any)return -5;
-    struct lk_wifi_bss b={0};b.channel=u32(p+12)>>8&255;
-    b.rssi=rcpi<=220 ? (int)rcpi/2-110:-127;
+    struct lk_wifi_bss b={0};b.channel=rx.channel;b.rssi=rx.rssi;
     b.interval=(unsigned short)u16(f+32);b.capability=(unsigned short)u16(f+34);
     for(unsigned i=0;i<6;++i)b.bssid[i]=f[16+i];
     unsigned ssid=0;at=36;

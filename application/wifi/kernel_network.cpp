@@ -17,6 +17,12 @@ extern "C" {
 #include <sys/kern_event.h>
 #include <sys/kpi_socket.h>
 #include <sys/sys_domain.h>
+#include <sys/conf.h>
+#include <sys/proc.h>
+#include <sys/uio.h>
+#include <sys/fcntl.h>
+#include <sys/vnode.h>
+#include <net/bpf.h>
 #include <net/if.h>
 #include <net/if_ether.h>
 #include <net/if_types.h>
@@ -31,6 +37,10 @@ extern "C" {
 /* Internal DLIL entry used by the source-built kernel. The full dlil.h pulls
  * private classq headers which are intentionally absent from exported KPI. */
 int dlil_post_msg(struct ifnet *,u_int32_t,u_int32_t,struct net_event_data *,u_int32_t,boolean_t);
+/* Internal character-device entry; used only by the explicit QEMU fixture. */
+int bpfopen(dev_t,int,int,struct proc *);
+extern const int nchrdev;
+int proto_plumb(protocol_family_t,ifnet_t);
 }
 static_assert(sizeof(lk_wifi_ios_request)==40,"iOS16 ioctl size");
 static_assert(__builtin_offsetof(lk_wifi_ios_request,data)==32,"iOS16 user pointer");
@@ -105,7 +115,7 @@ extern "C" void yukino_wifi_publish_mac(const unsigned char *mac)
     }
     value->release();
 }
-static errno_t output(ifnet_t,mbuf_t packet)
+static errno_t output(ifnet_t interface,mbuf_t packet)
 {
     if(!net.lock){mbuf_freem(packet);return ENETDOWN;}
     unsigned bytes=(unsigned)mbuf_pkthdr_len(packet);int e=0;
@@ -115,7 +125,9 @@ static errno_t output(ifnet_t,mbuf_t packet)
     else if(net.tx_count==64)e=ENOBUFS;
     else {auto &slot=net.tx[net.tx_tail];e=mbuf_copydata(packet,0,bytes,slot.data);
         if(!e){slot.size=bytes;net.tx_tail=(net.tx_tail+1)%64;++net.tx_count;}}
-    IOLockUnlock(net.lock);mbuf_freem(packet);return e;
+    IOLockUnlock(net.lock);
+    if(!e)bpf_tap_out(interface,DLT_EN10MB,packet,NULL,0);
+    mbuf_freem(packet);return e;
 }
 static void detached(ifnet_t interface){ifnet_release(interface);}
 static int result(unsigned type,bool set,int error)
@@ -261,13 +273,13 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
     if(log)IOLog("YukinoXNU: Apple80211 %s type=%u length=%u rc=%d\n",cmd==LK_WIFI_IOS_GET ? "GET":"SET",r.type,r.length,error);
     return result(r.type,cmd==LK_WIFI_IOS_SET,error);
 }
-static int allocate(const char *name,unsigned unit,const unsigned char *mac,ifnet_t *interface)
+static int allocate(const char *name,unsigned unit,const unsigned char *mac,ifnet_t *interface,ifnet_output_func send=output)
 {
     ifnet_init_eparams params={};params.ver=IFNET_INIT_CURRENT_VERSION;params.len=sizeof(params);
     params.flags=IFNET_INIT_LEGACY|IFNET_INIT_NX_NOAUTO;
     params.uniqueid=mac;params.uniqueid_len=6;params.name=name;params.unit=unit;
     params.family=IFNET_FAMILY_ETHERNET;params.type=IFT_ETHER;params.subfamily=IFNET_SUBFAMILY_WIFI;
-    params.output=output;params.demux=ether_demux;params.add_proto=ether_add_proto;params.del_proto=ether_del_proto;
+    params.output=send;params.demux=ether_demux;params.add_proto=ether_add_proto;params.del_proto=ether_del_proto;
     params.check_multi=ether_check_multi;params.framer_extended=ether_frameout_extended;
     static const unsigned char broadcast[6]={255,255,255,255,255,255};
     params.broadcast_addr=broadcast;params.broadcast_len=6;params.ioctl=ioctl;params.detach=detached;
@@ -304,6 +316,10 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     error=ifnet_lladdr_copy_bytes(net.interface,actual,sizeof(actual));
     if(!error && (memcmp(actual,net.mac,6) || ifnet_addrlen(net.interface)!=6 || ifnet_hdrlen(net.interface)!=14))error=EINVAL;
     if(error){yukino_wifi_network_stop();return failed(error);}
+    /* DHCP/ARP open /dev/bpf and BIOCSETIF before an IP address exists.
+     * ifnet_attach alone does not register a BPF data-link provider. */
+    error=bpf_attach(net.interface,DLT_EN10MB,sizeof(ether_header),NULL,NULL);
+    if(error){yukino_wifi_network_stop();return failed(error);}
     snprintf(net.name,sizeof(net.name),"%s%u",ifnet_name(net.interface),ifnet_unit(net.interface));
     net.service=new IO80211Interface;
     if(!net.service || !net.service->init() || !net.service->attach((IOService *)provider)){
@@ -330,7 +346,7 @@ extern "C" int yukino_wifi_network_start(void *provider,const struct lk_wifi_pro
     if(!controller_mac((IOService *)provider,net.mac)){yukino_wifi_network_stop();return failed(ENOMEM);}
     IOLockLock(net.lock);net.alive=true;net.status.stage=4;IOLockUnlock(net.lock);
     net.service->registerService();
-    IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD control ready, link down (station pending)\n",net.name);
+    IOLog("YukinoXNU: iOS IO80211Interface %s attached; BSD/BPF ready, link down (station pending)\n",net.name);
     return 0;
 }
 extern "C" int yukino_wifi_network_scan_request(void)
@@ -422,7 +438,8 @@ extern "C" void yukino_wifi_network_input(const void *data,unsigned bytes)
     mbuf_t m=NULL;
     if(!mbuf_allocpacket(MBUF_DONTWAIT,bytes,NULL,&m)){
         if(mbuf_copyback(m,0,bytes,data,MBUF_DONTWAIT)){mbuf_freem(m);}
-        else {mbuf_pkthdr_setrcvif(m,interface);mbuf_pkthdr_setheader(m,mbuf_data(m));
+        else {bpf_tap_in(interface,DLT_EN10MB,m,NULL,0);
+            mbuf_pkthdr_setrcvif(m,interface);mbuf_pkthdr_setheader(m,mbuf_data(m));
             mbuf_adj(m,14);struct ifnet_stat_increment_param stats={};stats.packets_in=1;stats.bytes_in=bytes;
             ifnet_input(interface,m,&stats);}
     }
@@ -489,12 +506,81 @@ static int event_selftest(void)
     if(!error)IOLog("YukinoXNU: WiFi event socket PASS link up/down payload32 header24 name16 (no radio)\n");
     return error;
 }
+static unsigned fixture_sent;
+static errno_t fixture_output(ifnet_t,mbuf_t m)
+{
+    unsigned char header[14];int e=mbuf_copydata(m,0,sizeof(header),header);
+    if(!e && (header[12]!=8 || header[13]!=6))e=EINVAL;
+    if(!e)++fixture_sent;mbuf_freem(m);return e;
+}
+static int bpf_transfer(dev_t device,void *buffer,unsigned length,bool write,unsigned *used)
+{
+    uio_t io=uio_create(1,0,UIO_SYSSPACE,write ? UIO_WRITE:UIO_READ);if(!io)return ENOMEM;
+    int e=uio_addiov(io,(user_addr_t)buffer,length);
+    if(!e)e=write ? cdevsw[major(device)].d_write(device,io,0):cdevsw[major(device)].d_read(device,io,IO_NDELAY);
+    if(!e)*used=length-(unsigned)uio_resid(io);uio_free(io);return e;
+}
+static int bpf_selftest(void)
+{
+    /* Actual BPF device methods with kernel uio buffers, no radio or /dev
+     * vnode dependency. Reproduce missing BIOCSETIF before registration. */
+    int number=0;while(number<nchrdev && cdevsw[number].d_open!=bpfopen)++number;
+    if(number==nchrdev)return ENXIO;
+    dev_t device=NODEV;int error=EBUSY;proc_t process=proc_self();
+    for(unsigned i=0;i<8 && error==EBUSY;++i){
+        dev_t candidate=makedev(number,i);error=cdevsw[number].d_open(candidate,FREAD|FWRITE,0,process);
+        if(!error)device=candidate;
+    }
+    if(error)return error;
+    ifnet_t interface=NULL;unsigned char mac[6]={2,0,0,0,0,3};fixture_sent=0;
+    do {
+        error=allocate("ywb",0,mac,&interface,fixture_output);if(error)break;
+        error=attach(interface,mac);if(error){ifnet_release(interface);interface=NULL;break;}
+        ifreq request={};strlcpy(request.ifr_name,"ywb0",sizeof(request.ifr_name));
+        auto control=[&](unsigned long cmd,void *arg){return cdevsw[number].d_ioctl(device,cmd,(caddr_t)arg,FREAD|FWRITE,process);};
+        error=control(BIOCSETIF,&request);if(error!=ENXIO){error=EINVAL;break;}
+        error=bpf_attach(interface,DLT_EN10MB,sizeof(ether_header),NULL,NULL);if(error)break;
+        error=control(BIOCSETIF,&request);if(error)break;
+        unsigned dlt=0,one=1,zero=0,capacity=0,used=0;
+        error=control(BIOCGDLT,&dlt);if(error || dlt!=DLT_EN10MB){if(!error)error=EINVAL;break;}
+        error=control(BIOCSSEESENT,&zero);if(error)break;
+        error=control(BIOCIMMEDIATE,&one);if(error)break;
+        error=control(BIOCGBLEN,&capacity);if(error)break;
+        if(capacity<64 || capacity>65536){error=EINVAL;break;}
+        RequestBuffer capture(capacity);if(!capture.data){error=ENOMEM;break;}
+        unsigned char frame[42]={};memset(frame,255,6);memcpy(frame+6,mac,6);frame[12]=8;frame[13]=6;frame[41]=0x5a;
+        ifnet_set_flags(interface,IFF_UP|IFF_RUNNING,IFF_UP|IFF_RUNNING);
+        error=proto_plumb(PF_INET,interface);if(error && error!=EEXIST)break;
+        /* DHCP broadcast uses ordinary BPF Ethernet framing; ARP also uses
+         * HDRCMPLT. Exercise both real dlil_output routes, not just raw TX. */
+        for(unsigned complete=0;complete<2;++complete){
+            error=control(BIOCSHDRCMPLT,&complete);if(error)break;
+            error=bpf_transfer(device,frame,sizeof(frame),true,&used);
+            if(error || used!=sizeof(frame) || fixture_sent!=complete+1){if(!error)error=EINVAL;break;}
+        }
+        if(error)break;
+        mbuf_t packet=NULL;error=mbuf_allocpacket(MBUF_DONTWAIT,sizeof(frame),NULL,&packet);if(error)break;
+        error=mbuf_copyback(packet,0,sizeof(frame),frame,MBUF_DONTWAIT);
+        if(!error)bpf_tap_in(interface,DLT_EN10MB,packet,NULL,0);mbuf_freem(packet);if(error)break;
+        error=bpf_transfer(device,capture.data,capacity,false,&used);if(error)break;
+        bpf_hdr header={};if(used<sizeof(header)){error=EINVAL;break;}memcpy(&header,capture.data,sizeof(header));
+        if(header.bh_caplen!=sizeof(frame) || header.bh_datalen!=sizeof(frame) ||
+           header.bh_hdrlen>used || used-header.bh_hdrlen<sizeof(frame) ||
+           memcmp((unsigned char *)capture.data+header.bh_hdrlen,frame,sizeof(frame))){error=EINVAL;break;}
+    }while(false);
+    cdevsw[number].d_close(device,FREAD|FWRITE,0,process);
+    if(interface)ifnet_detach(interface);
+    if(error)IOLog("YukinoXNU: WiFi BPF fixture rc=%d TX=%u\n",error,fixture_sent);
+    else IOLog("YukinoXNU: WiFi BPF PASS old_BIND=ENXIO new_BIND=0 DLT=1 legacy/HDRCMPLT TX and RX exact (no radio)\n");
+    return error;
+}
 extern "C" int yukino_wifi_network_selftest(void *provider)
 {
     /* Explicit QEMU diagnostic only. Actual DLIL/registry APIs, no radio or
      * firmware probe. All temporary interfaces/services are torn down. */
     if(!provider)return EINVAL;
     int event_error=event_selftest();if(event_error)return event_error;
+    int bpf_error=bpf_selftest();if(bpf_error)return bpf_error;
     {
         lk_wifi_ios_state state={};state.enabled=state.station=1;
         lk_wifi_station_status station={};unsigned char reply[140];unsigned used=0;

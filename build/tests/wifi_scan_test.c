@@ -46,6 +46,21 @@ int main(void)
         for(unsigned n=0;n<bytes;++n){memset(&old,0xa5,sizeof(old));b=old;
             assert(lk_wifi_scan_frame(p,n,&b) && !memcmp(&old,&b,sizeof(b)));}
         put(p+12,(6<<8)|(1U<<24));assert(lk_wifi_scan_frame(p,bytes,&b));put(p+12,6<<8);
+        /* Same raw-management status semantics as AP authentication. Scan
+         * used to discard every otherwise valid beacon carrying CLM. */
+        put(p+4,(groups<<16)|(1U<<24));put(p+8,1U<<25);
+        assert(!lk_wifi_scan_frame(p,bytes,&b) && b.channel==6);
+        put(p+4,(groups<<16)|(1U<<25));assert(lk_wifi_scan_frame(p,bytes,&b));
+        put(p+4,groups<<16);put(p+8,1U<<23);assert(lk_wifi_scan_frame(p,bytes,&b));
+        put(p+8,0);
+        unsigned head=32;const unsigned lengths[]={16,16,16,16,96};
+        for(unsigned i=0;i<5;++i)if(groups&(1U<<i))head+=lengths[i];
+        p[head+1]=0x40;assert(lk_wifi_scan_frame(p,bytes,&b));p[head+1]=0;
+        p[head+22]=1;assert(lk_wifi_scan_frame(p,bytes,&b));p[head+22]=0;
+        /* Header offsets are descriptor metadata, not an extra IE prefix. */
+        memmove(p+head+2,p+head,bytes-head);put(p,(bytes+2)|(2U<<27));put(p+8,1U<<13);
+        assert(!lk_wifi_scan_frame(p,bytes+2,&b) && b.ssid_bytes==4);
+        bytes=frame(p,groups);
         p[bytes-1]=99; /* valid opaque RSN byte */assert(!lk_wifi_scan_frame(p,bytes,&b));
         p[bytes-3]=20;assert(lk_wifi_scan_frame(p,bytes,&b));
     }
@@ -58,5 +73,5 @@ int main(void)
     put(p+68,400);for(unsigned i=0;i<400;++i){put(p+72+i*12,1);put(p+76+i*12,6);}
     assert(!lk_wifi_ios_scan(p,5456));put(p+68,401);assert(lk_wifi_ios_scan(p,5456)==22);
     put(p+68,1);put(p+76,256);assert(lk_wifi_ios_scan(p,5456)==22);
-    puts("Passive scan wire, all RXD groups, beacon/IE bounds, iOS5456/1164 ABI passed");
+    puts("Passive scan wire, shared raw-management CLM/LLC validation, integrity/fragment isolation, all RXD groups/offsets, iOS5456/1164 ABI passed");
 }

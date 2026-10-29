@@ -292,9 +292,9 @@ out/tests/wifi_ios_test: build/tests/wifi_ios_test.c application/wifi/ios.c appl
 
 test: out/tests/wifi_ios_test
 
-out/tests/wifi_scan_test: build/tests/wifi_scan_test.c application/wifi/scan.c application/wifi/ios.c application/include/lk/wifi_scan.h application/include/lk/wifi_runtime.h application/include/lk/wifi_ios.h
+out/tests/wifi_scan_test: build/tests/wifi_scan_test.c application/wifi/scan.c application/wifi/station_wire.c application/wifi/ios.c application/include/lk/wifi_scan.h application/include/lk/wifi_station.h application/include/lk/wifi_runtime.h application/include/lk/wifi_ios.h
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Wno-misleading-indentation -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
 test: out/tests/wifi_scan_test
 
