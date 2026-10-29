@@ -12,7 +12,8 @@
 enum lk_wifi_station_phase {
     LK_WIFI_STA_DOWN, LK_WIFI_STA_CONFIG, LK_WIFI_STA_CHANNEL,
     LK_WIFI_STA_AUTH, LK_WIFI_STA_ASSOC, LK_WIFI_STA_KEYS,
-    LK_WIFI_STA_INSTALL, LK_WIFI_STA_RUN, LK_WIFI_STA_FAILED
+    LK_WIFI_STA_INSTALL, LK_WIFI_STA_RUN, LK_WIFI_STA_FAILED,
+    LK_WIFI_STA_DISCONNECTING
 };
 enum lk_wifi_station_command {
     LK_WIFI_STA_BSS, LK_WIFI_STA_PEER, LK_WIFI_STA_RX_FILTER,
@@ -39,7 +40,8 @@ struct lk_wifi_station_status {
     unsigned rx_packets,rx_auth,rx_address_mismatch;
     unsigned rx_management_status,rx_reject_code;
     lk_u32 rx_reject_rxd[4];
-    unsigned tx,rx,rejected;
+    unsigned voluntary;
+    unsigned tx,rx,rejected,data_tx;
     unsigned char bssid[6],ssid[32];unsigned ssid_bytes;
 };
 struct lk_wifi_station;
@@ -68,6 +70,8 @@ struct lk_wifi_station {
 /* The iOS16 association structure differs from desktop Airport headers. */
 int lk_wifi_ios_join(const void *,unsigned,struct lk_wifi_join *);
 int lk_wifi_station_ios_get(const struct lk_wifi_station_status *,unsigned,void *,unsigned,unsigned *);
+/* iOS20H392 LINK_CHANGED requires32 bytes after the interface name. */
+int lk_wifi_station_link_event(const struct lk_wifi_station_status *,void *,unsigned,unsigned *);
 void lk_wifi_secret_clear(void *,unsigned);
 int lk_wifi_station_begin(struct lk_wifi_station *,const struct lk_wifi_station_io *,
                           const unsigned char *,const struct lk_wifi_join *,const struct lk_wifi_bss *,lk_u64);

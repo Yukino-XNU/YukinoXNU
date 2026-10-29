@@ -15,6 +15,8 @@ extern "C" {
 #include <sys/systm.h>
 #include <sys/sockio.h>
 #include <sys/kern_event.h>
+#include <sys/kpi_socket.h>
+#include <sys/sys_domain.h>
 #include <net/if.h>
 #include <net/if_ether.h>
 #include <net/if_types.h>
@@ -73,17 +75,21 @@ static bool controller_mac(IOService *controller,const unsigned char *address)
     bool ok=controller->setProperty("IOMACAddress",mac);
     controller->setProperty("IOBuiltin",true);mac->release();return ok;
 }
-static void event(unsigned code)
+static int post_event(const char *interface_name,unsigned code,const void *payload,unsigned bytes)
 {
     struct kev_msg message={};
     /* Original iOS __openEventSocket filter: vendor1/class6/subclass1.
      * __eventRead consumes a 16-byte interface name after the24-byte header. */
-    char name[16];strlcpy(name,net.name,sizeof(name));
+    char name[16]={};strlcpy(name,interface_name,sizeof(name));
     message.vendor_code=1;message.kev_class=6;message.kev_subclass=1;message.event_code=code;
     message.dv[0].data_ptr=name;message.dv[0].data_length=sizeof(name);
+    if(bytes){message.dv[1].data_ptr=(void *)payload;message.dv[1].data_length=bytes;}
     int e=kev_post_msg(&message);
     if(e)IOLog("YukinoXNU: Apple80211 event=%u rc=%d\n",code,e);
+    return e;
 }
+static void event(unsigned code,const void *payload=NULL,unsigned bytes=0)
+{(void)post_event(net.name,code,payload,bytes);}
 extern "C" void yukino_wifi_publish_mac(const unsigned char *mac)
 {
     unsigned any=0;if(!mac || (mac[0]&1))return;
@@ -137,7 +143,14 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
     if(!data && cmd!=SIOCSIFFLAGS)return EINVAL;
     unsigned media_size=lk_wifi_ios_media_size(cmd);
     if(media_size)return media(data,media_size);
-    if(cmd==SIOCSIFFLAGS)return 0;
+    if(cmd==SIOCSIFFLAGS){
+        if(net.lock && !(ifnet_flags(interface)&IFF_UP)){
+            IOLockLock(net.lock);net.disconnect_pending=true;net.join_pending=false;
+            net.tx_count=0;lk_wifi_secret_clear(&net.join,sizeof(net.join));IOLockUnlock(net.lock);
+        }
+        return 0;
+    }
+    if(cmd==SIOCSIFADDR)return ifnet_set_flags(interface,IFF_UP,IFF_UP);
     if(cmd==SIOCSIFMTU){unsigned mtu=((ifreq *)data)->ifr_mtu;
         return mtu>=576 && mtu<=1500 ? ifnet_set_mtu(interface,mtu):EINVAL;}
     if(cmd!=LK_WIFI_IOS_GET && cmd!=LK_WIFI_IOS_SET)return EOPNOTSUPP;
@@ -189,7 +202,7 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
                 IOLockLock(net.lock);
                 if(!net.alive || !net.state.enabled)error=ENETDOWN;
                 else if(net.scan_busy || net.pending || net.inflight || net.join_pending ||
-                    (net.station.phase>LK_WIFI_STA_DOWN && net.station.phase<LK_WIFI_STA_RUN))error=EBUSY;
+                    (net.station.phase!=LK_WIFI_STA_DOWN && net.station.phase!=LK_WIFI_STA_FAILED && net.station.phase!=LK_WIFI_STA_RUN))error=EBUSY;
                 else {
                     unsigned any=0;for(unsigned i=0;i<6;++i)any|=join.bssid[i];int best=-1;
                     for(unsigned i=0;i<net.scan_count;++i){const auto &b=net.bss[i];
@@ -234,6 +247,7 @@ static errno_t ioctl(ifnet_t interface,unsigned long cmd,void *data)
         if(!net.alive)error=ENXIO;
         else if(net.pending || net.inflight)error=EBUSY;
         else if(net.state.enabled!=enabled){
+            if(!enabled){net.join_pending=false;net.tx_count=0;lk_wifi_secret_clear(&net.join,sizeof(net.join));}
             net.pending=true;net.requested=enabled;unsigned generation=++net.generation;
             uint64_t deadline;clock_interval_to_deadline(4,kSecondScale,&deadline);
             while(net.alive && net.completed!=generation){
@@ -386,9 +400,18 @@ extern "C" void yukino_wifi_network_station(const struct lk_wifi_station_status 
     if(up || before==LK_WIFI_STA_RUN || s->phase==LK_WIFI_STA_FAILED){
         ifnet_set_flags(net.interface,up ? IFF_RUNNING:0,IFF_RUNNING);
         dlil_post_msg((struct ifnet *)net.interface,KEV_DL_SUBCLASS,up ? KEV_DL_LINK_ON:KEV_DL_LINK_OFF,NULL,0,FALSE);
-        event(4);event(2);event(3);
+        unsigned char payload[32];unsigned bytes=0;
+        if(!lk_wifi_station_link_event(s,payload,sizeof(payload),&bytes))event(4,payload,bytes);
+        event(2);event(3);
+        IOLog("YukinoXNU: WiFi link notification up=%u bytes=%u IFF=%x\n",up,bytes,ifnet_flags(net.interface));
     }
-    if(up || s->phase==LK_WIFI_STA_FAILED){event(9);if(up && s->auth_upper)event(20);}
+    if(up || s->phase==LK_WIFI_STA_FAILED){
+        /* Original __eventRead accepts an explicit4-byte error (0=success).
+         * Failed joins retain the existing GET21 result conversion path. */
+        unsigned success=0;if(up)event(9,&success,sizeof(success));else event(9);
+        if(up && s->auth_upper)event(20);
+    }
+    if(up && before!=LK_WIFI_STA_RUN)IOLog("YukinoXNU: WiFi RUN awaiting IP configuration; data TX/RX counters exclude management\n");
 }
 extern "C" void yukino_wifi_network_input(const void *data,unsigned bytes)
 {
@@ -443,11 +466,35 @@ static IOService *find_interface(const char *name)
     if(value)value->release();if(properties)properties->release();if(matching)matching->release();
     return found;
 }
+static int event_selftest(void)
+{
+    socket_t socket=NULL;int error=sock_socket(PF_SYSTEM,SOCK_RAW,SYSPROTO_EVENT,NULL,NULL,&socket);
+    if(error)return error;
+    kev_request filter={1,6,1};error=sock_ioctl(socket,SIOCSKEVFILT,&filter);
+    for(unsigned up=0;!error && up<2;++up){
+        lk_wifi_station_status state={};state.phase=up ? LK_WIFI_STA_RUN:LK_WIFI_STA_DOWN;state.rssi=-42;state.voluntary=!up;
+        unsigned char payload[32];unsigned used=0;
+        error=lk_wifi_station_link_event(&state,payload,sizeof(payload),&used);if(error)break;
+        error=post_event("ywt-event",4,payload,used);if(error)break;
+        unsigned char received[128]={};iovec vector={received,sizeof(received)};
+        msghdr msg={};msg.msg_iov=&vector;msg.msg_iovlen=1;size_t size=0;
+        error=sock_receive(socket,&msg,MSG_DONTWAIT,&size);if(error)break;
+        /* Real PF_SYSTEM queue, not a synthetic event object: same header,
+         * name offset and minimum payload checked by original __eventRead. */
+        if(size!=72 || get32(received)!=72 || get32(received+4)!=1 || get32(received+8)!=6 ||
+           get32(received+12)!=1 || get32(received+20)!=4 || memcmp(received+24,"ywt-event",10) ||
+           memcmp(received+40,payload,32)){error=EINVAL;break;}
+    }
+    sock_close(socket);
+    if(!error)IOLog("YukinoXNU: WiFi event socket PASS link up/down payload32 header24 name16 (no radio)\n");
+    return error;
+}
 extern "C" int yukino_wifi_network_selftest(void *provider)
 {
     /* Explicit QEMU diagnostic only. Actual DLIL/registry APIs, no radio or
      * firmware probe. All temporary interfaces/services are torn down. */
     if(!provider)return EINVAL;
+    int event_error=event_selftest();if(event_error)return event_error;
     {
         lk_wifi_ios_state state={};state.enabled=state.station=1;
         lk_wifi_station_status station={};unsigned char reply[140];unsigned used=0;

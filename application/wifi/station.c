@@ -27,13 +27,15 @@ static int rsn(const unsigned char *p,unsigned n,int selected)
     at+=count*16;return at==n || n-at==4 ? 0:-1;
 }
 static void notify(struct lk_wifi_station *s){if(s->io.status)s->io.status(s->io.context,&s->status);}
+static void header(struct lk_wifi_station *,unsigned char *,unsigned);
+static int transmit(struct lk_wifi_station *,const void *,unsigned,int,int,int);
 static void secrets(struct lk_wifi_station *s)
 {
     lk_wifi_secret_clear(s->join.pmk,32);lk_wifi_secret_clear(s->snonce,32);lk_wifi_secret_clear(s->anonce,32);
     lk_wifi_secret_clear(s->ptk,64);lk_wifi_secret_clear(s->gtk,16);lk_wifi_secret_clear(s->saved,sizeof(s->saved));
     s->saved_bytes=0;s->keys_installed=0;s->handshake=0;
 }
-void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
+static void disconnect_finish(struct lk_wifi_station *s,int error)
 {
     if(!s || !s->io.command)return;
     int retain=s->status.result>1 && (s->status.phase==LK_WIFI_STA_FAILED || s->status.phase==LK_WIFI_STA_DOWN);
@@ -53,6 +55,20 @@ void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
     if(!error && !retain)s->status.result=0;
     else if(!s->status.result)s->status.result=2;secrets(s);notify(s);
 }
+void lk_wifi_station_disconnect(struct lk_wifi_station *s,int error)
+{
+    if(!s || !s->io.command)return;
+    if(!error && s->status.phase==LK_WIFI_STA_DISCONNECTING)return;
+    if(!error && s->status.phase>=LK_WIFI_STA_ASSOC && s->status.phase<=LK_WIFI_STA_RUN){
+        /* Keep the peer/BSS alive until TX_DONE (or a bounded200ms timeout),
+         * so deleting WTBL cannot cancel the departure frame in firmware. */
+        unsigned char p[26];header(s,p,0xc0);p16(p+24,3); /* DEAUTH_LEAVING */
+        s->status.voluntary=1;s->status.phase=LK_WIFI_STA_DISCONNECTING;
+        s->pending=0;s->deadline=s->now+200000;notify(s);
+        (void)transmit(s,p,sizeof(p),1,0,0);return;
+    }
+    disconnect_finish(s,error);
+}
 static int fail(struct lk_wifi_station *s,int error,unsigned result)
 {s->status.result=result;lk_wifi_station_disconnect(s,error);return error;}
 static int command(struct lk_wifi_station *s,unsigned cmd)
@@ -67,6 +83,7 @@ static int transmit(struct lk_wifi_station *s,const void *p,unsigned bytes,int m
     int e=s->io.transmit(s->io.context,p,bytes,management,protect);
     if(e)return fail(s,e,2);
     ++s->status.tx;
+    if(!management)++s->status.data_tx;
     if(save){if(bytes>sizeof(s->saved))return fail(s,-1,2);
         memcpy(s->saved,p,bytes);s->saved_bytes=bytes;s->saved_management=management;s->retries=0;}
     return 0;
@@ -112,6 +129,7 @@ int lk_wifi_station_begin(struct lk_wifi_station *s,const struct lk_wifi_station
                           const struct lk_wifi_join *j,const struct lk_wifi_bss *ap,lk_u64 now)
 {
     if(!s || !io || !io->command || !io->transmit || !io->random || !mac || !j || !ap)return -1;
+    if(s->io.command && s->status.phase==LK_WIFI_STA_DISCONNECTING)return -16;
     if(!j->ssid_bytes || j->ssid_bytes>32 || j->rsn_bytes>LK_WIFI_RSN_MAX || ap->ie_bytes>LK_WIFI_SCAN_IE_MAX ||
        ap->channel<1 || ap->channel>11 || (ap->bssid[0]&1) || ap->ssid_bytes!=j->ssid_bytes ||
        memcmp(ap->ssid,j->ssid,j->ssid_bytes) || !(ap->capability&1))return -4;
@@ -127,7 +145,10 @@ int lk_wifi_station_begin(struct lk_wifi_station *s,const struct lk_wifi_station
         if(!found)return -4;
     }
     unsigned token=(s->token+1)&255;
-    if(s->io.command)lk_wifi_station_disconnect(s,0);
+    if(s->io.command){
+        if(s->status.phase>=LK_WIFI_STA_ASSOC && s->status.phase<=LK_WIFI_STA_RUN)return -16;
+        lk_wifi_station_disconnect(s,0);
+    }
     unsigned seq=s->sequence;
     *s=(struct lk_wifi_station){.io=*io,.join=*j,.ap=*ap,.sequence=seq,.token=token,.now=now};
     memcpy(s->mac,mac,6);s->status.phase=LK_WIFI_STA_CONFIG;s->status.channel=ap->channel;s->status.rssi=ap->rssi;
@@ -139,6 +160,7 @@ void lk_wifi_station_tick(struct lk_wifi_station *s,lk_u64 now)
 {
     if(!s)return;s->now=now;
     if(!s->deadline || now<s->deadline)return;
+    if(s->status.phase==LK_WIFI_STA_DISCONNECTING){disconnect_finish(s,0);return;}
     if(!s->pending && (s->status.phase==LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_ASSOC) && s->retries<2){
         ++s->retries;s->deadline=now+1000000;
         (void)transmit(s,s->saved,s->saved_bytes,1,0,0);return;
@@ -150,12 +172,13 @@ int lk_wifi_station_event(struct lk_wifi_station *s,const void *data,unsigned n,
     if(!s || !data || n<12)return -1;
     const unsigned char *p=data;s->now=now;
     if(le16(p)!=n || (le16(p+2)&0x380f)!=0x3800 || !(p[6]&2))return 1;
-    if(p[4]==0x2d && n>=48 && (s->status.phase==LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_ASSOC)){
+    if(p[4]==0x2d && n>=48 && (s->status.phase==LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_ASSOC || s->status.phase==LK_WIFI_STA_DISCONNECTING)){
         for(unsigned at=16;at+4<=n;){unsigned len=le16(p+at+2);
             if(len<4 || len>n-at)return -4;
             if(!le16(p+at) && len>=32 && p[at+8]==LK_WIFI_WLAN_AP && p[at+4]==s->status.tx_pid){
                 ++s->status.tx_done;s->status.tx_status=p[at+5];
                 s->status.tx_retries=p[at+9];s->status.tx_rate=le16(p+at+10);notify(s);
+                if(s->status.phase==LK_WIFI_STA_DISCONNECTING)disconnect_finish(s,0);
                 /* Even SUCCESS only means transmission, not association. */
                 return 0;
             }
@@ -273,7 +296,7 @@ static int eapol(struct lk_wifi_station *s,const unsigned char *p,unsigned n)
 }
 int lk_wifi_station_receive(struct lk_wifi_station *s,const void *data,unsigned bytes,lk_u64 now)
 {
-    if(!s || !data || s->status.phase<LK_WIFI_STA_AUTH || s->status.phase==LK_WIFI_STA_FAILED)return 1;
+    if(!s || !data || s->status.phase<LK_WIFI_STA_AUTH || s->status.phase>=LK_WIFI_STA_FAILED)return 1;
     ++s->status.rx_packets;
     struct lk_wifi_rx_packet r;int error=lk_wifi_station_rx_packet(data,bytes,&r);
     if(error){

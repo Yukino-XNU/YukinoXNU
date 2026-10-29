@@ -39,7 +39,7 @@ int lk_wifi_station_ios_get(const struct lk_wifi_station_status *s,unsigned type
     switch(type){
     case 1:n=40;break;case 2:n=12;break;case 4:n=16;break;case 8:n=24;break;case 9:n=10;break;
     case 13:case 21:case 50:n=8;break;case 16:case 17:n=52;break;
-    case 156:n=24;break;default:return 45;
+    case 156:n=32;break;default:return 45;
     }
     if(cap<n)return 22;
     if(!state && type!=13 && type!=21 && type!=50 && type!=156)return 6;
@@ -53,8 +53,19 @@ int lk_wifi_station_ios_get(const struct lk_wifi_station_status *s,unsigned type
     if(type==21)p32(p+4,s->result);
     if(type==50)p32(p+4,s->result==1 ? 0:s->result ? 1:0xffff);
     if(type==16 || type==17){p32(p+4,1);p32(p+12,type==16 ? (unsigned)s->rssi:(unsigned)-95);p32(p+28,le32(p+12));}
-    if(type==156){memset(p,0,n);p[0]=state!=4;p32(p+4,(unsigned)s->rssi);}
+    if(type==156)return lk_wifi_station_link_event(s,output,cap,used);
     *used=n;return 0;
+}
+int lk_wifi_station_link_event(const struct lk_wifi_station_status *s,void *out,unsigned cap,unsigned *used)
+{
+    if(!s || !out || !used || cap<32)return 22;
+    unsigned char *p=out;memset(p,0,32);p[0]=s->phase!=LK_WIFI_STA_RUN;
+    p32(p+4,(unsigned)s->rssi);
+    /* __dispatchLinkChangedEvent reads signed byte0, RSSI4, SNR/NF8/10,
+     * voluntary16, reason20 and trailing fields24..31. Unknown metrics stay
+     * zero. This is not the shorter desktop GET156 layout. */
+    if(p[0]){p[16]=s->voluntary!=0;p32(p+20,2);}
+    *used=32;return 0;
 }
 int lk_wifi_ios_query(const struct lk_wifi_ios_state *state,const struct lk_wifi_station_status *station,
                       unsigned type,void *output,unsigned capacity,unsigned *used)

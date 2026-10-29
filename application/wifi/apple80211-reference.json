@@ -43,6 +43,12 @@
     ],
     "event_interface_name_bytes": 16,
     "scan_done_event": 10,
+    "link_changed_event": 4,
+    "link_changed_event_payload_minimum_bytes": 32,
+    "link_event_dispatch_symbol": "__dispatchLinkChangedEvent@0x1d3eda808",
+    "link_event_minimum_check": "0x1d3eda824 cmp w2,#0x20; below returns without callback",
+    "assoc_done_optional_error_bytes": 4,
+    "assoc_done_success_error": 0,
     "mobilegestalt_sha256": "9ef414827c7994417741a9cdbf881d67cbd5c1d1dee69293c2d7350c6cd13d1a",
     "mobilegestalt_wifi_mac_paths": [
       "IODeviceTree:/chosen/mac-address-wifi0",

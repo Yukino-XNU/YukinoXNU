@@ -46,16 +46,32 @@ static void station_status(void *ctx,const struct lk_wifi_station_status *s)
     }
 }
 static void station_input(void *ctx,const void *p,unsigned n){(void)ctx;yukino_wifi_network_input(p,n);}
+static int disconnect_wait(void)
+{
+    n.station.now=n.regs->time_us(n.regs->context);
+    lk_wifi_station_disconnect(&n.station,0);
+    /* Worker only: no BSD/IOKit lock held, all other RX still gets drained. */
+    for(unsigned i=0;n.station.status.phase==LK_WIFI_STA_DISCONNECTING && i<220;++i){
+        int e=yukino_wifi_runtime_poll(n.probe);if(e){
+            lk_wifi_station_tick(&n.station,n.station.deadline);return e;}
+        if(n.station.status.phase==LK_WIFI_STA_DISCONNECTING)n.regs->delay_us(n.regs->context,1000);
+    }
+    if(n.station.status.phase==LK_WIFI_STA_DISCONNECTING)lk_wifi_station_tick(&n.station,n.station.deadline);
+    return 0;
+}
 int yukino_wifi_runtime_join(struct lk_wifi_probe *p,const struct lk_wifi_join *j,const struct lk_wifi_bss *b)
 {
     if(!p || n.probe!=p || !p->control_ready || !p->device_active || p->scan_active)return -1;
-    int e=lk_wifi_dma_management_begin(&n.dma);if(e)return e;
+    int e=0;if(n.station.status.phase==LK_WIFI_STA_RUN || n.station.status.phase==LK_WIFI_STA_DISCONNECTING)e=disconnect_wait();
+    if(!e)e=lk_wifi_dma_management_begin(&n.dma);if(e)return e;
     const struct lk_wifi_station_io io={&n,station_command,station_frame,station_random,station_status,station_input};
     n.station.sequence=p->control_sequence;
     return lk_wifi_station_begin(&n.station,&io,p->nvram.mac,j,b,n.regs->time_us(n.regs->context));
 }
-void yukino_wifi_runtime_disconnect(void){lk_wifi_station_disconnect(&n.station,0);}
+void yukino_wifi_runtime_disconnect(void){(void)disconnect_wait();}
 int yukino_wifi_runtime_output(const void *p,unsigned bytes){return lk_wifi_station_output(&n.station,p,bytes);}
+void yukino_wifi_runtime_data_counts(unsigned *tx,unsigned *rx)
+{*tx=n.station.status.data_tx;*rx=n.station.status.rx;}
 static void scan_frame(struct lk_wifi_probe *p,const void *frame,unsigned bytes)
 {
     (void)lk_wifi_station_receive(&n.station,frame,bytes,n.regs->time_us(n.regs->context));
@@ -137,8 +153,8 @@ int yukino_wifi_runtime_enable(struct lk_wifi_probe *probe,unsigned active)
     if(!probe || !probe->control_ready || active>1)return -1;
     /* Shipping activation is DEVINFO -> BSS, deactivation the reverse.
      * A DEVINFO-only transition leaves firmware's channel owner inconsistent. */
-    if(!active)yukino_wifi_runtime_disconnect();
-    int e=control(probe,active ? CONTROL_OWN_MAC:CONTROL_BSS,active);
+    int e=active ? 0:disconnect_wait();
+    if(!e)e=control(probe,active ? CONTROL_OWN_MAC:CONTROL_BSS,active);
     if(!e)e=control(probe,active ? CONTROL_BSS:CONTROL_OWN_MAC,active);
     return e;
 }

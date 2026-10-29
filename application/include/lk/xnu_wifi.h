@@ -32,6 +32,7 @@ int yukino_wifi_runtime_scan(struct lk_wifi_probe *);
 int yukino_wifi_runtime_join(struct lk_wifi_probe *,const struct lk_wifi_join *,const struct lk_wifi_bss *);
 void yukino_wifi_runtime_disconnect(void);
 int yukino_wifi_runtime_output(const void *,unsigned);
+void yukino_wifi_runtime_data_counts(unsigned *,unsigned *);
 int yukino_wifi_network_join_request(struct lk_wifi_join *,struct lk_wifi_bss *);
 int yukino_wifi_network_disconnect_request(void);
 int yukino_wifi_network_transmit(void *,unsigned,unsigned *);
