@@ -241,6 +241,7 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     }
     lk_u64 tail = LK_XNU_METADATA_SIZE + ((payload.ramdisk_size + LK_XNU_PAGE_SIZE - 1) & ~(LK_XNU_PAGE_SIZE - 1));
     if(!env || !env->actual_ram){blocked(boot,LK_XNU_HANDOFF_MISSING,"Hardware RAM size unavailable");return;}
+    if(!env->random_seed){blocked(boot,LK_XNU_HANDOFF_MISSING,"XNU hardware random seed unavailable");return;}
     lk_u64 dram_base=map->banks[0].base;
     for(lk_u32 i=1;i<map->bank_count;++i)if(map->banks[i].base<dram_base)dram_base=map->banks[i].base;
     if(env->actual_ram>~(lk_u64)0-dram_base){blocked(boot,LK_XNU_INVALID,"Hardware RAM size overflow");return;}

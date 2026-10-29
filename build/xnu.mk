@@ -30,6 +30,7 @@ XNU_COMMON_SOURCES := \
     application/entropy/seed.c \
     application/entropy/secure_provider.c \
     application/arch/arm64/smccc.S \
+    application/include/lk/arm64_el2.h \
     application/xnu/kernel_console.c \
     application/include/lk/xnu_console.h \
     application/xnu/kernel_sample.c \

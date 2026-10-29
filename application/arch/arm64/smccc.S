@@ -14,7 +14,10 @@ SYMBOL:
     cbz x2, 1f
     mrs x3, CurrentEL
     cmp x3, #4
+    b.eq 3f
+    cmp x3, #8
     b.ne 1f
+3:
     stp x19, x30, [sp, #-16]!
     mov x19, x2
     mov w0, w0
@@ -54,7 +57,10 @@ SMC64_SYMBOL:
     tbz w0, #30, 2f
     mrs x5, CurrentEL
     cmp x5, #4
+    b.eq 4f
+    cmp x5, #8
     b.ne 2f
+4:
     stp x19, x30, [sp, #-16]!
     mov x19, x4
     mov w0, w0

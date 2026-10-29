@@ -270,9 +270,11 @@ irq-smoke:
 rng-smoke:
 	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none XNU_BUNDLE= LK_IRQ_TEST=0 LK_RNG_TEST=1 \
 		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
-		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin
+		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin \
+		out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-el2-firmware.bin
 	python3 build/secure-rng-smoke.py out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng.bin \
 		--firmware out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-firmware.bin \
+		--el2-firmware out/qemu-virt/$(TOOLCHAIN)-rng-test$(DEBUG_SUFFIX)/secure-rng-el2-firmware.bin \
 		--output out/tests/rng/$(TOOLCHAIN)$(DEBUG_SUFFIX)
 
 toolchain:
@@ -379,6 +381,16 @@ $(OUT)/secure-rng-firmware.elf: $(OUT)/build/tests/secure_rng_firmware.S.o | too
 	$(LINKER) -Ttext=0 --entry=rng_fixture_reset --no-undefined --fatal-warnings $< -o $@
 
 $(OUT)/secure-rng-firmware.bin: $(OUT)/secure-rng-firmware.elf | toolchain
+	$(OBJCOPY) -O binary $< $@
+
+$(OUT)/secure-rng-el2-firmware.o: build/tests/secure_rng_firmware.S build/lk.mk | toolchain
+	@mkdir -p $(@D)
+	$(COMPILER) $(CFLAGS) -DLK_TEST_RNG_EL2 -c $< -o $@
+
+$(OUT)/secure-rng-el2-firmware.elf: $(OUT)/secure-rng-el2-firmware.o | toolchain
+	$(LINKER) -Ttext=0 --entry=rng_fixture_reset --no-undefined --fatal-warnings $< -o $@
+
+$(OUT)/secure-rng-el2-firmware.bin: $(OUT)/secure-rng-el2-firmware.elf | toolchain
 	$(OBJCOPY) -O binary $< $@
 
 check: all

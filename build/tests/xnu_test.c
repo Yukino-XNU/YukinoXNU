@@ -136,7 +136,16 @@ static void loading(void)
     map = (struct lk_memory_map){.banks = {{(lk_uptr)arena, extent}}, .bank_count = 1,
         .reserved = {{(lk_uptr)source, 1024}}, .reserved_count = 1};
     assert(!lk_memory_finalize(&map));
-    const struct lk_xnu_environment env = {.actual_ram = extent};
+    struct lk_xnu_environment env = {.actual_ram = extent};
+    copy=map;
+    memset(arena,0xcc,LK_XNU_PAGE_SIZE);
+    lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)source, 1024}, &env, &boot);
+    assert(boot.status==LK_XNU_HANDOFF_MISSING && !boot.ready && !boot.entry && !boot.adt);
+    assert(boot.unavailable && strstr(boot.unavailable,"random seed"));
+    assert(!memcmp(&copy,&map,sizeof(map)));
+    for(unsigned i=0;i<LK_XNU_PAGE_SIZE;++i)assert(arena[i]==0xcc);
+    const unsigned char seed[64]={1}; /* host boot-contract fixture, not entropy */
+    env.random_seed=seed;
     lk_xnu_prepare(&map, (struct lk_memory_range){(lk_uptr)source, 1024}, &env, &boot);
     {
         const void *value;lk_u32 length;lk_u64 timeout;

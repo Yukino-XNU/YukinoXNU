@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--firmware", type=Path, required=True)
+    parser.add_argument("--el2-firmware", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
@@ -24,19 +25,18 @@ def main():
         env["LD_LIBRARY_PATH"] = str(local.parent.parent / "lib/x86_64-linux-gnu") + ":" + env.get("LD_LIBRARY_PATH", "")
     args.output.mkdir(parents=True, exist_ok=True)
     report = {"passed": False, "hardware_tested": False, "entropy_verified": False,
-              "scope": "SMC32/64 ABI, argument/register preservation, deterministic protocol failures and EL2 refusal",
+              "scope": "NS-EL1/EL2 SMC32/64 ABI, seed transport, register preservation and deterministic protocol failures",
               "image_sha256": hashlib.sha256(args.image.read_bytes()).hexdigest(), "cases": []}
     try:
-        for secure in (True, False):
-            label = "ns-el1" if secure else "el2-refusal"
-            cmd = [qemu, "-machine", "virt,gic-version=3,virtualization=on" + (",secure=on" if secure else ""),
+        for level, firmware in ((1, args.firmware), (2, args.el2_firmware)):
+            label = f"ns-el{level}"
+            cmd = [qemu, "-machine", "virt,gic-version=3,virtualization=on,secure=on",
                    "-cpu", "cortex-a57", "-m", "128M", "-display", "none", "-monitor", "none",
                    "-serial", "stdio", "-nic", "none", "-no-reboot"]
-            cmd += (["-bios", str(args.firmware.resolve()), "-device",
-                     f"loader,file={args.image.resolve()},addr=0x40200000,force-raw=on"] if secure else
-                    ["-kernel", str(args.image.resolve())])
+            cmd += ["-bios", str(firmware.resolve()), "-device",
+                    f"loader,file={args.image.resolve()},addr=0x40200000,force-raw=on"]
             output = bytearray()
-            marker = b"SMC32 fixture PASS" if secure else b"SMC32/64 fixture EL2 refused"
+            marker = b"SMC32 fixture PASS"
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
                 try:
                     deadline = time.monotonic() + 10
@@ -47,9 +47,12 @@ def main():
                             output.extend(os.read(proc.stdout.fileno(), 4096))
                         if b"FAILED" in output or b"YukinoXNU: exception" in output or len(output) > 65536:
                             raise ValueError(f"{label}: unexpected failure")
-                    if secure and b"SMC64 fixture PASS" not in output:
-                        raise ValueError("SMC64 fixture result missing")
-                    report["cases"].append({"label": label, "passed": True})
+                    if (b"SMC64 fixture PASS" not in output or
+                            b"firmware seed transport PASS" not in output or
+                            f"SMC fixture NS-EL{level}\r\n".encode() not in output):
+                        raise ValueError(f"{label}: ABI/seed result or entry level missing")
+                    report["cases"].append({"label": label, "passed": True,
+                        "firmware_sha256": hashlib.sha256(firmware.read_bytes()).hexdigest()})
                     print(label + ": PASS (transport only)", flush=True)
                 finally:
                     proc.terminate()

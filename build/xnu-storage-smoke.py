@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('image', type=Path)
-    p.add_argument('--firmware', type=Path, help='EL3 fixture; omit for QEMU native HVC PSCI/RNDRRS')
+    p.add_argument('--firmware', type=Path, help='EL3 fixture; omit for QEMU native PSCI/RNDRRS')
+    p.add_argument('--entry-el', type=int, choices=(1,2), default=1,
+                   help='native QEMU EL1/HVC or cold EL2/SMC handoff (without --firmware)')
     p.add_argument('--cpus', type=int, choices=range(1, 17), default=1)
     p.add_argument('--ram', choices=('512M', '12G', '16G'))
     p.add_argument('--disk', type=Path, required=True)
@@ -35,6 +37,8 @@ def main():
     p.add_argument('--gdb', action='store_true', help='local Unix GDB socket for guest CPU/stack inspection')
     p.add_argument('--panic-hold', type=int, default=0, help='keep a failed guest available to GDB for up to 300 seconds')
     args = p.parse_args()
+    if args.firmware and args.entry_el!=1:
+        p.error('--entry-el=2 requires the native QEMU PSCI fixture')
     if args.snapshot and args.read_only:
         p.error('--snapshot and --read-only are mutually exclusive')
     if not 0<=args.panic_hold<=300 or (args.panic_hold and not args.gdb):
@@ -61,8 +65,10 @@ def main():
               'input_disk_modified': False, 'working_disk': str(disk), 'read_only': args.read_only,
               'temporary_snapshot': args.snapshot,
               'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest(),
-              'requested_cpus': args.cpus, 'ram': args.ram or ('16G' if args.high_ram else '512M')}
-    command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization='+('on,secure=on' if args.firmware else 'off'), '-cpu', 'max',
+              'requested_cpus': args.cpus, 'entry_el': args.entry_el,
+              'ram': args.ram or ('16G' if args.high_ram else '512M')}
+    virtualization='on,secure=on' if args.firmware else 'on' if args.entry_el==2 else 'off'
+    command = [str(qemu), '-machine', 'virt,gic-version=3,virtualization='+virtualization, '-cpu', 'max',
                '-m', report['ram'], '-smp', str(args.cpus), '-display', 'none', '-monitor', 'none',
                '-serial', 'stdio', '-nic', 'none', '-no-reboot',
                '-global', 'virtio-mmio.force-legacy=false',
@@ -160,6 +166,11 @@ def main():
             report['framebuffer_captures'] = captures
             report['smp_online_verified'] = f'XNU SMP online={args.cpus}/{args.cpus}'.encode() in output
             report['scheduler_all_cpus_verified'] = f'XNU scheduler visited={args.cpus}/{args.cpus}'.encode() in output
+            report['entry_el_verified']=f'real-kernel probe EL{args.entry_el}\r\n'.encode() in output
+            report['poisoned_el2_fixture']=b'cold EL2 fixture: poisoned virtual identity/timer/GIC' in output
+            if not report['entry_el_verified'] or (args.entry_el==2 and args.cpus>1 and
+                                                  not report['poisoned_el2_fixture']):
+                raise ValueError('entry EL/EL2 regression fixture mismatch; see kernel.log')
             ram = re.search(rb'RAM usable=(\d+) MiB span=(\d+) MiB ranges=(\d+)', output)
             if ram:
                 report['usable_ram_mib'], report['ram_span_mib'], report['usable_ranges'] = map(int, ram.groups())

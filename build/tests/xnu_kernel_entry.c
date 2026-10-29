@@ -77,6 +77,7 @@ static struct lk_memu menu;
 static int high_ram_fixture;
 static lk_u64 fixture_ram_size;
 static int map_collision_fixture;
+static int fixture_psci_method;
 static int model(const struct lk_fdt_event *e, void *unused)
 {
     (void)unused;
@@ -116,7 +117,7 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
     profile->trace_io = trace_io;
 #endif
 #ifdef LK_XNU_SMP_TEST
-    profile->single_cpu=0;profile->psci_method=LK_PSCI_HVC;profile->sparse_memory=1;
+    profile->single_cpu=0;profile->psci_method=fixture_psci_method;profile->sparse_memory=1;
     profile->describe=firmware_tree;
 #endif
 }
@@ -125,11 +126,29 @@ static _Noreturn void blocked(const char *reason)
     lk_puts("YukinoXNU: real-kernel probe blocked: "); lk_puts(reason); lk_puts("\n");
     for (;;) __asm__ volatile("wfe");
 }
+static void enter_test_kernel(void *context)
+{
+#ifdef LK_XNU_SMP_TEST
+    lk_u64 level;
+    __asm__ volatile("mrs %0,CurrentEL":"=r"(level));
+    if(level==8){
+        /* Poison test-only inherited EL2 state. Actual native EL1 identity,
+         * timer IRQs and SMP must still work after the production handoff. */
+        lk_puts("YukinoXNU: cold EL2 fixture: poisoned virtual identity/timer/GIC\n");
+        lk_u64 wrong=0x55, offset=0x123000;
+        __asm__ volatile("msr vmpidr_el2,%0\n\tmsr vpidr_el2,xzr\n\t"
+            "msr cntvoff_el2,%1\n\tmsr cnthctl_el2,xzr\n\t"
+            "msr S3_4_C12_C9_5,xzr\n\tisb"::"r"(wrong),"r"(offset):"memory");
+    }
+#endif
+    lk_xnu_enter(context);
+}
 _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk_u64 sctlr)
 {
     (void)x1; (void)x2; (void)x3;
     lk_log_init();
     lk_puts("YukinoXNU: real-kernel probe EL"); lk_putdec(el); lk_puts("\n");
+    fixture_psci_method=el==2 ? LK_PSCI_SMC:LK_PSCI_HVC;
     if (sctlr & 5) blocked("entry MMU/cache state");
     lk_cpu_enable_icache(el);
     struct lk_fdt fdt; lk_u64 begin = 0, end = 0;
@@ -186,7 +205,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (lk_secure_rng_configure(&rng)) blocked("firmware fixture configuration");
 #endif
 #ifdef LK_XNU_SMP_TEST
-    config.count=8;config.conduit=LK_PSCI_HVC;
+    config.count=8;
     for(unsigned i=0;i<8;++i)config.affinity[i]=i;
 #endif
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
@@ -225,7 +244,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     lk_puts("YukinoXNU: real XNU prepared before menu\n");
     static struct lk_memu_entry item;
     item = (struct lk_memu_entry){.name = "Real XNU (QEMU probe only)",
-        .boot = lk_xnu_enter, .context = &kernel};
+        .boot = enter_test_kernel, .context = &kernel};
     if (lk_memu_open(&menu, &item, 1)) blocked("menu");
     lk_memu_run(&menu);
 }

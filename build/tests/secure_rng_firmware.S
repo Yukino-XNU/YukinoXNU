@@ -36,11 +36,16 @@ rng_fixture_reset:
     msr cntvoff_el2, xzr
     ldr x0, =0x30d00800
     msr sctlr_el1, x0
+    msr sctlr_el2, x0
     mov x0, #0x405
     msr scr_el3, x0
     ldr x0, =0x40200000
     msr elr_el3, x0
-    mov x0, #0x3c5
+#ifdef LK_TEST_RNG_EL2
+    mov x0, #0x3c9 /* NS EL2h: no resident hypervisor, like nogz. */
+#else
+    mov x0, #0x3c5 /* NS EL1h: resident firmware path. */
+#endif
     msr spsr_el3, x0
     ldr x0, =0x40000000
     isb
