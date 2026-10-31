@@ -41,5 +41,17 @@ int main(void)
     map.reserved[2]=(struct lk_memory_range){0x140000000,0x2000000};
     assert(!lk_xnu_trace_build(data,&cfg,&map,kernel,0x142000000));
     assert(lk_read_le64(data+16)==0x142000000);
+    /* A framebuffer in the overall RAM aperture needs no additional mapping
+     * for physical-only entry tracing. It still may not alias live code/data. */
+    kernel=(struct lk_memory_range){0x5d000000,0x2000000};
+    map.reserved[2]=kernel;
+    assert(lk_xnu_trace_build(data,&cfg,&map,kernel,0x5d004000));
+    cfg.physical_only=1;
+    kernel.size=0x100000;
+    assert(!lk_xnu_trace_build(data,&cfg,&map,kernel,0x5d004000));
+    assert(lk_read_le64(data+24)==LK_XNU_TRACE_PHYSICAL && !lk_read_le64(data+32));
+    kernel.size=0x2000000; /* Actual allocation overlap remains forbidden. */
+    assert(lk_xnu_trace_build(data,&cfg,&map,kernel,0x5d004000));
+    for(unsigned i=0;i<sizeof(data);++i)assert(!data[i]);
     puts("XNU trace: bounds, ownership, mapping overlap, fail clearing and >4GiB stack passed");
 }

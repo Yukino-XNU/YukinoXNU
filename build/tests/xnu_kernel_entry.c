@@ -19,6 +19,8 @@ static void __attribute__((unused)) trace_callback(lk_u64 stage, lk_u64 esr, lk_
     }
     lk_puts("YukinoXNU: trace-stage="); lk_puthex(stage);
     if (stage == 0xff) {
+        lk_u64 level;__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
+        lk_puts(" EL=");lk_putdec(level>>2);
         lk_puts(" ESR="); lk_puthex(esr); lk_puts(" ELR="); lk_puthex(elr);
         lk_puts(" FAR="); lk_puthex(far);
     }
@@ -78,6 +80,9 @@ static int high_ram_fixture;
 static lk_u64 fixture_ram_size;
 static int map_collision_fixture;
 static int fixture_psci_method;
+static int entry_fault_fixture;
+static void __attribute__((noinline,noreturn)) entry_fault_instruction(void)
+{__asm__ volatile(".inst 0");for(;;)__asm__ volatile("wfe");}
 static int model(const struct lk_fdt_event *e, void *unused)
 {
     (void)unused;
@@ -118,7 +123,7 @@ void __wrap_lk_platform_xnu_profile(struct lk_xnu_profile *profile)
 #endif
 #ifdef LK_XNU_SMP_TEST
     profile->single_cpu=0;profile->psci_method=fixture_psci_method;profile->sparse_memory=1;
-    profile->describe=firmware_tree;
+    profile->describe=firmware_tree;profile->trace_io=trace_io;
 #endif
 }
 static _Noreturn void blocked(const char *reason)
@@ -128,6 +133,7 @@ static _Noreturn void blocked(const char *reason)
 }
 static void enter_test_kernel(void *context)
 {
+    if(entry_fault_fixture)((struct lk_xnu_boot *)context)->entry=(lk_uptr)entry_fault_instruction;
 #ifdef LK_XNU_SMP_TEST
     lk_u64 level;
     __asm__ volatile("mrs %0,CurrentEL":"=r"(level));
@@ -139,6 +145,24 @@ static void enter_test_kernel(void *context)
         __asm__ volatile("msr vmpidr_el2,%0\n\tmsr vpidr_el2,xzr\n\t"
             "msr cntvoff_el2,%1\n\tmsr cnthctl_el2,xzr\n\t"
             "msr S3_4_C12_C9_5,xzr\n\tisb"::"r"(wrong),"r"(offset):"memory");
+        lk_u64 mmfr0,mmfr1;
+        __asm__ volatile("mrs %0,id_aa64mmfr0_el1\n\tmrs %1,id_aa64mmfr1_el1"
+                         :"=r"(mmfr0),"=r"(mmfr1));
+        if((mmfr0>>56)&15){
+            lk_u64 reads=1ULL<<26,writes=(1ULL<<29)|(1ULL<<38),debug=1ULL<<9,insn=1ULL<<51;
+            __asm__ volatile("msr S3_4_C1_C1_4,%0\n\tmsr S3_4_C1_C1_5,%1\n\t"
+                "msr S3_4_C3_C1_5,%2\n\tmsr S3_4_C1_C1_6,%3\n\tisb"
+                ::"r"(reads),"r"(writes),"r"(debug),"r"(insn):"memory");
+            lk_u64 check;
+            __asm__ volatile("mrs %0,S3_4_C1_C1_5":"=r"(check));
+            if(check!=writes)blocked("FGT trap fixture readback");
+            lk_puts("YukinoXNU: EL2 FGT traps poisoned (VBAR/SCTLR/MPIDR/OSLAR/ERET)\n");
+        }
+        if((mmfr1>>40)&15){
+            lk_u64 trap=1ULL<<6;
+            __asm__ volatile("msr S3_4_C1_C2_2,%0\n\tisb"::"r"(trap):"memory");
+            lk_puts("YukinoXNU: EL2 HCX interrupt trap poisoned\n");
+        }
     }
 #endif
     lk_xnu_enter(context);
@@ -153,6 +177,14 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     lk_cpu_enable_icache(el);
     struct lk_fdt fdt; lk_u64 begin = 0, end = 0;
     if (lk_fdt_open((void *)(lk_uptr)x0, LK_FDT_MAX_SIZE, &fdt)) blocked("FDT");
+    const unsigned char *option;lk_u32 option_size;
+    static const char fault_option[]="xnu-entry-fault";
+    if(!lk_fdt_chosen_property(&fdt,"bootargs",&option,&option_size) &&
+       option_size==sizeof(fault_option)){
+        entry_fault_fixture=1;
+        for(unsigned i=0;i<sizeof(fault_option);++i)
+            if(option[i]!=(unsigned char)fault_option[i])entry_fault_fixture=0;
+    }
     if (lk_fdt_visit(&fdt, model, 0)) blocked("test model");
     int a = lk_fdt_chosen_u64(&fdt, "linux,initrd-start", &begin);
     int b = lk_fdt_chosen_u64(&fdt, "linux,initrd-end", &end);
@@ -184,7 +216,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
         lk_puts("YukinoXNU: QEMU high-RAM fixture, XNU window above 4 GiB\n");
 #endif
     }
-#ifdef LK_DIAGNOSTIC_RNG
+#if defined(LK_DIAGNOSTIC_RNG) || defined(LK_XNU_SMP_TEST)
     map.reserved[map.reserved_count++] = (struct lk_memory_range){0x5e000000, 4096};
 #endif
     if (end > begin) map.reserved[map.reserved_count++] = (struct lk_memory_range){begin, end - begin};
@@ -211,7 +243,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
     if (lk_smp_start(&config, &smp)) blocked("PSCI initialization");
     unsigned char seed[LK_ENTROPY_SEED_SIZE];
     if (lk_entropy_seed(seed)) blocked("hardware entropy unavailable");
-#ifdef LK_DIAGNOSTIC_RNG
+#if defined(LK_DIAGNOSTIC_RNG) || defined(LK_XNU_SMP_TEST)
     const struct lk_xnu_trace_config trace = {.callback = (lk_uptr)trace_callback,
         .code = {(lk_uptr)__image_start, (lk_uptr)__core_end - (lk_uptr)__image_start},
         .framebuffer = {0x5e000000, 4096}};
@@ -225,7 +257,7 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3, lk_u64 el, lk
         .display_dpi=446,
 #endif
         .tree = &fdt, .boot_affinity = lk_xnu_arch_affinity(), .smp = &smp,
-#ifdef LK_DIAGNOSTIC_RNG
+#if defined(LK_DIAGNOSTIC_RNG) || defined(LK_XNU_SMP_TEST)
         .trace = &trace,
 #endif
     };

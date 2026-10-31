@@ -8,12 +8,15 @@
 #define LK_XNU_TRACE_MAX 4
 #define LK_XNU_TRACE_HEADER 40
 #define LK_XNU_TRACE_SIZE 104
+/* Physical callbacks only, retired before any MMU-enabled instruction. */
+#define LK_XNU_TRACE_PHYSICAL 2
 
 #ifndef __ASSEMBLER__
 #include <lk/memory_map.h>
 struct lk_xnu_trace_config {
     lk_u64 callback;
     struct lk_memory_range code, framebuffer, io;
+    int physical_only;
 };
 /* The callback must be freestanding, general-register-only, position independent
  * and confined to code/framebuffer/io. No FDT, allocator or persistent sink. */

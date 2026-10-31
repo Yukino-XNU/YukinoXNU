@@ -13,7 +13,8 @@ int lk_xnu_trace_build(void *output, const struct lk_xnu_trace_config *c,
     if (!output) return -1;
     unsigned char data[LK_XNU_TRACE_SIZE] = {0};
     memset(output, 0, sizeof(data));
-    if (!c || !map || !c->callback || (c->callback & 3) || (stack & 15) || stack < 16384 ||
+    if (!c || !map || c->physical_only<0 || c->physical_only>1 ||
+        !c->callback || (c->callback & 3) || (stack & 15) || stack < 16384 ||
         map->bank_count > LK_MEMORY_MAX_BANKS || map->reserved_count > LK_MEMORY_MAX_RESERVED ||
         !kernel.size || kernel.size > ~(lk_u64)0 - kernel.base ||
         !lk_memory_range_contains(&c->code, &(struct lk_memory_range){c->callback, 4}) ||
@@ -28,7 +29,10 @@ int lk_xnu_trace_build(void *output, const struct lk_xnu_trace_config *c,
         blocks[n] = ranges[n].base & ~(LK_XNU_TRACE_BLOCK - 1ULL);
         struct lk_memory_range block = {blocks[n], LK_XNU_TRACE_BLOCK};
         if (!ranges[n].base || !lk_memory_range_contains(&block, &ranges[n]) ||
-            (blocks[n] < kernel.base + kernel.size && kernel.base < blocks[n] + LK_XNU_TRACE_BLOCK)) return -1;
+            (!c->physical_only && blocks[n] < kernel.base + kernel.size &&
+             kernel.base < blocks[n] + LK_XNU_TRACE_BLOCK) ||
+            (c->physical_only && ranges[n].base < kernel.base + kernel.size &&
+             kernel.base < ranges[n].base + ranges[n].size)) return -1;
         for (unsigned i = 0; i < n; ++i) if (blocks[i] == blocks[n]) return -1;
         if (n < 2) {
             int ram = 0, reserved = 0;
@@ -43,6 +47,7 @@ int lk_xnu_trace_build(void *output, const struct lk_xnu_trace_config *c,
     }
     put64(data, LK_XNU_TRACE_MAGIC); put64(data + 8, c->callback);
     put64(data + 16, stack); put64(data + 32, 3);
+    if(c->physical_only){put64(data+24,LK_XNU_TRACE_PHYSICAL);put64(data+32,0);}
     memcpy(output, data, sizeof(data));
     return 0;
 }

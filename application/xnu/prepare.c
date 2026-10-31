@@ -292,14 +292,15 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
     }
-    /* Sparse RAM apertures can contain the reserved display in their physical
-     * span. Keep bootstrap identity-TTE collision checks intact; the native
-     * vc console takes over after arm_vm_init without a retained LK capsule. */
-    if (env->trace && !profile.sparse_memory) {
+    /* Sparse apertures can span the display reservation. Diagnose the physical
+     * entry without adding identity TTEs inside that RAM aperture; these
+     * callbacks retire before XNU enables its MMU. */
+    if (env->trace) {
         struct lk_xnu_trace_config trace = *env->trace;
+        trace.physical_only=profile.sparse_memory;
         if (!profile.trace_io || profile.trace_io(env->tree, &trace.io) ||
             lk_xnu_trace_build((void *)(lk_uptr)(boot->args + LK_XNU_TRACE_OFFSET), &trace, map,
-                (struct lk_memory_range){base, window}, boot->stack_top)) {
+                (struct lk_memory_range){base, trace.physical_only ? boot->allocation_size:window}, boot->stack_top)) {
             blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU early trace resources refused"); return;
         }
     }

@@ -21,6 +21,8 @@ def main():
     p.add_argument('--firmware', type=Path, help='EL3 fixture; omit for QEMU native PSCI/RNDRRS')
     p.add_argument('--entry-el', type=int, choices=(1,2), default=1,
                    help='native QEMU EL1/HVC or cold EL2/SMC handoff (without --firmware)')
+    p.add_argument('--entry-fault', action='store_true',
+                   help='test-only invalid EL1 instruction, verify physical fault reporting without booting XNU')
     p.add_argument('--cpus', type=int, choices=range(1, 17), default=1)
     p.add_argument('--ram', choices=('512M', '12G', '16G'))
     p.add_argument('--disk', type=Path, required=True)
@@ -39,6 +41,8 @@ def main():
     args = p.parse_args()
     if args.firmware and args.entry_el!=1:
         p.error('--entry-el=2 requires the native QEMU PSCI fixture')
+    if args.entry_fault and (args.cpus!=8 or args.observe or args.expect_write or args.expect_system_action):
+        p.error('--entry-fault requires the eight-CPU fixture and no userland/action expectations')
     if args.snapshot and args.read_only:
         p.error('--snapshot and --read-only are mutually exclusive')
     if not 0<=args.panic_hold<=300 or (args.panic_hold and not args.gdb):
@@ -81,6 +85,8 @@ def main():
                     f'loader,file={args.image.resolve()},addr=0x40200000,force-raw=on']
     else:
         command += ['-kernel', str(args.image.resolve())]
+    if args.entry_fault:
+        command += ['-append','xnu-entry-fault']
     qmp_path=args.output.resolve()/'qmp.sock'
     if args.gdb:
         gdb_path=args.output.resolve()/'gdb.sock'
@@ -91,6 +97,7 @@ def main():
         command += ['-qmp',f'unix:{qmp_path},server=on,wait=off']
     output = bytearray()
     beats = []
+    fault_pattern=rb'trace-stage=0x00000000000000ff EL=1 ESR=(0x[0-9a-f]+) ELR=(0x[0-9a-f]+) FAR=(0x[0-9a-f]+)\r+\n'
     with (args.output/'kernel.log').open('wb') as log, subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
         try:
@@ -146,6 +153,8 @@ def main():
                     break
                 if len(beats)>=2 and not args.observe:
                     break
+                if args.entry_fault and re.search(fault_pattern,output):
+                    break
             report['native_block_root_mounted'] = b'BSD root: yukino0' in output and b'hfs: mounted YukinoRoot' in output
             report['apple_dyld_started'] = b'hello from launchd.1' in output
             report['apple_launchd_started'] = (b'com.apple.xpc.launchd|' in output and
@@ -174,11 +183,23 @@ def main():
             ram = re.search(rb'RAM usable=(\d+) MiB span=(\d+) MiB ranges=(\d+)', output)
             if ram:
                 report['usable_ram_mib'], report['ram_span_mib'], report['usable_ranges'] = map(int, ram.groups())
-            if args.cpus>1 and args.ram in ('12G','16G'):
+            if not args.entry_fault and args.cpus>1 and args.ram in ('12G','16G'):
                 capacity = int(args.ram[:-1])*1024
                 if not ram or not capacity-512 < report['usable_ram_mib'] <= report['ram_span_mib'] <= capacity:
                     raise ValueError('full RAM/capacity clamp checks failed; see kernel.log')
-            if args.expect_system_action:
+            if args.entry_fault:
+                fault=re.search(fault_pattern,output)
+                entry=re.search(rb'XNU entry=(0x[0-9a-f]+)',output)
+                report['el1_fault_report_verified']=(
+                    fault is not None and entry is not None and
+                    int(fault[1],16)>>26==0 and int(fault[2],16)==int(entry[1],16) and
+                    not report['kernel_panicked'] and not report['guest_rebooted'] and
+                    b'Darwin Kernel Version' not in output)
+                if not report['el1_fault_report_verified']:
+                    raise ValueError('invalid EL1 instruction was not reported; see kernel.log')
+                report['passed']=True
+                print('Physical EL1 fault report passed; XNU/userland deliberately not started')
+            elif args.expect_system_action:
                 if proc.poll() is not None and wire is not None:
                     while True:
                         line=wire.readline()

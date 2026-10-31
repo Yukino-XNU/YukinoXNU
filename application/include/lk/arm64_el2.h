@@ -18,6 +18,32 @@
     mov \tmp, #0x33ff /* Architectural RES1 bits; FP/SIMD traps clear. */
     msr cptr_el2, \tmp
     msr mdcr_el2, xzr
+    msr hstr_el2, xzr
+    /* ARMv9 cold reset does not promise zero FGT/HCX trap controls. XNU
+     * programs EL1 debug, translation and timer state directly; there is no
+     * resident EL2 handler to emulate an inherited trap. Optional registers
+     * are accessed only after their architectural feature check. */
+    mrs \features, id_aa64mmfr1_el1
+    ubfx \features, \features, #40, #4 /* HCX */
+    cbz \features, .Llk_no_hcx\@
+    msr S3_4_C1_C2_2, xzr /* HCRX_EL2: no inherited TALLINT/FnXS. */
+.Llk_no_hcx\@:
+    mrs \features, id_aa64mmfr0_el1
+    ubfx \features, \features, #56, #4 /* FGT */
+    cbz \features, .Llk_no_fgt\@
+    msr S3_4_C1_C1_4, xzr /* HFGRTR_EL2 */
+    msr S3_4_C1_C1_5, xzr /* HFGWTR_EL2 */
+    msr S3_4_C1_C1_6, xzr /* HFGITR_EL2 */
+    msr S3_4_C3_C1_4, xzr /* HDFGRTR_EL2 */
+    msr S3_4_C3_C1_5, xzr /* HDFGWTR_EL2 */
+    /* Negative-polarity SPE/BRBE/SME controls stay disabled: this XNU
+     * profile uses none of those extensions. Core EL1 traps are all clear. */
+    mrs \features, id_aa64pfr0_el1
+    ubfx \features, \features, #44, #4 /* AMU */
+    cbz \features, .Llk_no_fgt\@
+    msr S3_4_C3_C1_6, xzr /* HAFGRTR_EL2 */
+.Llk_no_fgt\@:
+    isb
     /* EL1 reads the virtual identity registers even with stage 2 disabled. */
     mrs \tmp, midr_el1
     msr vpidr_el2, \tmp
@@ -34,6 +60,8 @@
     orr \tmp, \tmp, #8
     msr S3_4_C12_C9_5, \tmp
     isb
+    mrs \tmp, S3_4_C12_C9_5
+    tbz \tmp, #0, .Llk_no_gic\@ /* EL3 may deny SRE; do not UNDEF on ICH. */
     msr S3_4_C12_C11_0, xzr /* ICH_HCR_EL2: physical GIC, no virtual IRQs. */
 .Llk_no_gic\@:
     isb

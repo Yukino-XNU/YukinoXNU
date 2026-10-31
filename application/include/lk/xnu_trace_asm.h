@@ -37,15 +37,38 @@
     stp x30, x17, [sp, #224]
     mov x0, #\stage
     .if \stage == 255
+        mrs x1, CurrentEL
+        cmp x1, #8
+        b.eq 97f
         mrs x1, esr_el1
         mrs x2, elr_el1
         mrs x3, far_el1
+        b 96f
+97:     mrs x1, esr_el2
+        mrs x2, elr_el2
+        mrs x3, far_el2
+96:
+    .elseif \stage >= 0xe0 && \stage <= 0xe3
+        mrs x1, CurrentEL
+        cmp x1, #8
+        b.eq 97f
+        mrs x2, sctlr_el1
+        mrs x3, mpidr_el1
+        b 96f
+97:     mrs x2, sctlr_el2
+        mrs x3, hcr_el2
+96:
     .else
         mov x1, xzr
         mov x2, xzr
         mov x3, xzr
     .endif
     ldr x16, [x20, #(LK_XNU_TRACE_OFFSET+8)]
+    .if \stage == 255
+        /* A fault in the screen sink must halt, not recursively call it. */
+        str xzr, [x20, #(LK_XNU_TRACE_OFFSET+8)]
+        dsb sy
+    .endif
     cbz x16, 98f
     blr x16
 98:
@@ -66,7 +89,7 @@
     ldp x30, x17, [sp, #224]
     mov sp, x17
 99:
-.endmacro
+.endm
 
 /* Add only empty slots in the EXISTING V=P L2 table. Creating another table
  * for the same L1 index would silently replace the kernel's RAM mapping.
@@ -78,6 +101,9 @@
     MOV64 x6, LK_XNU_TRACE_MAGIC
     cmp x5, x6
     b.ne Lyukino_map_done
+    ldr x5, [x4, #24]
+    cmp x5, #LK_XNU_TRACE_PHYSICAL
+    b.eq Lyukino_map_done
     ldr x5, [x4, #32]
     cbz x5, Lyukino_map_fail
     cmp x5, #LK_XNU_TRACE_MAX
@@ -119,4 +145,4 @@ Lyukino_map_fail:
     yukino_trace_mark 254
     str xzr, [x4, #8] /* Disable callbacks if identity mappings were refused. */
 Lyukino_map_done:
-.endmacro
+.endm
