@@ -89,6 +89,8 @@ def main():
         tests=OUT/'host-tests';tests.mkdir(exist_ok=True)
         run([javac,'-d',tests,SOURCE/'src/org/yukinoxnu/capture/Fdt.java',ROOT/'build/tests/AndroidCaptureFdtTest.java'],env)
         run([java,'-cp',tests,'org.yukinoxnu.capture.AndroidCaptureFdtTest'],env)
+        run([javac,'-d',tests,SOURCE/'src/org/yukinoxnu/capture/CapturePlan.java',ROOT/'build/tests/AndroidCapturePlanTest.java'],env)
+        run([java,'-cp',tests,'org.yukinoxnu.capture.AndroidCapturePlanTest'],env)
     resources=OUT/'resources.apk'
     run([sdk/'aapt2','link','--manifest',SOURCE/'AndroidManifest.xml','-I',android,'--java',generated,'-o',resources],env)
     sources=sorted((SOURCE/'src').rglob('*.java'))+sorted(generated.rglob('*.java'))
