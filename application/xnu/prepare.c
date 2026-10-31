@@ -292,17 +292,26 @@ void lk_xnu_prepare(struct lk_memory_map *map, struct lk_memory_range source,
     if (lk_xnu_build_args(&args_input, (void *)(lk_uptr)boot->args)) {
         blocked(boot, LK_XNU_INVALID, "XNU boot_args construction failed"); return;
     }
-    /* Sparse apertures can span the display reservation. Diagnose the physical
-     * entry without adding identity TTEs inside that RAM aperture; these
-     * callbacks retire before XNU enables its MMU. */
+    /* Sparse RAM already maps scanout. Reuse only that exact existing WB
+     * identity block; never replace a RAM TTE with display/Device attributes.
+     * If code/MMIO overlap the aperture, retain physical-only diagnostics. */
     if (env->trace) {
         struct lk_xnu_trace_config trace = *env->trace;
-        trace.physical_only=profile.sparse_memory;
-        if (!profile.trace_io || profile.trace_io(env->tree, &trace.io) ||
-            lk_xnu_trace_build((void *)(lk_uptr)(boot->args + LK_XNU_TRACE_OFFSET), &trace, map,
-                (struct lk_memory_range){base, trace.physical_only ? boot->allocation_size:window}, boot->stack_top)) {
+        trace.physical_only=0;
+        trace.framebuffer_ram=profile.sparse_memory;
+        trace.aperture=(struct lk_memory_range){base,window};
+        if (!profile.trace_io || profile.trace_io(env->tree, &trace.io)) {
             blocked(boot, LK_XNU_HANDOFF_MISSING, "XNU early trace resources refused"); return;
         }
+        void *sidecar=(void *)(lk_uptr)(boot->args+LK_XNU_TRACE_OFFSET);
+        int trace_status=lk_xnu_trace_build(sidecar,&trace,map,
+            (struct lk_memory_range){base,profile.sparse_memory ? boot->allocation_size:window},boot->stack_top);
+        if(trace_status && profile.sparse_memory){
+            trace.physical_only=1;trace.framebuffer_ram=0;
+            trace_status=lk_xnu_trace_build(sidecar,&trace,map,
+                (struct lk_memory_range){base,boot->allocation_size},boot->stack_top);
+        }
+        if(trace_status){blocked(boot,LK_XNU_HANDOFF_MISSING,"XNU early trace resources refused");return;}
     }
     if (profile.unavailable) { blocked(boot, LK_XNU_HANDOFF_MISSING, profile.unavailable); return; }
     if (!env->counter_frequency || !env->random_seed) {

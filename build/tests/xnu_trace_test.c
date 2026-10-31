@@ -53,5 +53,21 @@ int main(void)
     kernel.size=0x2000000; /* Actual allocation overlap remains forbidden. */
     assert(lk_xnu_trace_build(data,&cfg,&map,kernel,0x5d004000));
     for(unsigned i=0;i<sizeof(data);++i)assert(!data[i]);
+    cfg.physical_only=0;cfg.framebuffer_ram=1;
+    cfg.aperture=(struct lk_memory_range){0x42000000,0x1e000000};
+    kernel=(struct lk_memory_range){0x42000000,0x2000000};map.reserved[2]=kernel;
+    assert(!lk_xnu_trace_build(data,&cfg,&map,kernel,0x44000000));
+    assert(lk_read_le64(data+64)==3); /* Verify existing RAM framebuffer TTE. */
+    for(unsigned mode=0;mode<5;++mode){
+        struct lk_xnu_trace_config bad=cfg;
+        if(mode==0)bad.physical_only=1;
+        if(mode==1)bad.aperture.size=0x1000000;
+        if(mode==2)bad.aperture.base=0x40000000; /* Code would alias aperture. */
+        if(mode==3)bad.framebuffer.base=0x43000000; /* Actual allocation overlap. */
+        if(mode==4)bad.framebuffer_ram=2;
+        memset(data,0xaa,sizeof(data));
+        assert(lk_xnu_trace_build(data,&bad,&map,kernel,0x44000000));
+        for(unsigned i=0;i<sizeof(data);++i)assert(!data[i]);
+    }
     puts("XNU trace: bounds, ownership, mapping overlap, fail clearing and >4GiB stack passed");
 }

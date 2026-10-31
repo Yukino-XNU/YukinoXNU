@@ -58,6 +58,10 @@
 97:     mrs x2, sctlr_el2
         mrs x3, hcr_el2
 96:
+    .elseif \stage == 0x42
+        mrs x1, tcr_el1
+        mrs x2, ttbr0_el1
+        mrs x3, ttbr1_el1
     .else
         mov x1, xzr
         mov x2, xzr
@@ -113,7 +117,7 @@
     ldp x7, x8, [x6], #16
     tst x7, #(LK_XNU_TRACE_BLOCK-1)
     b.ne Lyukino_map_fail
-    cmp x8, #2
+    cmp x8, #3
     b.hi Lyukino_map_fail
     lsr x9, x7, #ARM_TT_L1_SHIFT
     and x9, x9, #(TTE_PGENTRIES-1)
@@ -126,6 +130,8 @@
     and x9, x9, #(TTE_PGENTRIES-1)
     add x10, x10, x9, lsl #TTE_SHIFT
     ldr x11, [x10]
+    cmp x8, #3
+    b.eq Lyukino_map_existing_ram
     tbnz x11, #0, Lyukino_map_fail
     MOV64 x12, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_NX | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITECOMB))
     cbz x8, 2f
@@ -136,6 +142,17 @@
 2:
     orr x12, x12, x7
     str x12, [x10]
+    b Lyukino_map_next
+Lyukino_map_existing_ram:
+    /* Only the separately owned framebuffer can request role 3. Equality
+     * includes PA, valid/block type, WB attributes, AF and RW permissions.
+     * A missing, redirected, executable-policy-modified or Device mapping
+     * is refused. No widening, alias of another PA or attribute replacement. */
+    MOV64 x12, ARM_TTE_BOOT_BLOCK
+    orr x12, x12, x7
+    cmp x11, x12
+    b.ne Lyukino_map_fail
+Lyukino_map_next:
     subs x5, x5, #1
     b.ne 1b
     mov x5, #1

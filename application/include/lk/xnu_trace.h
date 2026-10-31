@@ -17,6 +17,10 @@ struct lk_xnu_trace_config {
     lk_u64 callback;
     struct lk_memory_range code, framebuffer, io;
     int physical_only;
+    /* Sparse aperture: the framebuffer may reuse an exact existing RAM TTE.
+     * Never change that TTE's address, attributes or access permissions. */
+    int framebuffer_ram;
+    struct lk_memory_range aperture;
 };
 /* The callback must be freestanding, general-register-only, position independent
  * and confined to code/framebuffer/io. No FDT, allocator or persistent sink. */

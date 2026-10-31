@@ -44,6 +44,13 @@
     msr S3_4_C3_C1_6, xzr /* HAFGRTR_EL2 */
 .Llk_no_fgt\@:
     isb
+    /* An inherited Limited Ordering Region can constrain EL1 only once its
+     * MMU is active. Do not carry firmware's region policy into the OS. */
+    mrs \features, id_aa64mmfr1_el1
+    ubfx \features, \features, #16, #4 /* LO */
+    cbz \features, .Llk_no_lor\@
+    msr S3_0_C10_C4_3, xzr /* LORC_EL1 */
+.Llk_no_lor\@:
     /* EL1 reads the virtual identity registers even with stage 2 disabled. */
     mrs \tmp, midr_el1
     msr vpidr_el2, \tmp

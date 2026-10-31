@@ -54,7 +54,7 @@ static void xnu_early_trace(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
     line[sizeof("YukinoXNU: XNU early stage=")-1] = "0123456789abcdef"[(stage >> 4) & 15];
     line[sizeof("YukinoXNU: XNU early stage=")] = "0123456789abcdef"[stage & 15];
     lk_simplefb_puts(line, &framebuffer_console);
-    if ((stage >= 0xfb && stage <= 0xfd) || (stage >= 0xe0 && stage <= 0xe3)) {
+    if ((stage >= 0xfb && stage <= 0xfd) || (stage >= 0xe0 && stage <= 0xe3) || stage==0x42) {
         char values[] = "A=0000000000000000 B=0000000000000000 C=0000000000000000\n";
         trace_hex(values+2, esr); trace_hex(values+21, elr); trace_hex(values+40, far);
         lk_simplefb_puts(values, &framebuffer_console);
@@ -104,6 +104,25 @@ static lk_u32 console_frames;
 static void present_console(void *context)
 {
     (void)context;
+#if defined(__aarch64__) && defined(LK_XNU_BOOTSTRAP)
+    /* A sparse bootstrap framebuffer retains its original normal-WB mapping.
+     * LK itself enters M=C=0; only the temporary MMU-enabled XNU trace needs
+     * cache cleaning. Never change its TTE to an incompatible memory type. */
+    lk_u64 el,control,ctr;
+    __asm__ volatile("mrs %0,CurrentEL":"=r"(el));
+    if(el==4){
+        __asm__ volatile("mrs %0,sctlr_el1":"=r"(control));
+        if((control&5)==5){
+            __asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
+            lk_u64 line=4ULL<<((ctr>>16)&15);
+            lk_u64 begin=framebuffer_console.framebuffer.base;
+            lk_u64 end=begin+framebuffer_console.framebuffer.size;
+            for(lk_u64 p=begin&~(line-1);p<end;p+=line)
+                __asm__ volatile("dc cvac,%0"::"r"(p):"memory");
+            __asm__ volatile("dsb sy":::"memory");
+        }
+    }
+#endif
     if (!console_frames) lk_debug_event("display.first_frame.begin", lk_boot_status.stage);
     int status = lk_device_framebuffer_present();
     if (!status) {
