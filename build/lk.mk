@@ -39,6 +39,13 @@ ifeq ($(DIAGNOSTIC),ramoops-display)
 DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_DISPLAY
 endif
 endif
+LK_MEMU_MIUIX ?= 0
+ifeq ($(LK_MEMU_MIUIX),1)
+DIAGNOSTIC_FLAGS += -DLK_MEMU_MIUIX
+else ifneq ($(LK_MEMU_MIUIX),0)
+$(error LK_MEMU_MIUIX must be 0 or 1)
+endif
+
 LK_XNU_BOOTSTRAP ?= 0
 ifeq ($(LK_XNU_BOOTSTRAP),1)
 ifeq ($(strip $(XNU_BOOTSTRAP_DIAGNOSTIC)),)

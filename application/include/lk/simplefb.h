@@ -19,6 +19,14 @@ struct lk_fb_stats {
     lk_u64 render_ticks, clear_ticks, scroll_ticks, present_ticks, present_calls;
 };
 
+/* Deferred-scroll line buffer. It must cover the widest console that wants
+ * coalesced scrolling: 1080p at the built-in font is 72 columns, 2160p is 144.
+ */
+#define LK_FB_SCROLL_COLUMNS 160U
+/* Keep each visible shift small enough to read as a scroll instead of a page
+ * flip. 60Hz partial batches still publish at most every 16.7ms. */
+#define LK_FB_SCROLL_BATCH_MAX 4U
+
 /* Optional exclusive workspace. Lazy native glyphs, already packed in this
  * console's pixel format. Each row is aligned for paired pixel transfers.
  */
@@ -39,6 +47,15 @@ struct lk_fb_console {
     lk_u64 (*ticks)(void);
     struct lk_fb_stats stats;
     struct lk_fb_glyph_cache *glyph_cache;
+    /* Coalesced scrolling: completed lines are held in `pending` and the
+     * panel is shifted once per interval or every `scroll_batch` lines.
+     * scroll_interval==0 keeps the immediate per-line scroll path.
+     */
+    lk_u64 scroll_interval, pending_since, last_line;
+    lk_u32 scroll_batch, pending_scroll, preview_clear, line_length;
+    char line[LK_FB_SCROLL_COLUMNS + 1];
+    char pending[LK_FB_SCROLL_BATCH_MAX][LK_FB_SCROLL_COLUMNS + 1];
+    unsigned char pending_length[LK_FB_SCROLL_BATCH_MAX];
 };
 
 /* Metadata only. Supports one enabled /chosen/framebuffer@... with direct reg.
@@ -82,6 +99,17 @@ void lk_simplefb_flush(struct lk_fb_console *console);
  * time; the clock must not log or access the console. Bind resets all stats.
  */
 void lk_simplefb_set_clock(struct lk_fb_console *console, lk_u64 (*ticks)(void));
+/* Optional scroll coalescing. interval_ticks is a monotonic-clock delta; 0
+ * restores the immediate per-line scroll. Set after the clock and before
+ * begin. While a burst is pending the newest line is still drawn in place;
+ * the panel is shifted once when the batch fills or the interval expires.
+ * Callers that idle must keep calling flush so the last lines are published.
+ */
+void lk_simplefb_set_scroll_batch(struct lk_fb_console *console, lk_u64 interval_ticks);
+/* Drop queued text and deferred-scroll state without touching the panel.
+ * A graphical owner that repainted the whole framebuffer uses this so an old
+ * console burst can never scroll back over the new page. */
+void lk_simplefb_discard_pending(struct lk_fb_console *console);
 /* Suitable for lk_log_attach; single CPU, no allocation. Full screen scrolls
  * upward by one text row; it is never cleared between log messages.
  */
