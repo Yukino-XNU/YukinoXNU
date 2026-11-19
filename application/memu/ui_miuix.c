@@ -17,6 +17,8 @@
 #define C_KEY_INNER 0x3A3A3AU
 #define C_NOTICE 0xFF453AU
 #define C_NOTICE_BG 0x2E0603U
+#define C_READY 0x3DDC84U
+#define C_NOT_READY 0xFF453AU
 #define C_ANDROID_BG 0x143D2AU
 #define C_ANDROID 0x3DDC84U
 #define C_IOS_BG 0x2A2A2AU
@@ -53,8 +55,52 @@ static void draw_mask(struct lk_fb_console *fb, int x, int y,
     lk_fb_draw_mask(fb, x, y, (int)w, (int)h, alpha, w, h, fg, bg);
 }
 
+static void draw_brand(struct lk_fb_console *fb, int W, int H)
+{
+    int margin = W / 14;
+    if (margin < 32) margin = 32;
+    int divider_y = H * 82 / 100;
+
+    /* Avatar + brand block, horizontally centred as one group. */
+    int avatar = W / 4;
+    int gap = W / 32;
+    int title_h = LK_MIUIX_TITLE_H;
+    int title_w = LK_MIUIX_TITLE_W;
+    int sub_w = LK_MIUIX_SUBTITLE_W;
+    int sub_h = LK_MIUIX_SUBTITLE_H;
+    int text_w = title_w > sub_w ? title_w : sub_w;
+    int group_w = avatar + gap + text_w;
+    int gx = (W - group_w) / 2;
+    int ay = H / 14;
+    int cy = ay + avatar / 2;
+    lk_fb_draw_gray_circle(fb, gx + avatar / 2, cy, avatar,
+                           lk_miuix_avatar, LK_MIUIX_AVATAR_SIZE, 0x5A5A5AU);
+    int ty = ay + (avatar - (title_h + 10 + sub_h)) / 2;
+    int bx = gx + avatar + gap;
+    draw_mask(fb, bx, ty, lk_miuix_title, LK_MIUIX_TITLE_W,
+              LK_MIUIX_TITLE_H, C_TEXT, C_PAGE);
+    draw_mask(fb, bx + (title_w - sub_w) / 2, ty + title_h + 10,
+              lk_miuix_subtitle, LK_MIUIX_SUBTITLE_W, LK_MIUIX_SUBTITLE_H,
+              C_MUTED, C_PAGE);
+
+    /* Divider + hardware spec grid. */
+    lk_fb_fill_rect(fb, margin, divider_y, W - 2 * margin, 2, C_DIVIDER);
+    int spec_y = divider_y + 28;
+    int half = (W - 2 * margin) / 2;
+    draw_mask(fb, margin, spec_y, lk_miuix_cpu_label,
+              LK_MIUIX_CPU_LABEL_W, LK_MIUIX_CPU_LABEL_H, C_MUTED, C_PAGE);
+    lk_fb_draw_text(fb, margin, spec_y + 32, LK_MIUIX_CPU,
+                    C_TEXT, C_PAGE, 1);
+    draw_mask(fb, margin + half + 20, spec_y, lk_miuix_model_label,
+              LK_MIUIX_MODEL_LABEL_W, LK_MIUIX_MODEL_LABEL_H,
+              C_MUTED, C_PAGE);
+    lk_fb_draw_text(fb, margin + half + 20, spec_y + 32, LK_MIUIX_MODEL,
+                    C_TEXT, C_PAGE, 1);
+}
+
 static void draw_item(struct lk_fb_console *fb, int x, int y, int w, int h,
-                      int selected, const char *name, const char *pending)
+                      int selected, const char *name, const char *pending,
+                      int kernel_present)
 {
     int radius = h / 2;
     int android = name_is(name, "Android");
@@ -105,6 +151,14 @@ static void draw_item(struct lk_fb_console *fb, int x, int y, int w, int h,
             lk_fb_draw_text(fb, tx, ly + lh + 6, pending,
                             C_MUTED, C_CARD, 1);
     }
+
+    /* Right-side payload indicator: green when the boot image exists, red
+     * when it is absent.  It is independent of handoff availability. */
+    int dot = 18;
+    int cx = x + w - 30, cy = y + h / 2;
+    lk_fb_fill_round_rect(fb, cx - dot / 2, cy - dot / 2, dot, dot,
+                          dot / 2, kernel_present ? C_READY : C_NOT_READY,
+                          C_CARD);
 }
 
 /* The select/confirm hint bar fades out of the way after a few seconds and
@@ -182,6 +236,71 @@ void lk_memu_idle_miuix(void *context)
     fb->column = fb->row = 0;
 }
 
+static void draw_advanced_rows(struct lk_fb_console *fb,
+                               const struct lk_memu *menu, int W, int H)
+{
+    int margin = W / 14;
+    if (margin < 32) margin = 32;
+    int row_w = W * 80 / 100;
+    int x = (W - row_w) / 2;
+    int top = H * 16 / 100, bottom = H * 82 / 100;
+    int gap = 16, count = (int)menu->count;
+    int available = bottom - top;
+    int row_h = count > 0 ? (available - gap * (count - 1)) / count : 0;
+    if (row_h > 112) row_h = 112;
+    if (row_h < 44) row_h = 44;
+    int scale = row_h >= 80 ? 2 : 1;
+    int label_h = lk_fb_text_height(scale);
+    int y = top;
+    for (int i = 0; i < count; ++i) {
+        const struct lk_memu_entry *entry = &menu->entries[i];
+        int selected = i == (int)menu->selected;
+        lk_u32 outline = selected ? C_SELECTED : C_CARD;
+        lk_fb_fill_round_rect(fb, x, y, row_w, row_h, 20, outline, C_PAGE);
+        lk_fb_fill_round_rect(fb, x + 3, y + 3, row_w - 6, row_h - 6, 17,
+                              C_CARD, outline);
+        int ty = y + (row_h - label_h) / 2;
+        lk_fb_draw_text(fb, x + 32, ty, entry->name, C_TEXT, C_CARD, scale);
+        const char *value = entry->value ? entry->value(entry->context) : 0;
+        if (value) {
+            int vw = lk_fb_text_width(value, scale);
+            lk_fb_draw_text(fb, x + row_w - 32 - vw, ty, value,
+                            C_MUTED, C_CARD, scale);
+        }
+        y += row_h + gap;
+    }
+}
+
+static void draw_gear(struct lk_fb_console *fb, int W, int margin, int selected)
+{
+    int box = 80;
+    int x = W - margin - box;
+    int y = 40;
+    lk_u32 outline = selected ? C_SELECTED : C_CARD;
+    lk_fb_fill_round_rect(fb, x, y, box, box, 18, outline, C_PAGE);
+    lk_fb_fill_round_rect(fb, x + 3, y + 3, box - 6, box - 6, 15,
+                          C_CARD, outline);
+    draw_mask(fb, x + 8, y + 8, lk_miuix_gear_icon,
+              LK_MIUIX_GEAR_ICON_W, LK_MIUIX_GEAR_ICON_H, C_TEXT, C_CARD);
+}
+
+/* Earliest visible frame: the branded shell, before the menu is ready.  It
+ * makes the panel transition from the bootloader logo straight into the UI
+ * instead of flashing the LK text transcript.  The real menu repaints the
+ * page later; this function deliberately does not touch its static cache. */
+void lk_memu_splash_miuix(void *context)
+{
+    struct lk_fb_console *fb = context;
+    if (!fb || !fb->pixels) return;
+    int W = (int)fb->framebuffer.width;
+    int H = (int)fb->framebuffer.height;
+    lk_fb_fill_rect(fb, 0, 0, W, H, C_PAGE);
+    draw_brand(fb, W, H);
+    draw_key_hints(fb, W, H);
+    lk_simplefb_flush(fb);
+    fb->column = fb->row = 0;
+}
+
 void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
 {
     struct lk_fb_console *fb = context;
@@ -194,15 +313,16 @@ void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
     int margin = W / 14;
     if (margin < 32) margin = 32;
     int divider_y = H * 82 / 100;
+    int page = menu->page ? 1 : 0;
 
     /* The static page is painted once. Selecting another entry only repaints
-     * the two opaque cards and the notice band, so volume keys never flash a
-     * full black frame through the direct-scanout panel. A stray console line
-     * (dirty/pending) forces the full repaint so nothing can be left behind. */
+     * the opaque rows/cards so a direct-scanout panel never flashes black.
+     * A page change or a stray console line forces a full repaint. */
     static const void *painted_pixels;
-    static int painted_width, painted_height;
+    static int painted_width, painted_height, painted_page = -1;
     int first = painted_pixels != (const void *)fb->pixels ||
                 painted_width != W || painted_height != H ||
+                painted_page != page ||
                 fb->dirty || fb->pending_scroll || fb->preview_clear ||
                 fb->clear_from;
     if (first) {
@@ -210,44 +330,23 @@ void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
         painted_pixels = (const void *)fb->pixels;
         painted_width = W;
         painted_height = H;
-
-        /* Avatar + brand block, horizontally centred as one group. */
-        int avatar = W / 4;
-        int gap = W / 32;
-        int title_h = LK_MIUIX_TITLE_H;
-        int title_w = LK_MIUIX_TITLE_W;
-        int sub_w = LK_MIUIX_SUBTITLE_W;
-        int sub_h = LK_MIUIX_SUBTITLE_H;
-        int text_w = title_w > sub_w ? title_w : sub_w;
-        int group_w = avatar + gap + text_w;
-        int gx = (W - group_w) / 2;
-        int ay = H / 14;
-        int cy = ay + avatar / 2;
-        lk_fb_draw_gray_circle(fb, gx + avatar / 2, cy, avatar,
-                               lk_miuix_avatar, LK_MIUIX_AVATAR_SIZE, 0x5A5A5AU);
-        int ty = ay + (avatar - (title_h + 10 + sub_h)) / 2;
-        int bx = gx + avatar + gap;
-        draw_mask(fb, bx, ty, lk_miuix_title, LK_MIUIX_TITLE_W,
-                  LK_MIUIX_TITLE_H, C_TEXT, C_PAGE);
-        draw_mask(fb, bx + (title_w - sub_w) / 2, ty + title_h + 10,
-                  lk_miuix_subtitle, LK_MIUIX_SUBTITLE_W, LK_MIUIX_SUBTITLE_H,
-                  C_MUTED, C_PAGE);
-
-        /* Divider + hardware spec grid. */
-        lk_fb_fill_rect(fb, margin, divider_y, W - 2 * margin, 2, C_DIVIDER);
-        int spec_y = divider_y + 28;
-        int half = (W - 2 * margin) / 2;
-        draw_mask(fb, margin, spec_y, lk_miuix_cpu_label,
-                  LK_MIUIX_CPU_LABEL_W, LK_MIUIX_CPU_LABEL_H, C_MUTED, C_PAGE);
-        lk_fb_draw_text(fb, margin, spec_y + 32, LK_MIUIX_CPU,
-                        C_TEXT, C_PAGE, 1);
-        draw_mask(fb, margin + half + 20, spec_y, lk_miuix_model_label,
-                  LK_MIUIX_MODEL_LABEL_W, LK_MIUIX_MODEL_LABEL_H,
-                  C_MUTED, C_PAGE);
-        lk_fb_draw_text(fb, margin + half + 20, spec_y + 32, LK_MIUIX_MODEL,
-                        C_TEXT, C_PAGE, 1);
-
+        painted_page = page;
+        if (page == 0) {
+            draw_brand(fb, W, H);
+        } else {
+            lk_fb_draw_text(fb, margin, 80, "Advanced", C_TEXT, C_PAGE, 2);
+            lk_fb_fill_rect(fb, margin, 150, W - 2 * margin, 2, C_DIVIDER);
+        }
         draw_key_hints(fb, W, H);
+    }
+
+    if (page == 1) {
+        draw_advanced_rows(fb, menu, W, H);
+        if (!hints_visible) draw_key_hints(fb, W, H);
+        arm_key_hints(fb);
+        lk_simplefb_discard_pending(fb);
+        fb->column = fb->row = 0;
+        return;
     }
 
     /* Two large pills, Android first to match the draft. Both are opaque and
@@ -262,9 +361,12 @@ void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
     for (int i = 0; i < (int)menu->count && i < 2; ++i) {
         draw_item(fb, item_x, iy, item_w, item_h,
                   i == (int)menu->selected, menu->entries[i].name,
-                  menu->entries[i].unavailable);
+                  menu->entries[i].unavailable,
+                  menu->entries[i].kernel_present);
         iy += item_h + item_gap;
     }
+    if (menu->count > 2)
+        draw_gear(fb, W, margin, menu->selected == 2);
 
     /* Bring the hint bar back on any key-driven render, then restart its
      * idle timer. It is erased by lk_memu_idle_miuix after a quiet period. */

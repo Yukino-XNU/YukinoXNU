@@ -523,7 +523,8 @@ static _Noreturn void main_continue(void)
         "XNU",
 #endif
         .unavailable = xnu_boot.unavailable,
-                                       .boot = lk_xnu_enter, .context = &xnu_boot};
+        .kernel_present = xnu_boot.status != LK_XNU_NO_KERNEL,
+        .boot = lk_xnu_enter, .context = &xnu_boot};
     if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
 #ifdef LK_MEMU_MIUIX
     if (framebuffer_console.pixels) {
