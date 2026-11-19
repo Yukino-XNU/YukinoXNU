@@ -151,6 +151,20 @@ static _Noreturn void lk_halt(void)
     }
 }
 
+#ifdef LK_MEMU_MIUIX
+/* Local wrappers keep the function pointers in this translation unit and
+ * avoid GOT entries in the PIE bootloader. */
+static void render_miuix(const struct lk_memu *menu, void *context)
+{
+    lk_memu_render_miuix(menu, context);
+}
+
+static void render_idle(void *context)
+{
+    lk_memu_idle_miuix(context);
+}
+#endif
+
 static void inspect_fdt(lk_u64 address)
 {
     lk_u64 phase_ticks = trace_phase(0, 0);
@@ -511,6 +525,14 @@ static _Noreturn void main_continue(void)
         .unavailable = xnu_boot.unavailable,
                                        .boot = lk_xnu_enter, .context = &xnu_boot};
     if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
+#ifdef LK_MEMU_MIUIX
+    if (framebuffer_console.pixels) {
+        boot_menu.render = render_miuix;
+        boot_menu.render_context = &framebuffer_console;
+        boot_menu.idle = render_idle;
+        boot_menu.idle_context = &framebuffer_console;
+    }
+#endif
     lk_boot_status.stage = LK_STAGE_MENU;
     lk_debug_event("menu.stage", lk_boot_status.stage);
     lk_memu_run(&boot_menu);
