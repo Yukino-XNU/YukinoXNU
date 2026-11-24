@@ -422,7 +422,7 @@ boot: all
 boot-v2: all
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
-		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--fdt "$(LIVE_FDT)") \
+		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
 		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
