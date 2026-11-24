@@ -127,6 +127,31 @@ def gzip_payload(data):
     return b"\x1f\x8b\x08\0\0\0\0\0\x02\xff" + compressed + struct.pack("<II", zlib.crc32(data), len(data))
 
 
+def lz4_legacy_payload(data):
+    """LZ4-legacy stream of literal-only blocks, 8 MiB per block.
+
+    The stock bootloader decodes this exact container for its own kernel;
+    literal-only blocks are the simplest stream a conforming LZ4 decoder
+    accepts, and the payload is already incompressible bundle data."""
+    out = bytearray(struct.pack("<I", 0x184C2102))
+    for offset in range(0, len(data), 8 * 1024 * 1024):
+        block = data[offset:offset + 8 * 1024 * 1024]
+        literals = len(block)
+        sequence = bytearray()
+        if literals < 15:
+            sequence.append(literals << 4)
+        else:
+            sequence.append(15 << 4)
+            remaining = literals - 15
+            while remaining >= 255:
+                sequence.append(255)
+                remaining -= 255
+            sequence.append(remaining if remaining > 0 else 0)
+        sequence += block
+        out += struct.pack("<I", len(sequence)) + sequence
+    return bytes(out)
+
+
 def empty_ramdisk():
     # Deterministic newc trailer in gzip; non-empty payload for diagnostic boots.
     name = b"TRAILER!!!\0"
@@ -168,6 +193,7 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
         for other, length in loaded[index + 1:]:
             if base < other + length and other < base + size: raise ValueError("overlapping load ranges")
     if compression == "gzip": kernel = gzip_payload(kernel)
+    elif compression == "lz4": kernel = lz4_legacy_payload(kernel)
     elif compression != "none": raise ValueError("unsupported kernel compression")
     command = header[44:1580].split(b"\0", 1)[0] + b" " + vendor[28:2076].split(b"\0", 1)[0]
     command = command.strip()

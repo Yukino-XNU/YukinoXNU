@@ -3,11 +3,13 @@
  *
  * The stock bootloader already loaded the init_boot and vendor_boot
  * ramdisks into the initrd region and described them plus the Android
- * bootargs in the live FDT. Selecting Android therefore only places the
- * embedded stock arm64 Image at the DRAM base and enters it with the live
- * FDT; Recovery additionally rewrites the chosen bootargs, dropping the
- * androidboot tokens and the bootconfig token, so the ramdisk's
- * force_normal_boot cannot override the recovery request. */
+ * bootargs in the live FDT. Selecting Android decodes the embedded
+ * LZ4-legacy stock kernel stream straight to the DRAM base and enters it
+ * with the live FDT; the boot image kernel field itself is packed as
+ * LZ4-legacy too, because the stock gzip decompression path refuses
+ * oversized outputs. Recovery additionally rewrites the chosen bootargs,
+ * dropping the androidboot tokens and the bootconfig token, so the
+ * ramdisk's force_normal_boot cannot override the recovery request. */
 #include <lk/fdt.h>
 #include <lk/log.h>
 #include <lk/platform.h>
@@ -17,17 +19,15 @@ extern const unsigned char __android_image_start[]
     __attribute__((visibility("hidden")));
 extern const unsigned char __android_image_end[]
     __attribute__((visibility("hidden")));
-extern const unsigned char __android_chain_stub_start[]
-    __attribute__((visibility("hidden")));
-extern const unsigned char __android_chain_stub_end[]
+extern char __image_start[] __attribute__((visibility("hidden")));
+void lk_android_chain_entry(void *fdt, void *entry)
     __attribute__((visibility("hidden")));
 
 /* MT6985 DRAM starts at 0x40000000; the Image lands text_offset bytes
  * above this 2 MiB-aligned base. The live FDT, the initrd and LK itself
- * (holding the embedded source Image) all sit higher, so the copy target
- * and the relocated stub stay strictly below them. */
+ * (holding the embedded stream) all sit higher, so the decoded footprint
+ * must stay strictly below them. */
 #define ANDROID_DRAM_BASE 0x40000000ULL
-#define ANDROID_STUB_GAP 0x10000ULL
 
 static struct lk_fdt chain_tree;
 static char rebuilt_bootargs[2048];
@@ -43,7 +43,7 @@ static lk_u64 read_le64(const unsigned char *p)
     return (lk_u64)read_le32(p) | (lk_u64)read_le32(p + 4) << 32;
 }
 
-static lk_u64 image_bytes(void)
+static lk_u64 stream_bytes(void)
 {
     return (lk_u64)(lk_uptr)(__android_image_end - __android_image_start);
 }
@@ -58,10 +58,95 @@ _Noreturn static void android_refused(const char *reason)
 #endif
 }
 
-static int image_header_valid(const unsigned char *image, lk_u64 bytes,
-                              lk_u64 *text_offset, lk_u64 *image_size)
+/* One LZ4 block. Fills at most out_cap bytes; when the output runs out
+ * mid-sequence it fills what fits, reports truncation and returns the
+ * produced count. Malformed input returns (lk_u64)-1. */
+static lk_u64 lz4_block_decode(const unsigned char *src, lk_u64 src_len,
+                               unsigned char *out, lk_u64 out_cap,
+                               int *truncated)
 {
-    if (bytes < 0x100000) return 0;
+    lk_u64 i = 0, produced = 0;
+    *truncated = 0;
+    while (i < src_len) {
+        unsigned char token = src[i++];
+        lk_u64 literals = token >> 4;
+        if (literals == 15) {
+            unsigned char more;
+            do {
+                if (i >= src_len) return (lk_u64)-1;
+                more = src[i++];
+                literals += more;
+            } while (more == 255);
+        }
+        if (i + literals > src_len) return (lk_u64)-1;
+        if (produced + literals > out_cap) {
+            lk_u64 fit = out_cap - produced;
+            for (lk_u64 k = 0; k < fit; k++) out[produced + k] = src[i + k];
+            *truncated = 1;
+            return out_cap;
+        }
+        for (lk_u64 k = 0; k < literals; k++) out[produced + k] = src[i + k];
+        i += literals;
+        produced += literals;
+        if (i >= src_len) break;
+        if (i + 2 > src_len) return (lk_u64)-1;
+        lk_u64 offset = (lk_u64)src[i] | (lk_u64)src[i + 1] << 8;
+        i += 2;
+        if (!offset || offset > produced) return (lk_u64)-1;
+        lk_u64 match = (lk_u64)(token & 15) + 4;
+        if ((token & 15) == 15) {
+            unsigned char more;
+            do {
+                if (i >= src_len) return (lk_u64)-1;
+                more = src[i++];
+                match += more;
+            } while (more == 255);
+        }
+        if (produced + match > out_cap) {
+            lk_u64 fit = out_cap - produced;
+            for (lk_u64 k = 0; k < fit; k++)
+                out[produced + k] = out[produced - offset + k];
+            *truncated = 1;
+            return out_cap;
+        }
+        for (lk_u64 k = 0; k < match; k++)
+            out[produced + k] = out[produced - offset + k];
+        produced += match;
+    }
+    return produced;
+}
+
+/* LZ4-legacy stream: [magic][u32 block size][block data]* */
+static int lz4_stream_decode(const unsigned char *stream, lk_u64 stream_len,
+                             unsigned char *out, lk_u64 out_cap,
+                             lk_u64 *produced, int *truncated)
+{
+    if (stream_len < 8 || read_le32(stream) != 0x184c2102U) return -1;
+    lk_u64 p = 4, total = 0;
+    *truncated = 0;
+    while (p + 4 <= stream_len) {
+        lk_u32 block = read_le32(stream + p);
+        p += 4;
+        if (!block || p + block > stream_len) return -1;
+        int cut = 0;
+        lk_u64 count = lz4_block_decode(stream + p, block, out + total,
+                                        out_cap - total, &cut);
+        if (count == (lk_u64)-1) return -1;
+        total += count;
+        p += block;
+        if (cut) {
+            *truncated = 1;
+            break;
+        }
+    }
+    if (!*truncated && p != stream_len) return -1;
+    *produced = total;
+    return 0;
+}
+
+static int image_header_fields(const unsigned char *image,
+                               lk_u64 *text_offset, lk_u64 *image_size)
+{
     lk_u32 code0 = read_le32(image);
     lk_u32 code1 = read_le32(image + 4);
     if (read_le32(image + 56) != 0x644d5241U) return 0;
@@ -152,19 +237,30 @@ static int rewrite_recovery_bootargs(struct lk_fdt *tree)
 
 int lk_platform_android_present(void)
 {
+    unsigned char peek[128];
+    lk_u64 produced;
+    int truncated;
+    if (lz4_stream_decode(__android_image_start, stream_bytes(), peek,
+                          sizeof(peek), &produced, &truncated))
+        return 0;
+    if (produced < 128 || !truncated) return 0;
     lk_u64 text_offset, declared;
-    return image_header_valid(__android_image_start, image_bytes(),
-                              &text_offset, &declared);
+    return image_header_fields(peek, &text_offset, &declared);
 }
 
 _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
 {
     lk_debug_event("android.chain", 1);
-    const unsigned char *image = __android_image_start;
-    lk_u64 bytes = image_bytes();
+    unsigned char peek[128];
+    lk_u64 produced;
+    int truncated;
+    if (lz4_stream_decode(__android_image_start, stream_bytes(), peek,
+                          sizeof(peek), &produced, &truncated) ||
+        produced < 128 || !truncated)
+        android_refused("YukinoXNU: Android stream missing or malformed\n");
     lk_u64 text_offset, declared;
-    if (!image_header_valid(image, bytes, &text_offset, &declared))
-        android_refused("YukinoXNU: Android Image missing or malformed\n");
+    if (!image_header_fields(peek, &text_offset, &declared))
+        android_refused("YukinoXNU: Android Image header malformed\n");
 
     const struct lk_fdt *live = fdt;
     if (!live || !live->data ||
@@ -177,14 +273,13 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
         android_refused("YukinoXNU: Android boot refused; no initrd in live FDT\n");
 
     lk_u64 destination = ANDROID_DRAM_BASE + text_offset;
-    lk_u64 destination_end = destination + bytes;
+    lk_u64 footprint = destination + declared;
     lk_u64 fdt_address = (lk_u64)(lk_uptr)chain_tree.data;
-    lk_u64 source_address = (lk_u64)(lk_uptr)image;
-    lk_u64 stub = (destination_end + ANDROID_STUB_GAP + 0xfff) & ~0xfffULL;
-    if (destination_end > fdt_address || destination_end > source_address ||
-        stub + 0x1000 > fdt_address || stub + 0x1000 > source_address)
+    lk_u64 lk_base = (lk_u64)(lk_uptr)__image_start;
+    if (footprint > fdt_address || footprint > lk_base ||
+        footprint > (lk_u64)(lk_uptr)__android_image_start)
         android_refused(
-            "YukinoXNU: Android boot refused; destination overlaps FDT or source\n");
+            "YukinoXNU: Android boot refused; footprint overlaps FDT or LK\n");
 
     lk_puts("YukinoXNU: Android initrd=");
     lk_puthex(initrd_start);
@@ -193,8 +288,8 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     lk_puts(" FDT=");
     lk_puthex(fdt_address);
     lk_puts("\n");
-    lk_puts("YukinoXNU: Android Image bytes=");
-    lk_putdec(bytes);
+    lk_puts("YukinoXNU: Android stream bytes=");
+    lk_putdec(stream_bytes());
     lk_puts(" declared=");
     lk_putdec(declared);
     lk_puts(" entry=");
@@ -207,28 +302,23 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
         android_refused(
             "YukinoXNU: Android boot refused; recovery bootargs unwritable\n");
 
-    lk_u64 stub_bytes = (lk_u64)(lk_uptr)(__android_chain_stub_end -
-                                          __android_chain_stub_start);
-    for (lk_u64 i = 0; i < stub_bytes; i += 4)
-        *(volatile lk_u32 *)(lk_uptr)(stub + i) =
-            read_le32(__android_chain_stub_start + i);
-#if defined(__aarch64__)
-    __asm__ volatile("dsb sy" ::: "memory");
-    for (lk_u64 address = stub; address < stub + stub_bytes; address += 64)
-        __asm__ volatile("ic ivau, %0" : : "r"((lk_uptr)address));
-    __asm__ volatile("dsb sy\nisb" ::: "memory");
-#else
-    __asm__ volatile("" ::: "memory");
-#endif
+    lk_puts("YukinoXNU: Android decoding\n");
+    lk_u64 decoded;
+    if (lz4_stream_decode(__android_image_start, stream_bytes(),
+                          (unsigned char *)(lk_uptr)destination, declared,
+                          &decoded, &truncated) ||
+        truncated || decoded < 0x100000 || decoded > declared ||
+        !image_header_fields((const unsigned char *)(lk_uptr)destination,
+                             &text_offset, &declared) ||
+        text_offset != destination - ANDROID_DRAM_BASE)
+        android_refused("YukinoXNU: Android decode failed or Image invalid\n");
 
     lk_debug_event("android.chain", 2);
+    lk_puts("YukinoXNU: Android decoded bytes=");
+    lk_putdec(decoded);
+    lk_puts("\n");
     lk_puts("YukinoXNU: entering Android\n");
-    ((void (*)(void *, void *, const void *, lk_u64, void *))(lk_uptr)stub)
-        ((void *)(lk_uptr)fdt_address, (void *)(lk_uptr)destination, image,
-         bytes, (void *)(lk_uptr)destination);
-#if defined(__aarch64__)
-    for (;;) __asm__ volatile("wfe");
-#else
+    lk_android_chain_entry((void *)(lk_uptr)fdt_address,
+                           (void *)(lk_uptr)destination);
     for (;;) ;
-#endif
 }

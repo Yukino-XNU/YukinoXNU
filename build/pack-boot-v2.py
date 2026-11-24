@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--vendor-boot", type=Path, required=True)
     parser.add_argument("--live-fdt", type=Path)
     parser.add_argument("--ramdisk", type=Path, help="optional lk payload; defaults to an empty gzip cpio")
-    parser.add_argument("--compression", choices=("gzip", "none"), default="gzip")
+    parser.add_argument("--compression", choices=("gzip", "none", "lz4"), default="gzip")
     parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)

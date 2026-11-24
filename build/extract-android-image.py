@@ -60,6 +60,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="stock Android boot image")
     parser.add_argument("output", type=Path, help="raw arm64 Image destination")
+    parser.add_argument("--lz4", action="store_true",
+                        help="write the stock LZ4-legacy kernel stream instead of the raw Image")
     args = parser.parse_args()
 
     data = args.image.read_bytes()
@@ -83,12 +85,14 @@ def main():
     if image_size < 0x100000 or image_size > 16 * len(image):
         sys.exit(f"implausible image_size {image_size} for {len(image)} bytes")
 
+    payload = kernel if args.lz4 else image
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(image)
+    args.output.write_bytes(payload)
     print(f"boot v{header_version}: kernel {kernel_size} bytes, {blocks} LZ4 blocks")
     print(f"raw Image: {len(image)} bytes, text_offset {text_offset:#x}, "
           f"image_size {image_size}")
-    print(f"written: {args.output}")
+    print(f"written: {args.output} ({len(payload)} bytes"
+          f"{', LZ4-legacy stream' if args.lz4 else ', raw Image'})")
 
 
 if __name__ == "__main__":

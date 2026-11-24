@@ -35,6 +35,8 @@ def main():
     p.add_argument("--xnu-bundle", type=Path)
     p.add_argument("--wifi-bundle", type=Path)
     p.add_argument("--android-image-bundle", type=Path)
+    p.add_argument("--boot-kernel-compression", choices=("gzip", "none", "lz4"), default=None,
+                   help="boot image kernel field compression")
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="extra make variable; repeatable")
     p.add_argument("--dry-run", action="store_true", help="print the exact command without executing it")
     p.add_argument("--check-deps", action="store_true", help="check dependencies without installing or building")
@@ -64,6 +66,8 @@ def main():
              "VENDOR_BOOT": a.vendor_boot, "LIVE_FDT": a.fdt,
              "XNU_BUNDLE": a.xnu_bundle, "WIFI_FIRMWARE_BUNDLE": a.wifi_bundle,
              "ANDROID_IMAGE_BUNDLE": a.android_image_bundle}
+    if a.boot_kernel_compression:
+        cmd.append(f"BOOT_KERNEL_COMPRESSION={a.boot_kernel_compression}")
     for key, value in paths.items():
         if value is not None:
             cmd.append(f"{key}={Path(value).resolve()}")

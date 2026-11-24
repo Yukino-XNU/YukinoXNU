@@ -105,9 +105,7 @@ out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
 		build/tests/android_test.c application/fdt/fdt.c \
 		-Wl,--defsym=__android_image_start=test_image_blob \
-		-Wl,--defsym=__android_image_end=test_image_blob+1114112 \
-		-Wl,--defsym=__android_chain_stub_start=test_image_blob \
-		-Wl,--defsym=__android_chain_stub_end=test_image_blob+128 \
+		-Wl,--defsym=__android_image_end=test_image_blob+1024 \
 		-o $@
 
 out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/buttons.h build/lk.mk
