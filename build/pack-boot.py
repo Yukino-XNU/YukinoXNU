@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 import struct
-from boot_image import gzip_payload
+from boot_image import gzip_payload, lz4_legacy_payload
 
 PAGE_SIZE = 4096
 HEADER_SIZE = 1584
@@ -23,6 +23,7 @@ def pack(header, kernel, compression="gzip"):
         raise ValueError("invalid raw lk ARM64 Image")
     result = bytearray(header[:HEADER_SIZE])
     if compression == "gzip": kernel = gzip_payload(kernel)
+    elif compression == "lz4": kernel = lz4_legacy_payload(kernel)
     elif compression != "none": raise ValueError("unsupported kernel compression")
     struct.pack_into("<I", result, 8, len(kernel))
     # The stock GKI boot signature cannot authenticate a new payload.
@@ -39,7 +40,7 @@ def main():
     parser.add_argument("--header", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--compression", choices=("gzip", "none"), default="gzip")
+    parser.add_argument("--compression", choices=("gzip", "none", "lz4"), default="gzip")
     args = parser.parse_args()
     try:
         if args.output.resolve() in (args.header.resolve(), args.kernel.resolve()):
