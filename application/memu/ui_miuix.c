@@ -169,6 +169,17 @@ static void arm_key_hints(struct lk_fb_console *fb)
     hints_visible = 1;
 }
 
+/* Command-mode panels (the MT6985 OVL/DSI takeover) only show a frame once
+ * the console present hook submits it; the raw draw API writes pixels but
+ * never marks the console dirty on its own. Force the submission after every
+ * paint. Linear-scanout devices leave the present hook unset, where this
+ * only clears the dirty flag and nothing else happens. */
+static void present_page(struct lk_fb_console *fb)
+{
+    fb->dirty = 1;
+    lk_simplefb_flush(fb);
+}
+
 void lk_memu_idle_miuix(void *context)
 {
     struct lk_fb_console *fb = context;
@@ -180,6 +191,7 @@ void lk_memu_idle_miuix(void *context)
                     (int)fb->framebuffer.height);
     lk_simplefb_discard_pending(fb);
     fb->column = fb->row = 0;
+    present_page(fb);
 }
 
 void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
@@ -288,4 +300,5 @@ void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
      * selection page later. The UI owns the whole framebuffer while it runs. */
     lk_simplefb_discard_pending(fb);
     fb->column = fb->row = 0;
+    present_page(fb);
 }
