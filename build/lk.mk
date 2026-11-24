@@ -422,11 +422,20 @@ boot: all
 boot-v2: all
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
-		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
+		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--fdt "$(LIVE_FDT)") \
 		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
+
+boot-v4: all
+	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
+	python3 build/pack-boot-v4.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
+		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
+		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
+		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
+		$(if $(filter 1,$(BOOT_PAD)),--pad) \
+		--output $(OUT)/lk-boot-v4.img --report $(OUT)/lk-boot-v4.json
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
 	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=$(QEMU_OUT) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin

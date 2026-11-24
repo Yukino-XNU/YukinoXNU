@@ -3,13 +3,15 @@
  *
  * The stock bootloader already loaded the init_boot and vendor_boot
  * ramdisks into the initrd region and described them plus the Android
- * bootargs in the live FDT. Selecting Android decodes the embedded
- * LZ4-legacy stock kernel stream straight to the DRAM base and enters it
- * with the live FDT; the boot image kernel field itself is packed as
- * LZ4-legacy too, because the stock gzip decompression path refuses
- * oversized outputs. Recovery additionally rewrites the chosen bootargs,
- * dropping the androidboot tokens and the bootconfig token, so the
- * ramdisk's force_normal_boot cannot override the recovery request. */
+ * bootargs in the live FDT. Selecting Android inflates the embedded
+ * gzip-compressed stock kernel straight to the DRAM base and enters it
+ * with the live FDT; the boot image itself is packed with the preserved
+ * stock v4 header as gzip (the loader's own path), because the corot
+ * loader refuses gunzip outputs past roughly 15 MiB, so the kernel is
+ * embedded deflated and kept inside that proven budget. Recovery
+ * additionally rewrites the chosen bootargs, dropping the androidboot
+ * tokens and the bootconfig token, so the ramdisk's force_normal_boot
+ * cannot override the recovery request. */
 #include <lk/fdt.h>
 #include <lk/log.h>
 #include <lk/platform.h>
@@ -58,89 +60,282 @@ _Noreturn static void android_refused(const char *reason)
 #endif
 }
 
-/* One LZ4 block. Fills at most out_cap bytes; when the output runs out
- * mid-sequence it fills what fits, reports truncation and returns the
- * produced count. Malformed input returns (lk_u64)-1. */
-static lk_u64 lz4_block_decode(const unsigned char *src, lk_u64 src_len,
-                               unsigned char *out, lk_u64 out_cap,
-                               int *truncated)
+/* --- Minimal DEFLATE/gzip inflate (canonical Huffman, all block types) --- */
+
+struct inflate_stream {
+    const unsigned char *in;
+    lk_u64 in_len, in_pos;
+    unsigned long bitbuf;
+    int bitcnt;
+    unsigned char *out;
+    lk_u64 out_cap, out_len;
+    int truncated;
+};
+
+struct huffman_code {
+    short count[16];
+    short symbol[288];
+};
+
+/* Returns the next `need` bits, or -1 when the input is exhausted. */
+static int inflate_bits(struct inflate_stream *s, int need)
 {
-    lk_u64 i = 0, produced = 0;
-    *truncated = 0;
-    while (i < src_len) {
-        unsigned char token = src[i++];
-        lk_u64 literals = token >> 4;
-        if (literals == 15) {
-            unsigned char more;
-            do {
-                if (i >= src_len) return (lk_u64)-1;
-                more = src[i++];
-                literals += more;
-            } while (more == 255);
-        }
-        if (i + literals > src_len) return (lk_u64)-1;
-        if (produced + literals > out_cap) {
-            lk_u64 fit = out_cap - produced;
-            for (lk_u64 k = 0; k < fit; k++) out[produced + k] = src[i + k];
-            *truncated = 1;
-            return out_cap;
-        }
-        for (lk_u64 k = 0; k < literals; k++) out[produced + k] = src[i + k];
-        i += literals;
-        produced += literals;
-        if (i >= src_len) break;
-        if (i + 2 > src_len) return (lk_u64)-1;
-        lk_u64 offset = (lk_u64)src[i] | (lk_u64)src[i + 1] << 8;
-        i += 2;
-        if (!offset || offset > produced) return (lk_u64)-1;
-        lk_u64 match = (lk_u64)(token & 15) + 4;
-        if ((token & 15) == 15) {
-            unsigned char more;
-            do {
-                if (i >= src_len) return (lk_u64)-1;
-                more = src[i++];
-                match += more;
-            } while (more == 255);
-        }
-        if (produced + match > out_cap) {
-            lk_u64 fit = out_cap - produced;
-            for (lk_u64 k = 0; k < fit; k++)
-                out[produced + k] = out[produced - offset + k];
-            *truncated = 1;
-            return out_cap;
-        }
-        for (lk_u64 k = 0; k < match; k++)
-            out[produced + k] = out[produced - offset + k];
-        produced += match;
+    long value = (long)s->bitbuf;
+    while (s->bitcnt < need) {
+        if (s->in_pos >= s->in_len) return -1;
+        value |= (long)s->in[s->in_pos++] << s->bitcnt;
+        s->bitcnt += 8;
     }
-    return produced;
+    s->bitbuf = (unsigned long)(value >> need);
+    s->bitcnt -= need;
+    return (int)(value & ((1L << need) - 1));
 }
 
-/* LZ4-legacy stream: [magic][u32 block size][block data]* */
-static int lz4_stream_decode(const unsigned char *stream, lk_u64 stream_len,
-                             unsigned char *out, lk_u64 out_cap,
-                             lk_u64 *produced, int *truncated)
+static int huffman_decode(struct inflate_stream *s, const struct huffman_code *h)
 {
-    if (stream_len < 8 || read_le32(stream) != 0x184c2102U) return -1;
-    lk_u64 p = 4, total = 0;
-    *truncated = 0;
-    while (p + 4 <= stream_len) {
-        lk_u32 block = read_le32(stream + p);
-        p += 4;
-        if (!block || p + block > stream_len) return -1;
-        int cut = 0;
-        lk_u64 count = lz4_block_decode(stream + p, block, out + total,
-                                        out_cap - total, &cut);
-        if (count == (lk_u64)-1) return -1;
-        total += count;
-        p += block;
-        if (cut) {
-            *truncated = 1;
-            break;
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= 15; len++) {
+        int bit = inflate_bits(s, 1);
+        if (bit < 0) return -1;
+        code |= bit;
+        int count = h->count[len];
+        if (code - count < first) return h->symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return -10; /* over-subscribed or incomplete code */
+}
+
+static int huffman_construct(struct huffman_code *h, const short *length, int n)
+{
+    for (int len = 0; len < 16; len++) h->count[len] = 0;
+    for (int symbol = 0; symbol < n; symbol++) h->count[length[symbol]]++;
+    if (h->count[0] == n) return 0; /* degenerate but complete */
+    int left = 1;
+    for (int len = 1; len < 16; len++) {
+        left <<= 1;
+        left -= h->count[len];
+        if (left < 0) return left; /* over-subscribed */
+    }
+    short offsets[16];
+    offsets[1] = 0;
+    for (int len = 1; len < 15; len++) offsets[len + 1] = offsets[len] + h->count[len];
+    for (int symbol = 0; symbol < n; symbol++)
+        if (length[symbol]) h->symbol[offsets[length[symbol]]++] = (short)symbol;
+    return left; /* >0 means incomplete, which is fine for a single block */
+}
+
+static int inflate_stored(struct inflate_stream *s)
+{
+    s->bitbuf = 0;
+    s->bitcnt = 0;
+    if (s->in_pos + 4 > s->in_len) return -1;
+    unsigned length = (unsigned)s->in[s->in_pos] | (unsigned)s->in[s->in_pos + 1] << 8;
+    s->in_pos += 4;
+    if (s->in_pos + length > s->in_len) return -1;
+    if (s->out_len + length > s->out_cap) {
+        length = (unsigned)(s->out_cap - s->out_len);
+        for (unsigned i = 0; i < length; i++)
+            s->out[s->out_len + i] = s->in[s->in_pos + i];
+        s->out_len = s->out_cap;
+        s->truncated = 1;
+        return 1; /* peek stop */
+    }
+    for (unsigned i = 0; i < length; i++)
+        s->out[s->out_len + i] = s->in[s->in_pos + i];
+    s->out_len += length;
+    s->in_pos += length;
+    return 0;
+}
+
+static const short length_base[29] = {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const short length_extra[29] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
+    5, 5, 5, 5, 0};
+static const short distance_base[30] = {
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+static const short distance_extra[30] = {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 13};
+
+static int inflate_codes(struct inflate_stream *s,
+                         const struct huffman_code *lencode,
+                         const struct huffman_code *distcode)
+{
+    for (;;) {
+        int symbol = huffman_decode(s, lencode);
+        if (symbol < 0) return symbol;
+        if (symbol < 256) {
+            if (s->out_len == s->out_cap) {
+                s->truncated = 1;
+                return 1; /* peek stop */
+            }
+            s->out[s->out_len++] = (unsigned char)symbol;
+        } else if (symbol == 256) {
+            return 0;
+        } else {
+            symbol -= 257;
+            if (symbol >= 29) return -10;
+            int bits = inflate_bits(s, length_extra[symbol]);
+            if (bits < 0) return -1;
+            unsigned length = (unsigned)length_base[symbol] + (unsigned)bits;
+            symbol = huffman_decode(s, distcode);
+            if (symbol < 0) return symbol;
+            if (symbol >= 30) return -10;
+            bits = inflate_bits(s, distance_extra[symbol]);
+            if (bits < 0) return -1;
+            lk_u64 distance = (lk_u64)distance_base[symbol] + (lk_u64)bits;
+            if (!distance || distance > s->out_len) return -11;
+            while (length--) {
+                if (s->out_len == s->out_cap) {
+                    s->truncated = 1;
+                    return 1; /* peek stop */
+                }
+                s->out[s->out_len] = s->out[s->out_len - distance];
+                s->out_len++;
+            }
         }
     }
-    if (!*truncated && p != stream_len) return -1;
-    *produced = total;
+}
+
+static int inflate_fixed(struct inflate_stream *s)
+{
+    static struct huffman_code lencode, distcode;
+    static int built;
+    if (!built) {
+        short lengths[288];
+        int symbol = 0;
+        for (; symbol < 144; symbol++) lengths[symbol] = 8;
+        for (; symbol < 256; symbol++) lengths[symbol] = 9;
+        for (; symbol < 280; symbol++) lengths[symbol] = 7;
+        for (; symbol < 288; symbol++) lengths[symbol] = 8;
+        huffman_construct(&lencode, lengths, 288);
+        for (symbol = 0; symbol < 30; symbol++) lengths[symbol] = 5;
+        huffman_construct(&distcode, lengths, 30);
+        built = 1;
+    }
+    return inflate_codes(s, &lencode, &distcode);
+}
+
+static int inflate_dynamic(struct inflate_stream *s)
+{
+    static const short order[19] = {
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+    short lengths[288 + 30];
+    int index = 0;
+    int nlen = inflate_bits(s, 5), ndist = inflate_bits(s, 5);
+    int ncode = inflate_bits(s, 4);
+    if (nlen < 0 || ndist < 0 || ncode < 0) return -1;
+    nlen += 257;
+    ndist += 1;
+    ncode += 4;
+    if (nlen > 288 || ndist > 30) return -3;
+    for (index = 0; index < ncode; index++) {
+        int bits = inflate_bits(s, 3);
+        if (bits < 0) return -1;
+        lengths[order[index]] = (short)bits;
+    }
+    for (; index < 19; index++) lengths[order[index]] = 0;
+    struct huffman_code lencode;
+    if (huffman_construct(&lencode, lengths, 19)) return -4;
+    index = 0;
+    while (index < nlen + ndist) {
+        int symbol = huffman_decode(s, &lencode);
+        if (symbol < 0) return symbol;
+        if (symbol < 16) {
+            lengths[index++] = (short)symbol;
+        } else {
+            int len = 0, bits;
+            if (symbol == 16) {
+                if (!index) return -5;
+                len = lengths[index - 1];
+                bits = inflate_bits(s, 2);
+                if (bits < 0) return -1;
+                bits += 3;
+            } else if (symbol == 17) {
+                bits = inflate_bits(s, 3);
+                if (bits < 0) return -1;
+                bits += 3;
+            } else {
+                bits = inflate_bits(s, 7);
+                if (bits < 0) return -1;
+                bits += 11;
+            }
+            if (index + bits > nlen + ndist) return -6;
+            while (bits--) lengths[index++] = (short)len;
+        }
+    }
+    if (lengths[256] == 0) return -9;
+    struct huffman_code distcode;
+    int error = huffman_construct(&lencode, lengths, nlen);
+    if (error && (error > 0 || nlen != lencode.count[0] + lencode.count[1]))
+        return -7;
+    error = huffman_construct(&distcode, lengths + nlen, ndist);
+    if (error && (error > 0 || ndist != distcode.count[0] + distcode.count[1]))
+        return -8;
+    return inflate_codes(s, &lencode, &distcode);
+}
+
+/* Inflate a gzip stream (RFC 1952 header, DEFLATE body) into out. When the
+ * output cap is reached the decode stops and reports truncation, which the
+ * header peek relies on; a complete decode requires !truncated. */
+static int gzip_inflate(const unsigned char *stream, lk_u64 stream_len,
+                        unsigned char *out, lk_u64 out_cap,
+                        lk_u64 *produced, int *truncated)
+{
+    struct inflate_stream state = {stream, stream_len, 10, 0, 0, out, out_cap, 0, 0};
+    if (stream_len < 18 || stream[0] != 0x1f || stream[1] != 0x8b ||
+        stream[2] != 8)
+        return -1;
+    unsigned flags = stream[3];
+    if (flags & 0xe0) return -2; /* reserved bits must be clear */
+    lk_u64 p = 10;
+    for (int field = 0; field < 4; field++) {
+        if (!(flags & (1 << field))) continue;
+        if (field == 1) { /* FEXTRA */
+            if (p + 2 > stream_len) return -1;
+            p += 2 + (lk_u64)stream[p] + ((lk_u64)stream[p + 1] << 8);
+        } else if (field == 2) { /* FNAME */
+            while (p < stream_len && stream[p]) p++;
+            p++;
+        } else if (field == 3) { /* FCOMMENT */
+            while (p < stream_len && stream[p]) p++;
+            p++;
+        } else { /* FHCRC */
+            p += 2;
+        }
+        if (p > stream_len) return -1;
+    }
+    state.in_pos = p;
+    int last, error;
+    do {
+        last = inflate_bits(&state, 1);
+        if (last < 0) return -1;
+        int type = inflate_bits(&state, 2);
+        if (type < 0) return -1;
+        if (type == 0) error = inflate_stored(&state);
+        else if (type == 1) error = inflate_fixed(&state);
+        else if (type == 2) error = inflate_dynamic(&state);
+        else return -3;
+        if (error) {
+            if (error == 1 && state.truncated) break; /* peek stop */
+            return error;
+        }
+    } while (!last);
+    if (!state.truncated) {
+        /* The gzip trailer (CRC32, ISIZE) must fit; ISIZE is checked
+         * against the produced byte count. */
+        lk_u64 trailer = state.in_pos - (lk_u64)state.bitcnt / 8;
+        if (trailer + 8 > stream_len) return -1;
+        lk_u64 isize = (lk_u64)read_le32(stream + trailer + 4);
+        if (isize != state.out_len) return -12;
+    }
+    *produced = state.out_len;
+    *truncated = state.truncated;
     return 0;
 }
 
@@ -240,8 +435,8 @@ int lk_platform_android_present(void)
     unsigned char peek[128];
     lk_u64 produced;
     int truncated;
-    if (lz4_stream_decode(__android_image_start, stream_bytes(), peek,
-                          sizeof(peek), &produced, &truncated))
+    if (gzip_inflate(__android_image_start, stream_bytes(), peek,
+                     sizeof(peek), &produced, &truncated))
         return 0;
     if (produced < 128 || !truncated) return 0;
     lk_u64 text_offset, declared;
@@ -254,8 +449,8 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     unsigned char peek[128];
     lk_u64 produced;
     int truncated;
-    if (lz4_stream_decode(__android_image_start, stream_bytes(), peek,
-                          sizeof(peek), &produced, &truncated) ||
+    if (gzip_inflate(__android_image_start, stream_bytes(), peek,
+                     sizeof(peek), &produced, &truncated) ||
         produced < 128 || !truncated)
         android_refused("YukinoXNU: Android stream missing or malformed\n");
     lk_u64 text_offset, declared;
@@ -302,20 +497,19 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
         android_refused(
             "YukinoXNU: Android boot refused; recovery bootargs unwritable\n");
 
-    lk_puts("YukinoXNU: Android decoding\n");
-    lk_u64 decoded;
-    if (lz4_stream_decode(__android_image_start, stream_bytes(),
-                          (unsigned char *)(lk_uptr)destination, declared,
-                          &decoded, &truncated) ||
-        truncated || decoded < 0x100000 || decoded > declared ||
+    lk_puts("YukinoXNU: Android inflating\n");
+    if (gzip_inflate(__android_image_start, stream_bytes(),
+                     (unsigned char *)(lk_uptr)destination, declared,
+                     &produced, &truncated) ||
+        truncated || produced < 0x100000 || produced > declared ||
         !image_header_fields((const unsigned char *)(lk_uptr)destination,
                              &text_offset, &declared) ||
         text_offset != destination - ANDROID_DRAM_BASE)
-        android_refused("YukinoXNU: Android decode failed or Image invalid\n");
+        android_refused("YukinoXNU: Android inflate failed or Image invalid\n");
 
     lk_debug_event("android.chain", 2);
-    lk_puts("YukinoXNU: Android decoded bytes=");
-    lk_putdec(decoded);
+    lk_puts("YukinoXNU: Android inflated bytes=");
+    lk_putdec(produced);
     lk_puts("\n");
     lk_puts("YukinoXNU: entering Android\n");
     lk_android_chain_entry((void *)(lk_uptr)fdt_address,
