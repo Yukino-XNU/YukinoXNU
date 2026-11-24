@@ -309,7 +309,7 @@ void lk_memu_splash_miuix(void *context)
     lk_fb_fill_rect(fb, 0, 0, W, H, C_PAGE);
     draw_brand(fb, W, H);
     draw_key_hints(fb, W, H);
-    lk_simplefb_flush(fb);
+    present_page(fb);
     fb->column = fb->row = 0;
 }
 
@@ -358,6 +358,7 @@ void lk_memu_render_miuix(const struct lk_memu *menu, void *context)
         arm_key_hints(fb);
         lk_simplefb_discard_pending(fb);
         fb->column = fb->row = 0;
+        present_page(fb);
         return;
     }
 
