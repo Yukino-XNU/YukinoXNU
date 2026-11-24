@@ -36,7 +36,8 @@ static struct lk_hardware_info hardware;
 static struct lk_smp_result smp_result;
 static struct lk_xnu_boot xnu_boot;
 static struct lk_memu boot_menu;
-static struct lk_memu_entry boot_entry;
+static struct lk_memu_entry boot_entries[3];
+static struct lk_memu_entry advanced_entries[4];
 #if defined(LK_XNU_BOOTSTRAP) && defined(LK_DEBUG)
 static void trace_hex(char *p, lk_u64 v)
 {
@@ -361,6 +362,63 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
     main_continue();
 }
 
+/* Weak defaults keep the generic loader buildable on platforms without a
+ * stock Android payload.  The Pearl platform provides strong definitions;
+ * the boot contract is documented in docs/lk-boot-menu.md. */
+__attribute__((weak)) int lk_platform_android_present(void)
+{
+    return 0;
+}
+
+__attribute__((weak)) _Noreturn void
+lk_platform_android_boot(void *fdt, int recovery)
+{
+    (void)fdt;
+    (void)recovery;
+    lk_halt();
+    for (;;) __asm__ volatile("wfe");
+}
+
+__attribute__((weak)) _Noreturn void lk_platform_power_off(void)
+{
+    lk_halt();
+    for (;;) __asm__ volatile("wfe");
+}
+
+static void open_advanced(void *context)
+{
+    struct lk_memu *menu = context;
+    menu->page = 1;
+    menu->entries = advanced_entries;
+    menu->count = 4;
+    menu->selected = 0;
+}
+
+static void close_advanced(void *context)
+{
+    struct lk_memu *menu = context;
+    menu->page = 0;
+    menu->entries = boot_entries;
+    menu->count = 3;
+    menu->selected = 1;
+}
+
+static _Noreturn void boot_android(void *context)
+{
+    lk_platform_android_boot(context, 0);
+}
+
+static _Noreturn void boot_recovery(void *context)
+{
+    lk_platform_android_boot(context, 1);
+}
+
+static _Noreturn void power_off(void *context)
+{
+    (void)context;
+    lk_platform_power_off();
+}
+
 static _Noreturn void main_continue(void)
 {
     lk_u64 exception_level = lk_boot_status.exception_level;
@@ -516,7 +574,13 @@ static _Noreturn void main_continue(void)
     /* Redundant recovery frames are for corruption/faults, not every boot. */
     if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
-    boot_entry = (struct lk_memu_entry){.name =
+    int android_present = lk_platform_android_present();
+    const char *android_unavailable = android_present ? 0 : "Android payload absent";
+    boot_entries[0] = (struct lk_memu_entry){.name = "Android",
+        .unavailable = android_unavailable,
+        .kernel_present = android_present,
+        .boot = boot_android, .context = &boot_tree};
+    boot_entries[1] = (struct lk_memu_entry){.name =
 #ifdef LK_XNU_BOOTSTRAP
         "XNU (native SMP)",
 #else
@@ -525,7 +589,22 @@ static _Noreturn void main_continue(void)
         .unavailable = xnu_boot.unavailable,
         .kernel_present = xnu_boot.status != LK_XNU_NO_KERNEL,
         .boot = lk_xnu_enter, .context = &xnu_boot};
-    if (lk_memu_open(&boot_menu, &boot_entry, 1)) lk_halt();
+    boot_entries[2] = (struct lk_memu_entry){.name = "Advanced",
+        .action = open_advanced, .context = &boot_menu};
+    advanced_entries[0] = (struct lk_memu_entry){.name = "Android",
+        .unavailable = android_unavailable,
+        .kernel_present = android_present,
+        .boot = boot_android, .context = &boot_tree};
+    advanced_entries[1] = (struct lk_memu_entry){.name = "Recovery",
+        .unavailable = android_unavailable,
+        .kernel_present = android_present,
+        .boot = boot_recovery, .context = &boot_tree};
+    advanced_entries[2] = (struct lk_memu_entry){.name = "Power off",
+        .boot = power_off};
+    advanced_entries[3] = (struct lk_memu_entry){.name = "Back",
+        .action = close_advanced, .context = &boot_menu};
+    if (lk_memu_open(&boot_menu, boot_entries, 3)) lk_halt();
+    boot_menu.selected = 1;
 #ifdef LK_MEMU_MIUIX
     if (framebuffer_console.pixels) {
         boot_menu.render = render_miuix;
