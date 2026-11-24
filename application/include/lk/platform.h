@@ -1,5 +1,6 @@
 #pragma once
 
+#include <lk/types.h>
 #include <lk/memory_map.h>
 #include <lk/fdt.h>
 
@@ -8,6 +9,12 @@ void lk_platform_puts(const char *text);
 /* Additional firmware-owned regions derived from the current boot's FDT. */
 int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *ranges,
                           lk_u32 capacity, lk_u32 *count);
+/* Optional platform boot targets. Weak defaults are provided by main.c so a
+ * platform without Android support still builds; a platform with a stock
+ * Android image overrides them with strong definitions. */
+int lk_platform_android_present(void);
+_Noreturn void lk_platform_android_boot(void *fdt, int recovery);
+_Noreturn void lk_platform_power_off(void);
 #ifdef LK_DIAGNOSTIC_WATCHDOG
 /* Explicit diagnostic policy, separate from ordinary loader initialization. */
 void lk_platform_watchdog_diagnostic(const struct lk_fdt *tree);

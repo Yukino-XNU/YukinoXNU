@@ -5,7 +5,13 @@
  * invokes discovery, allocation, decompression or loading. */
 #define LK_MEMU_MAX_ENTRIES 8U
 enum lk_memu_key { LK_MEMU_NONE, LK_MEMU_UP, LK_MEMU_DOWN, LK_MEMU_CONFIRM };
-enum lk_memu_action { LK_MEMU_IDLE, LK_MEMU_REDRAW, LK_MEMU_BLOCKED, LK_MEMU_BOOT };
+enum lk_memu_action {
+    LK_MEMU_IDLE,
+    LK_MEMU_REDRAW,
+    LK_MEMU_BLOCKED,
+    LK_MEMU_ACTION,
+    LK_MEMU_BOOT,
+};
 #define LK_KEY_UP 1U
 #define LK_KEY_DOWN 2U
 #define LK_KEY_POWER 4U
@@ -19,18 +25,30 @@ enum lk_memu_key lk_key_edges_update(struct lk_key_edges *, lk_u32 pressed, lk_u
 struct lk_memu_entry {
     const char *name;
     const char *unavailable; /* NULL only when final handoff is ready. */
+    /* 1 when the boot payload exists, 0 when it is absent.  Graphical menus
+     * may show this as a status indicator. */
+    int kernel_present;
     void (*boot)(void *context); /* Ready entries must not return. */
     void *context;
+    void (*action)(void *context); /* Settings page action; may return. */
+    /* Optional right-aligned value shown by paged graphical menus. */
+    const char *(*value)(void *context);
 };
 struct lk_memu {
     const struct lk_memu_entry *entries;
     lk_u32 count, selected;
     int committed;
+    int page; /* Renderer-owned page: 0=main selector, 1=settings. */
     /* Optional idle poll while waiting for input. It may publish a deferred
      * console scroll or repaint an idle UI region, but must not print,
      * allocate or block. */
     void (*idle)(void *context);
     void *idle_context;
+    /* Called once after key input is initialized and before the first frame.
+     * Graphical menus use it to attach their text sink without replaying the
+     * boot transcript, so the first visible frame is the menu itself. */
+    void (*prepare)(void *context);
+    void *prepare_context;
     /* Optional graphical renderer. When set, it owns the framebuffer and the
      * text renderer is only used as the fallback. */
     void (*render)(const struct lk_memu *, void *);
@@ -41,6 +59,9 @@ int lk_memu_open(struct lk_memu *menu, const struct lk_memu_entry *entries, lk_u
 enum lk_memu_action lk_memu_step(struct lk_memu *menu, enum lk_memu_key key);
 void lk_memu_render(const struct lk_memu *menu);
 void lk_memu_render_miuix(const struct lk_memu *menu, void *context);
+/* Earliest branded frame, used as soon as the framebuffer is safe to draw.
+ * Does not require or mutate the menu cache. */
+void lk_memu_splash_miuix(void *context);
 /* Hides the key hint bar after the idle timeout; safe as menu->idle. */
 void lk_memu_idle_miuix(void *context);
 /* Nonblocking, edge-triggered device input. -2 means no verified backend.
