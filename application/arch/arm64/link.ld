@@ -50,6 +50,14 @@ SECTIONS
         /* Materialize alignment even when no firmware was selected. */
         BYTE(0); . = ALIGN(16);
     } :data
+    .android_image : {
+        . = ALIGN(16);
+        __android_image_start = .;
+        KEEP(*(.android_image))
+        __android_image_end = .;
+        /* Materialize alignment even when no stock Image was selected. */
+        BYTE(0); . = ALIGN(16);
+    } :data
     __image_end = .;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

@@ -98,7 +98,17 @@ out/tests/keys_test: build/tests/keys_test.c application/memu/keys.c $(wildcard 
 
 out/tests/memu_test: build/tests/memu_test.c application/memu/state.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
-	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
+
+out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices/mediatek/xiaomi-corot/android.c $(wildcard application/include/lk/*.h) build/lk.mk
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
+		build/tests/android_test.c application/fdt/fdt.c \
+		-Wl,--defsym=__android_image_start=test_image_blob \
+		-Wl,--defsym=__android_image_end=test_image_blob+1114112 \
+		-Wl,--defsym=__android_chain_stub_start=test_image_blob \
+		-Wl,--defsym=__android_chain_stub_end=test_image_blob+128 \
+		-o $@
 
 out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/buttons.h build/lk.mk
 	@mkdir -p $(@D)
@@ -129,7 +139,7 @@ out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xia
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
-test: out/tests/buttons_test out/tests/keys_test out/tests/memu_test out/tests/pmif_test out/tests/corot_keys_test out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
+test: out/tests/buttons_test out/tests/keys_test out/tests/memu_test out/tests/android_test out/tests/pmif_test out/tests/corot_keys_test out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
 XNU_CONSOLE_TEST_SOURCES := build/tests/xnu_console_test.c application/xnu/kernel_console.c platform/mediatek/MT6985/xnu_console.c $(filter-out build/tests/display_test.c,$(DISPLAY_TEST_SOURCES))
 out/tests/xnu_console_test: $(XNU_CONSOLE_TEST_SOURCES) build/tests/display_test.c $(wildcard build/tests/xnu_headers/*/*.h) $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)

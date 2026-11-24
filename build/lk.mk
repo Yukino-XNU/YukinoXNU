@@ -137,11 +137,13 @@ TARGET_FLAGS += -DLK_DISPLAY_DPI=$(DISPLAY_DPI)
 endif
 XNU_BUNDLE ?=
 WIFI_FIRMWARE_BUNDLE ?=
+ANDROID_IMAGE_BUNDLE ?=
 BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
 WIFI_SUFFIX := $(if $(strip $(WIFI_FIRMWARE_BUNDLE)),-wifi-bundle)
-OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(BUNDLE_SUFFIX)$(WIFI_SUFFIX)$(DEBUG_SUFFIX)
+ANDROID_SUFFIX := $(if $(strip $(ANDROID_IMAGE_BUNDLE)),-android-image)
+OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(BUNDLE_SUFFIX)$(WIFI_SUFFIX)$(ANDROID_SUFFIX)$(DEBUG_SUFFIX)
 QEMU_OUT := out/qemu-virt/$(TOOLCHAIN)$(DEBUG_SUFFIX)
-SOURCES := application/arch/arm64/entry.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
+SOURCES := application/arch/arm64/entry.S application/arch/arm64/android_chain.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
            $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 ifneq ($(strip $(XNU_BUNDLE)),)
@@ -161,6 +163,14 @@ $(OUT)/wifi-payload.o: $(WIFI_FIRMWARE_BUNDLE) force-wifi-bundle | toolchain
 	@mkdir -p $(@D)
 	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
 		--rename-section .data=.wifi_payload,alloc,load,readonly,data,contents "$<" "$@"
+endif
+ifneq ($(strip $(ANDROID_IMAGE_BUNDLE)),)
+OBJECTS += $(OUT)/android-image.o
+.PHONY: force-android-image
+$(OUT)/android-image.o: $(ANDROID_IMAGE_BUNDLE) force-android-image | toolchain
+	@mkdir -p $(@D)
+	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
+		--rename-section .data=.android_image,alloc,load,readonly,data,contents "$<" "$@"
 endif
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d

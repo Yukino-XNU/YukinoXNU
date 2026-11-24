@@ -34,6 +34,7 @@ def main():
     p.add_argument("--fdt", type=Path)
     p.add_argument("--xnu-bundle", type=Path)
     p.add_argument("--wifi-bundle", type=Path)
+    p.add_argument("--android-image-bundle", type=Path)
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="extra make variable; repeatable")
     p.add_argument("--dry-run", action="store_true", help="print the exact command without executing it")
     p.add_argument("--check-deps", action="store_true", help="check dependencies without installing or building")
@@ -61,7 +62,8 @@ def main():
         cmd += ["LK_XNU_BOOTSTRAP=1"]
     paths = {"OUT": a.out, "XNU_BUILD_OUT": a.xnu_out, "BOOT_HEADER": a.boot_header,
              "VENDOR_BOOT": a.vendor_boot, "LIVE_FDT": a.fdt,
-             "XNU_BUNDLE": a.xnu_bundle, "WIFI_FIRMWARE_BUNDLE": a.wifi_bundle}
+             "XNU_BUNDLE": a.xnu_bundle, "WIFI_FIRMWARE_BUNDLE": a.wifi_bundle,
+             "ANDROID_IMAGE_BUNDLE": a.android_image_bundle}
     for key, value in paths.items():
         if value is not None:
             cmd.append(f"{key}={Path(value).resolve()}")
