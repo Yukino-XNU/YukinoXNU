@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--live-fdt", type=Path)
     parser.add_argument("--ramdisk", type=Path, help="optional lk payload; defaults to an empty gzip cpio")
     parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
-    parser.add_argument("--compression", choices=("gzip", "none"), default="gzip")
+    parser.add_argument("--compression", choices=("gzip", "lz4", "none"), default="lz4")
     parser.add_argument("--pad", action="store_true",
                         help="zero-pad the image to the captured partition size")
     parser.add_argument("--output", type=Path, required=True)

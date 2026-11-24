@@ -434,6 +434,7 @@ boot-v4: all
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
 		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
+		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		$(if $(filter 1,$(BOOT_PAD)),--pad) \
 		--output $(OUT)/lk-boot-v4.img --report $(OUT)/lk-boot-v4.json
 

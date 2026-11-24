@@ -257,9 +257,11 @@ def pack_v4(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
     kernel = bytearray(kernel)
     struct.pack_into("<Q", kernel, 8, 0)
     kernel = bytes(kernel)
-    # The stock bootloader gunzips this slot unconditionally: a raw Image is
-    # rejected with "gzip header is not correct" before any entry is reached.
+    # The stock bootloader decompresses this slot through the format the
+    # vendor image ships: LZ4-legacy on the v4 GKI path, gzip on the
+    # legacy v2 path. A raw Image would be rejected before any entry.
     if compression == "gzip": kernel = gzip_payload(kernel)
+    elif compression == "lz4": kernel = lz4_legacy_payload(kernel)
     elif compression != "none": raise ValueError("unsupported kernel compression")
 
     page = 4096  # boot header v3/v4 fixes the page size at 4096.
