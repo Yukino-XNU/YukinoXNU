@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <zlib.h>
+#include <lzma.h>
 
 #include "../../devices/mediatek/xiaomi-corot/android.c"
 
@@ -47,28 +47,34 @@ static void put_le64(unsigned char *at, lk_u64 value)
     put_le32(at + 4, (lk_u32)(value >> 32));
 }
 
-/* Same deterministic container the build-side gzip_payload() produces. */
-static unsigned long gzip_of(const unsigned char *data, unsigned long length,
-                             unsigned char *out, unsigned long out_size,
-                             int level)
+/* Same LZMA1 alone container the build side produces. */
+static unsigned long lzma_of(const unsigned char *data, unsigned long length,
+                             unsigned char *out, unsigned long out_size)
 {
-    z_stream stream = {0};
-    if (deflateInit2(&stream, level, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY))
-        return 0;
-    unsigned long used = 10;
-    memcpy(out, "\x1f\x8b\x08\0\0\0\0\0\x02\xff", 10);
-    stream.next_in = (unsigned char *)data;
+    lzma_options_lzma options;
+    if (lzma_lzma_preset(&options, 9)) return 0;
+    lzma_stream stream = LZMA_STREAM_INIT;
+    if (lzma_alone_encoder(&stream, &options) != LZMA_OK) return 0;
+    stream.next_in = data;
     stream.avail_in = (unsigned)length;
-    stream.next_out = out + 10;
-    stream.avail_out = (unsigned)(out_size - 18);
-    int status = deflate(&stream, Z_FINISH);
-    deflateEnd(&stream);
-    if (status != Z_STREAM_END) return 0;
-    used += stream.total_out;
-    struct { lk_u32 crc, len; } trailer = {crc32(crc32(0, 0, 0), data, (unsigned)length),
-                                           (lk_u32)length};
-    memcpy(out + used, &trailer, 8);
-    return used + 8;
+    stream.next_out = out;
+    stream.avail_out = (unsigned)out_size;
+    unsigned long used = 0;
+    for (;;) {
+        int status = lzma_code(&stream, LZMA_FINISH);
+        used = (unsigned long)(stream.next_out - out);
+        if (status == LZMA_STREAM_END) break;
+        if (status != LZMA_OK) {
+            lzma_end(&stream);
+            return 0;
+        }
+        if (!stream.avail_out) {
+            lzma_end(&stream);
+            return 0;
+        }
+    }
+    lzma_end(&stream);
+    return used;
 }
 
 static const char *const sample_bootargs =
@@ -164,59 +170,57 @@ int main(void)
 {
     struct lk_fdt tree;
     lk_u64 value, produced;
-    int truncated;
-    unsigned char plain[4096], stream[8192], output[8192];
+    unsigned char plain[8192], stream[16384], output[16384];
 
-    /* Full round trip over a dynamic-Huffman payload (random head, a
-     * highly repetitive middle, random tail). */
+    /* Round trip over mixed content: literals, matches and repeated
+     * distances all appear. */
     srand(7);
     for (unsigned i = 0; i < 1024; i++) plain[i] = (unsigned char)rand();
     for (unsigned i = 1024; i < 2824; i++) plain[i] = "REPEAT"[i % 6];
     for (unsigned i = 2824; i < 3336; i++) plain[i] = (unsigned char)rand();
-    unsigned long stream_len = gzip_of(plain, 3336, stream, sizeof(stream), 9);
-    assert(stream_len && stream_len < 2000); /* dynamic block must dominate */
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) == 0);
-    assert(produced == 3336 && !truncated &&
-           memcmp(output, plain, 3336) == 0);
+    for (unsigned i = 3336; i < 3336 + 200; i++) plain[i] = plain[i - 1000];
+    unsigned long stream_len = lzma_of(plain, 3536, stream, sizeof(stream));
+    assert(stream_len && stream_len < 4000);
 
-    /* Stored blocks via level 0. */
-    stream_len = gzip_of(plain, 3336, stream, sizeof(stream), 0);
-    assert(stream_len > 3336);
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) == 0);
-    assert(produced == 3336 && !truncated &&
-           memcmp(output, plain, 3336) == 0);
+    /* Output cap exactly the payload size: the decode finishes when the
+     * buffer is full even before any end marker. */
+    assert(lzma_decode(stream, stream_len, output, 3536, &produced) == 0);
+    assert(produced == 3536 && memcmp(output, plain, 3536) == 0);
 
-    /* Short repetitive payload lands in a fixed-Huffman block. */
+    /* Larger cap: the stream's end marker terminates the decode. */
+    assert(lzma_decode(stream, stream_len, output, sizeof(output),
+                       &produced) == 0);
+    assert(produced == 3536 && memcmp(output, plain, 3536) == 0);
+
+    /* All-zero payload: short-rep and rep0-match paths. */
+    memset(plain, 0, 4096);
+    stream_len = lzma_of(plain, 4096, stream, sizeof(stream));
+    assert(stream_len && stream_len < 200);
+    assert(lzma_decode(stream, stream_len, output, sizeof(output),
+                       &produced) == 0);
+    assert(produced == 4096);
+
+    /* Short text: literal-dominated stream. */
     for (unsigned i = 0; i < 240; i++) plain[i] = (unsigned char)("hello world "[i % 12]);
-    stream_len = gzip_of(plain, 240, stream, sizeof(stream), 9);
-    assert(stream_len < 100);
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) == 0);
-    assert(produced == 240 && !truncated &&
-           memcmp(output, plain, 240) == 0);
-
-    /* Output exhaustion truncates instead of failing. */
-    assert(gzip_inflate(stream, stream_len, output, 128,
-                        &produced, &truncated) == 0);
-    assert(produced == 128 && truncated && memcmp(output, plain, 128) == 0);
+    stream_len = lzma_of(plain, 240, stream, sizeof(stream));
+    assert(stream_len && stream_len < 250);
+    assert(lzma_decode(stream, stream_len, output, sizeof(output),
+                       &produced) == 0);
+    assert(produced == 240 && memcmp(output, plain, 240) == 0);
 
     /* Malformed streams are refused. */
-    assert(gzip_inflate(stream, 9, output, sizeof(output), &produced,
-                        &truncated) != 0);
-    stream_len = gzip_of(plain, 240, stream, sizeof(stream), 9);
-    stream[2] = 9; /* unknown compression method */
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) != 0);
-    stream_len = gzip_of(plain, 240, stream, sizeof(stream), 9);
-    stream[stream_len - 4] ^= 0xff; /* corrupt ISIZE */
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) == -12);
-    stream_len = gzip_of(plain, 240, stream, sizeof(stream), 9);
-    stream[10] = 0x07; /* reserved block type 3 */
-    assert(gzip_inflate(stream, stream_len, output, sizeof(output),
-                        &produced, &truncated) == -3);
+    assert(lzma_decode(stream, 10, output, sizeof(output), &produced) == -1);
+    stream_len = lzma_of(plain, 240, stream, sizeof(stream));
+    stream[0] = 225; /* impossible props byte */
+    assert(lzma_decode(stream, stream_len, output, sizeof(output),
+                       &produced) == -1);
+    stream_len = lzma_of(plain, 240, stream, sizeof(stream));
+    assert(lzma_decode(stream, stream_len / 2, output, sizeof(output),
+                       &produced) == -1); /* truncated mid-stream */
+    stream_len = lzma_of(plain, 240, stream, sizeof(stream));
+    stream[13] ^= 0xff; /* corrupt the range coder seed */
+    assert(lzma_decode(stream, stream_len, output, sizeof(output),
+                       &produced) == -1);
 
     /* Header validation matrix on decoded bytes. */
     write_header(plain, 0x14000010, 0, 0, 48168960);
@@ -237,27 +241,24 @@ int main(void)
     put_le32(plain + 56, 0x644d5242);
     assert(image_header_fields(plain, &text_offset, &declared) == 0);
 
-    /* Present() peeks the embedded gzip stream without inflating it
-     * fully; the fixed 1024-byte blob span tolerates trailing space.
-     * The stream must decode past the 128-byte peek window so the
-     * truncation the peek relies on actually happens. */
-    write_header(plain, 0x14000010, 0, 0, 48168960);
+    /* Present() trusts the 20-byte self-describing header, so the menu
+     * probe never decodes; the fixed blob span tolerates trailing
+     * space and the stream itself may be tiny. */
     memset(test_image_blob, 0, sizeof(test_image_blob));
-    stream_len = gzip_of(plain, 256, test_image_blob, sizeof(test_image_blob), 1);
-    assert(stream_len && stream_len <= sizeof(test_image_blob));
+    memcpy(test_image_blob, "YKAL", 4);
+    put_le64(test_image_blob + 4, 0);
+    put_le64(test_image_blob + 12, 48168960);
+    stream_len = lzma_of(plain, 240, test_image_blob + ANDROID_PAYLOAD_HEADER,
+                         sizeof(test_image_blob) - ANDROID_PAYLOAD_HEADER);
+    assert(stream_len);
     assert(lk_platform_android_present() == 1);
-    write_header(plain, 0xfa405a4d, 0x14a1bfff, 0x80000, 2097152);
-    memset(test_image_blob, 0, sizeof(test_image_blob));
-    stream_len = gzip_of(plain, 256, test_image_blob, sizeof(test_image_blob), 1);
-    assert(lk_platform_android_present() == 1);
-    write_header(plain, 0xd503201f, 0, 0, 48168960);
-    memset(test_image_blob, 0, sizeof(test_image_blob));
-    stream_len = gzip_of(plain, 256, test_image_blob, sizeof(test_image_blob), 1);
+    put_le64(test_image_blob + 4, 0x300000); /* implausible text_offset */
     assert(lk_platform_android_present() == 0);
-    write_header(plain, 0x14000010, 0, 0, 48168960);
-    memset(test_image_blob, 0, sizeof(test_image_blob));
-    stream_len = gzip_of(plain, 256, test_image_blob, sizeof(test_image_blob), 1);
-    test_image_blob[0] = 0x1e; /* not gzip */
+    put_le64(test_image_blob + 4, 0);
+    test_image_blob[0] = 'X'; /* broken magic */
+    assert(lk_platform_android_present() == 0);
+    test_image_blob[0] = 'Y';
+    put_le64(test_image_blob + 12, 0); /* missing declared size */
     assert(lk_platform_android_present() == 0);
 
     /* The recovery rewrite keeps the property length, drops the
@@ -299,6 +300,6 @@ int main(void)
     assert(lk_fdt_open(fdt, sizeof(fdt), &tree) == 0);
     assert(rewrite_recovery_bootargs(&tree) == -1);
 
-    puts("Android chainload inflate, header and recovery bootargs tests passed");
+    puts("Android chainload LZMA, header and recovery bootargs tests passed");
     return 0;
 }

@@ -103,7 +103,7 @@ out/tests/memu_test: build/tests/memu_test.c application/memu/state.c $(wildcard
 out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices/mediatek/xiaomi-corot/android.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
-		build/tests/android_test.c application/fdt/fdt.c -lz \
+		build/tests/android_test.c application/fdt/fdt.c -llzma \
 		-Wl,--defsym=__android_image_start=test_image_blob \
 		-Wl,--defsym=__android_image_end=test_image_blob+1024 \
 		-o $@
