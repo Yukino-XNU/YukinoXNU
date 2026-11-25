@@ -20,13 +20,16 @@
 #include <lk/types.h>
 
 extern char __image_start[] __attribute__((visibility("hidden")));
+extern char __image_end[] __attribute__((visibility("hidden")));
 void lk_android_chain_entry(void *fdt, void *entry)
     __attribute__((visibility("hidden")));
 
-/* The stock Image may be placed at any 2 MiB-aligned DRAM address; this
- * one sits 256 MiB above the LK load area, clear of the FDT, the initrd
- * (which holds the payload) and every region the loader occupies. */
-#define ANDROID_IMAGE_TARGET 0x50000000ULL
+/* The stock Image may be placed at any 2 MiB-aligned DRAM address. This
+ * one sits just above the LK image and below the live FDT (0x47c80000),
+ * inside the free DRAM window that no /reserved-memory block covers, so
+ * a ~46 MiB decode never touches LK, the FDT or the initrd. The runtime
+ * overlap checks below reject any layout that would. */
+#define ANDROID_IMAGE_TARGET 0x40200000ULL
 
 /* Payload header inside the concatenated initrd: "YKAL" magic,
  * text_offset (LE64), declared image size (LE64), stream bytes (LE64),
@@ -411,7 +414,7 @@ static const unsigned char *payload_stream(lk_u64 *stream_bytes,
         if (offset > 0x200000 || size < 0x100000 ||
             size > 0x10000000ULL || bytes < 14 ||
             p + ANDROID_PAYLOAD_HEADER + bytes > end)
-            return 0;
+            continue;
         *stream_bytes = bytes;
         *text_offset = offset;
         *declared = size;
@@ -538,10 +541,16 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
 
     lk_u64 entry = ANDROID_IMAGE_TARGET + text_offset;
     lk_u64 footprint = entry + declared;
-    lk_u64 fdt_address = (lk_u64)(lk_uptr)chain_tree.data;
-    lk_u64 lk_base = (lk_u64)(lk_uptr)__image_start;
-    if (footprint > fdt_address || footprint > lk_base ||
-        footprint > initrd_start)
+    lk_u64 fdt_begin = (lk_u64)(lk_uptr)chain_tree.data;
+    lk_u64 fdt_end = fdt_begin + chain_tree.total_size;
+    lk_u64 lk_begin = (lk_u64)(lk_uptr)__image_start;
+    lk_u64 lk_end = (lk_u64)(lk_uptr)__image_end;
+    /* The decoded image must be disjoint from LK, the live FDT and the
+     * initrd. A binary image cannot fit "below" the LK base, so test for
+     * genuine range overlap instead of ordering. */
+    if ((entry < lk_end && lk_begin < footprint) ||
+        (entry < fdt_end && fdt_begin < footprint) ||
+        (entry < initrd_end && initrd_start < footprint))
         android_refused(
             "YukinoXNU: Android boot refused; footprint overlaps FDT or LK\n");
 
@@ -550,7 +559,7 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     lk_puts("-");
     lk_puthex(initrd_end);
     lk_puts(" FDT=");
-    lk_puthex(fdt_address);
+    lk_puthex(fdt_begin);
     lk_puts("\n");
     lk_puts("YukinoXNU: Android payload bytes=");
     lk_putdec(stream_bytes);
@@ -582,7 +591,7 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     lk_putdec(produced);
     lk_puts("\n");
     lk_puts("YukinoXNU: entering Android\n");
-    lk_android_chain_entry((void *)(lk_uptr)fdt_address,
+    lk_android_chain_entry((void *)(lk_uptr)fdt_begin,
                            (void *)(lk_uptr)entry);
     for (;;) ;
 }

@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Append an extra vendor ramdisk fragment to a captured vendor_boot.
+"""Extend the stock vendor_boot ramdisk with the Android chainload payload.
 
-The corot loader refuses gunzip outputs past roughly 15 MiB and treats
-boot-image ramdisk slots as small (the stock GKI layout), so the only
-proven path for a multi-megabyte payload is the vendor ramdisk section
-the stock image itself carries at 39.6 MiB. This tool rebuilds the
-partition with one extra fragment: the payload is wrapped in the same
-LZ4-legacy container the stock fragments use, a second vendor ramdisk
-table entry (type DLKM) describes it, and the DTB/table sections shift
-behind the grown ramdisk. The header keeps every stock field except
-the sizes and offsets that must move.
+Why this channel: the corot loader is proven to decompress the stock
+vendor ramdisk section (41,525,890 bytes of LZ4-legacy that inflate to
+84,408,064 bytes) on every boot, while the boot-image kernel and ramdisk
+slots are capped near 15 MiB of gunzip output. The payload therefore
+rides inside the vendor ramdisk frame.
 
-The MTK table entry layout observed on this device is 108 bytes:
-size (LE64), type (LE32), name (32 bytes), offset (LE64), board id
-(16 bytes), vendor custom (44 bytes). The first entry is copied and
-only its size, type, name and offset change, so board identity and any
-vendor custom data survive verbatim.
+Why one fragment and one frame: the loader is not documented to split the
+ramdisk section per table entry. Appending a *second* LZ4 frame behind the
+stock one (the earlier attempt) leaves a stream where the next 4-byte size
+word is the frame magic 0x184C2102, i.e. a 406 MiB block -- every
+conforming decoder, whole-section or per-entry, dies right there. This
+tool instead appends literal-only blocks to the stock frame itself and
+keeps exactly one table entry (type 1, offset 0) whose size covers the
+whole section, so both interpretations decode to the same bytes.
+
+The appended bytes are a valid newc cpio archive holding the YKAL payload
+file, so the kernel's initramfs parser sees a second archive after the
+stock trailer instead of junk. LK finds the payload by scanning the
+initrd for the YKAL magic; the 28-byte header lets it skip the cpio
+framing without decoding anything.
 """
 import argparse
 import struct
@@ -23,128 +28,127 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from boot_image import lz4_legacy_payload, region  # noqa: E402
+from boot_image import region  # noqa: E402
 
 ENTRY_SIZE = 108
+PARTITION_SIZE = 64 << 20
+BLOCK = 8 << 20
+YKAL_HEADER = 28
 
 
-def lz4_legacy_decode_len(stream):
-    """Byte length a legacy literal-only stream decodes to, for checks."""
-    total = 0
-    pos = 4
-    while pos + 4 <= len(stream):
-        block = struct.unpack_from("<I", stream, pos)[0]
-        pos += 4
-        if block == 0:
-            break
-        if block & 0x80000000:
-            total += block & 0x7FFFFFFF
-            pos += block & 0x7FFFFFFF
-            continue
-        token = stream[pos]
-        pos += 1
-        literals = token >> 4
-        while literals == 15:
-            more = stream[pos]
-            pos += 1
-            literals += more
-            if more != 255:
-                break
-        total += literals
-        pos += literals
-        # Skip the match section of a compressed block.
-        if pos + 2 <= len(stream):
-            pos += 2
-            match = token & 15
-            while match == 15:
-                more = stream[pos]
-                pos += 1
-                match += more
-                if more != 255:
-                    break
-    return total
+def lz4_literal_blocks(data):
+    """LZ4-legacy blocks (no frame magic) of literal-only sequences."""
+    out = bytearray()
+    for offset in range(0, len(data), BLOCK):
+        block = data[offset:offset + BLOCK]
+        sequence = bytearray()
+        literals = len(block)
+        if literals < 15:
+            sequence.append(literals << 4)
+        else:
+            sequence.append(15 << 4)
+            remaining = literals - 15
+            while remaining >= 255:
+                sequence.append(255)
+                remaining -= 255
+            sequence.append(remaining)
+        sequence += block
+        out += struct.pack("<I", len(sequence)) + sequence
+    return bytes(out)
+
+
+def newc_entry(name, data):
+    name = name.encode() + b"\0"
+    fields = [1, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
+    header = b"070701" + b"".join(f"{value:08x}".encode() for value in fields)
+    out = bytearray(header) + name
+    out += bytes((-len(out)) % 4)
+    out += data
+    out += bytes((-len(out)) % 4)
+    return bytes(out)
+
+
+def cpio_archive(name, data):
+    trailer = b"TRAILER!!!\0"
+    fields = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(trailer), 0]
+    tail = b"070701" + b"".join(f"{value:08x}".encode() for value in fields) + trailer
+    tail += bytes((-len(tail)) % 4)
+    return newc_entry(name, data) + tail
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vendor-boot", type=Path, required=True)
-    parser.add_argument("--fragment", type=Path, required=True,
-                        help="raw payload bytes; wrapped in LZ4-legacy here")
-    parser.add_argument("--name", default="yukino_payload")
+    parser.add_argument("--payload", type=Path, required=True,
+                        help="YKAL + LZMA1 payload bytes")
+    parser.add_argument("--name", default="android_payload")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--partition-size", type=lambda s: int(s, 0),
+                        default=PARTITION_SIZE)
     args = parser.parse_args()
 
     vendor = args.vendor_boot.read_bytes()
     if vendor[:8] != b"VNDRBOOT":
         raise SystemExit("vendor_boot magic missing")
-    version, page, kernel_addr, ramdisk_addr, ramdisk_size = \
-        struct.unpack_from("<5I", vendor, 8)
-    header_size, dtb_size, dtb_address = struct.unpack_from("<IIQ", vendor, 2096)
-    # v4 additions start at 2112: the 8-byte dtb_addr ends there.
+    version, page = struct.unpack_from("<2I", vendor, 8)
+    ramdisk_size = struct.unpack_from("<I", vendor, 24)[0]
+    header_size, dtb_size = struct.unpack_from("<II", vendor, 2096)
     table_size, entry_num, entry_stride, bootconfig_size = \
         struct.unpack_from("<4I", vendor, 2112)
     if version != 4 or header_size != 2128 or entry_stride != ENTRY_SIZE:
         raise SystemExit("unexpected vendor_boot layout")
+    if entry_num != 1 or table_size != ENTRY_SIZE:
+        raise SystemExit("expected exactly one stock vendor ramdisk fragment")
     align = lambda n: (n + page - 1) // page * page
 
-    table_off = align(header_size) + align(ramdisk_size) + align(dtb_size)
-    bootconfig_off = table_off + align(table_size)
-    table = region(vendor, table_off, entry_num * entry_stride)
-    entries = [table[i * entry_stride:(i + 1) * entry_stride]
-               for i in range(entry_num)]
-    entry0 = bytearray(entries[0])
-    if len(entry0) != ENTRY_SIZE:
-        raise SystemExit("first table entry truncated")
-    stock_offset = struct.unpack_from("<Q", entry0, 44)[0]
-    if stock_offset != 0:
+    ramdisk_off = align(header_size)
+    ramdisk = region(vendor, ramdisk_off, ramdisk_size)
+    dtb = region(vendor, ramdisk_off + align(ramdisk_size), dtb_size)
+    table_off = ramdisk_off + align(ramdisk_size) + align(dtb_size)
+    entry = bytearray(region(vendor, table_off, ENTRY_SIZE))
+    if struct.unpack_from("<I", entry, 8)[0] != 1:
+        raise SystemExit("stock fragment is not type 1 (platform)")
+    if struct.unpack_from("<Q", entry, 44)[0] != 0:
         raise SystemExit("stock fragment does not start at region offset 0")
+    if struct.unpack_from("<Q", entry, 0)[0] != ramdisk_size:
+        raise SystemExit("stock table size and header ramdisk size disagree")
 
-    fragment = lz4_legacy_payload(args.fragment.read_bytes())
-    if len(fragment) >= 16 << 20:
-        raise SystemExit("fragment too large for the spare partition space")
+    payload = args.payload.read_bytes()
+    if payload[:4] != b"YKAL" or len(payload) != YKAL_HEADER + \
+            struct.unpack_from("<Q", payload, 20)[0]:
+        raise SystemExit("payload is not a YKAL + LZMA1 stream")
 
-    new_offset = ramdisk_size  # append behind the stock region, no padding
-    new_entry = bytearray(entry0)
-    struct.pack_into("<Q", new_entry, 0, len(fragment))
-    struct.pack_into("<I", new_entry, 8, 3)  # VENDOR_RAMDISK_TYPE_DLKM
-    name = args.name.encode()
-    new_entry[12:44] = name[:32].ljust(32, b"\0")
-    struct.pack_into("<Q", new_entry, 44, new_offset)
-    entries.append(bytes(new_entry))
-
-    ramdisk = region(vendor, align(header_size), ramdisk_size)
-    dtb = region(vendor, align(header_size) + align(ramdisk_size), dtb_size)
-    bootconfig = region(vendor, bootconfig_off, bootconfig_size) \
-        if bootconfig_size else b""
+    archive = cpio_archive(args.name, payload)
+    extension = lz4_literal_blocks(archive)
 
     out = bytearray()
     out += vendor[:header_size]
     out += bytes((-len(out)) % page)
     out += ramdisk
-    out += fragment
+    out += extension
     out += bytes((-len(out)) % page)
     out += dtb
     out += bytes((-len(out)) % page)
-    out += b"".join(entries)
+    new_ramdisk_size = ramdisk_size + len(extension)
+    struct.pack_into("<Q", entry, 0, new_ramdisk_size)
+    out += entry
     out += bytes((-len(out)) % page)
-    out += bootconfig
+    if bootconfig_size:
+        raise SystemExit("stock bootconfig unexpected on this device")
+    if len(out) > args.partition_size:
+        raise SystemExit("patched vendor_boot exceeds the partition size")
 
-    new_ramdisk_size = ramdisk_size + len(fragment)
-    new_table_size = len(entries) * entry_stride
     struct.pack_into("<I", out, 24, new_ramdisk_size)
-    struct.pack_into("<I", out, 2112, new_table_size)
-    struct.pack_into("<I", out, 2116, len(entries))
+    out += bytes(args.partition_size - len(out))
 
-    total = len(out)
     if args.output == args.vendor_boot:
         raise SystemExit("refusing to overwrite the stock capture")
     args.output.write_bytes(out)
     print(f"vendor_boot: ramdisk {ramdisk_size} -> {new_ramdisk_size} "
-          f"({new_ramdisk_size / 1048576:.2f} MiB), fragments {entry_num} -> "
-          f"{len(entries)}, image {total} bytes ({total / 1048576:.2f} MiB)")
-    print(f"fragment {args.fragment.name}: {len(fragment)} bytes LZ4-legacy "
-          f"appended at region offset {new_offset:#x}, table "
-          f"{new_table_size} bytes, type DLKM")
+          f"({new_ramdisk_size / 1048576:.2f} MiB), one platform fragment, "
+          f"image {len(out)} bytes ({len(out) / 1048576:.2f} MiB)")
+    print(f"appended {len(extension)} bytes of LZ4 blocks that inflate to a "
+          f"{len(archive)}-byte cpio holding {args.name} ({len(payload)} bytes)")
 
 
 if __name__ == "__main__":

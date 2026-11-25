@@ -105,6 +105,7 @@ out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
 		build/tests/android_test.c application/fdt/fdt.c -llzma \
 		-Wl,--defsym=__image_start=test_image_base \
+		-Wl,--defsym=__image_end=test_image_base+64 \
 		-o $@
 
 out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/buttons.h build/lk.mk
