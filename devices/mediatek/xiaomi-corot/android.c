@@ -1,41 +1,43 @@
 /* corot (MT6985) Android chainload: the strong platform hooks behind the
  * boot-menu Android and Recovery entries, following docs/lk-boot-menu.md.
  *
- * The stock bootloader already loaded the init_boot and vendor_boot
- * ramdisks into the initrd region and described them plus the Android
- * bootargs in the live FDT. The corot loader only accepts the legacy v2
- * boot header with a gzip kernel and refuses gunzip outputs past roughly
- * 16 MiB, so the stock kernel is embedded as an LZMA1 (.lzma alone)
- * stream behind a 20-byte self-describing header; selecting Android
- * decodes it straight to the DRAM base and enters it with the live FDT.
- * Recovery additionally rewrites the chosen bootargs, dropping the
- * androidboot tokens and the bootconfig token, so the ramdisk's
- * force_normal_boot cannot override the recovery request. */
+ * The corot loader only accepts the legacy v2 boot header with a gzip
+ * kernel and refuses gunzip outputs past roughly 15 MiB, so the LK image
+ * itself stays tiny and the stock kernel travels in the boot image's
+ * ramdisk slot: the loader concatenates that ramdisk in front of the
+ * init_boot and vendor_boot ramdisks inside the live initrd region,
+ * where a 28-byte self-describing header ("YKAL", text_offset, declared
+ * image size, stream bytes) lets both the menu probe and the boot path
+ * find it without decoding anything. Selecting Android inflates the
+ * LZMA1 stream straight to a 2 MiB-aligned target well above LK, the
+ * FDT and the initrd, and enters it with the live FDT. Recovery
+ * additionally rewrites the chosen bootargs, dropping the androidboot
+ * tokens and the bootconfig token, so the ramdisk's force_normal_boot
+ * cannot override the recovery request. */
 #include <lk/fdt.h>
 #include <lk/log.h>
 #include <lk/platform.h>
 #include <lk/types.h>
 
-extern const unsigned char __android_image_start[]
-    __attribute__((visibility("hidden")));
-extern const unsigned char __android_image_end[]
-    __attribute__((visibility("hidden")));
 extern char __image_start[] __attribute__((visibility("hidden")));
 void lk_android_chain_entry(void *fdt, void *entry)
     __attribute__((visibility("hidden")));
 
-/* MT6985 DRAM starts at 0x40000000; the Image lands text_offset bytes
- * above this 2 MiB-aligned base. The live FDT, the initrd and LK itself
- * (holding the embedded stream) all sit higher, so the decoded footprint
- * must stay strictly below them. */
-#define ANDROID_DRAM_BASE 0x40000000ULL
+/* The stock Image may be placed at any 2 MiB-aligned DRAM address; this
+ * one sits 256 MiB above the LK load area, clear of the FDT, the initrd
+ * (which holds the payload) and every region the loader occupies. */
+#define ANDROID_IMAGE_TARGET 0x50000000ULL
 
-/* Embedded payload: "YKAL" magic, text_offset (LE64), declared image
- * size (LE64), then a plain LZMA1 alone stream. The header exists so
- * the menu probe never has to decode anything. */
-#define ANDROID_PAYLOAD_HEADER 20
+/* Payload header inside the concatenated initrd: "YKAL" magic,
+ * text_offset (LE64), declared image size (LE64), stream bytes (LE64),
+ * then a plain LZMA1 alone stream. The boot ramdisk leads the initrd,
+ * but the scan tolerates other leading segments (the XNU bundle's gzip
+ * cpio fails the magic check harmlessly). */
+#define ANDROID_PAYLOAD_HEADER 28
+#define ANDROID_PAYLOAD_SCAN (1 << 20)
 
 static struct lk_fdt chain_tree;
+static struct lk_fdt *payload_tree;
 static char rebuilt_bootargs[2048];
 
 static lk_u32 read_le32(const unsigned char *p)
@@ -49,11 +51,6 @@ static lk_u64 read_le64(const unsigned char *p)
     return (lk_u64)read_le32(p) | (lk_u64)read_le32(p + 4) << 32;
 }
 
-static lk_u64 payload_bytes(void)
-{
-    return (lk_u64)(lk_uptr)(__android_image_end - __android_image_start);
-}
-
 _Noreturn static void android_refused(const char *reason)
 {
     lk_puts(reason);
@@ -62,6 +59,11 @@ _Noreturn static void android_refused(const char *reason)
 #else
     for (;;) ;
 #endif
+}
+
+void lk_platform_android_notify(struct lk_fdt *tree)
+{
+    payload_tree = tree;
 }
 
 /* --- Minimal LZMA1 alone decoder (range coder, literal/match/rep) --- */
@@ -386,20 +388,38 @@ static int lzma_decode(const unsigned char *stream, lk_u64 stream_len,
     return 0;
 }
 
-/* The payload header straight from the embedded section: magic,
- * text_offset and declared image size, all validated. */
-static int payload_header(lk_u64 *text_offset, lk_u64 *declared)
+/* Locate the payload inside the live initrd. Returns the LZMA stream
+ * pointer and its exact byte count, or null when no valid header sits
+ * within the leading scan window. */
+static const unsigned char *payload_stream(lk_u64 *stream_bytes,
+                                           lk_u64 *text_offset,
+                                           lk_u64 *declared)
 {
-    if (payload_bytes() < ANDROID_PAYLOAD_HEADER + 14) return 0;
-    if (__android_image_start[0] != 'Y' || __android_image_start[1] != 'K' ||
-        __android_image_start[2] != 'A' || __android_image_start[3] != 'L')
+    if (!payload_tree) return 0;
+    lk_u64 start, end;
+    if (lk_fdt_chosen_u64(payload_tree, "linux,initrd-start", &start) ||
+        lk_fdt_chosen_u64(payload_tree, "linux,initrd-end", &end) ||
+        end <= start)
         return 0;
-    lk_u64 offset = read_le64(__android_image_start + 4);
-    lk_u64 size = read_le64(__android_image_start + 12);
-    if (offset > 0x200000 || size < 0x100000 || size > 0x10000000ULL) return 0;
-    *text_offset = offset;
-    *declared = size;
-    return 1;
+    lk_u64 limit = start + ANDROID_PAYLOAD_SCAN;
+    if (limit > end) limit = end;
+    for (lk_u64 p = start; p + ANDROID_PAYLOAD_HEADER + 14 <= limit; p += 4) {
+        const unsigned char *q = (const unsigned char *)(lk_uptr)p;
+        if (q[0] != 'Y' || q[1] != 'K' || q[2] != 'A' || q[3] != 'L')
+            continue;
+        lk_u64 offset = read_le64(q + 4);
+        lk_u64 size = read_le64(q + 12);
+        lk_u64 bytes = read_le64(q + 20);
+        if (offset > 0x200000 || size < 0x100000 ||
+            size > 0x10000000ULL || bytes < 14 ||
+            p + ANDROID_PAYLOAD_HEADER + bytes > end)
+            return 0;
+        *stream_bytes = bytes;
+        *text_offset = offset;
+        *declared = size;
+        return q + ANDROID_PAYLOAD_HEADER;
+    }
+    return 0;
 }
 
 static int image_header_fields(const unsigned char *image,
@@ -495,16 +515,18 @@ static int rewrite_recovery_bootargs(struct lk_fdt *tree)
 
 int lk_platform_android_present(void)
 {
-    lk_u64 text_offset, declared;
-    return payload_header(&text_offset, &declared);
+    lk_u64 stream_bytes, text_offset, declared;
+    return payload_stream(&stream_bytes, &text_offset, &declared) != 0;
 }
 
 _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
 {
     lk_debug_event("android.chain", 1);
-    lk_u64 text_offset, declared;
-    if (!payload_header(&text_offset, &declared))
-        android_refused("YukinoXNU: Android payload header malformed\n");
+    lk_u64 stream_bytes, text_offset, declared;
+    const unsigned char *stream =
+        payload_stream(&stream_bytes, &text_offset, &declared);
+    if (!stream)
+        android_refused("YukinoXNU: Android payload missing from initrd\n");
 
     const struct lk_fdt *live = fdt;
     if (!live || !live->data ||
@@ -516,12 +538,12 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
         initrd_end <= initrd_start)
         android_refused("YukinoXNU: Android boot refused; no initrd in live FDT\n");
 
-    lk_u64 destination = ANDROID_DRAM_BASE + text_offset;
-    lk_u64 footprint = destination + declared;
+    lk_u64 entry = ANDROID_IMAGE_TARGET + text_offset;
+    lk_u64 footprint = entry + declared;
     lk_u64 fdt_address = (lk_u64)(lk_uptr)chain_tree.data;
     lk_u64 lk_base = (lk_u64)(lk_uptr)__image_start;
     if (footprint > fdt_address || footprint > lk_base ||
-        footprint > (lk_u64)(lk_uptr)__android_image_start)
+        footprint > initrd_start)
         android_refused(
             "YukinoXNU: Android boot refused; footprint overlaps FDT or LK\n");
 
@@ -533,11 +555,11 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     lk_puthex(fdt_address);
     lk_puts("\n");
     lk_puts("YukinoXNU: Android payload bytes=");
-    lk_putdec(payload_bytes());
+    lk_putdec(stream_bytes);
     lk_puts(" declared=");
     lk_putdec(declared);
     lk_puts(" entry=");
-    lk_puthex(destination);
+    lk_puthex(entry);
     lk_puts(" recovery=");
     lk_putdec((unsigned)recovery);
     lk_puts("\n");
@@ -548,14 +570,13 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
 
     lk_puts("YukinoXNU: Android decoding\n");
     lk_u64 produced;
-    if (lzma_decode(__android_image_start + ANDROID_PAYLOAD_HEADER,
-                    payload_bytes() - ANDROID_PAYLOAD_HEADER,
-                    (unsigned char *)(lk_uptr)destination, declared,
+    if (lzma_decode(stream, stream_bytes,
+                    (unsigned char *)(lk_uptr)ANDROID_IMAGE_TARGET, declared,
                     &produced) ||
         produced < 0x100000 ||
-        !image_header_fields((const unsigned char *)(lk_uptr)destination,
+        !image_header_fields((const unsigned char *)(lk_uptr)ANDROID_IMAGE_TARGET,
                              &text_offset, &declared) ||
-        text_offset != destination - ANDROID_DRAM_BASE)
+        text_offset != entry - ANDROID_IMAGE_TARGET)
         android_refused("YukinoXNU: Android decode failed or Image invalid\n");
 
     lk_debug_event("android.chain", 2);
@@ -564,6 +585,6 @@ _Noreturn void lk_platform_android_boot(void *fdt, int recovery)
     lk_puts("\n");
     lk_puts("YukinoXNU: entering Android\n");
     lk_android_chain_entry((void *)(lk_uptr)fdt_address,
-                           (void *)(lk_uptr)destination);
+                           (void *)(lk_uptr)entry);
     for (;;) ;
 }

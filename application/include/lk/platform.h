@@ -12,6 +12,7 @@ int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *rang
 /* Optional platform boot targets. Weak defaults are provided by main.c so a
  * platform without Android support still builds; a platform with a stock
  * Android image overrides them with strong definitions. */
+void lk_platform_android_notify(struct lk_fdt *tree);
 int lk_platform_android_present(void);
 _Noreturn void lk_platform_android_boot(void *fdt, int recovery);
 _Noreturn void lk_platform_power_off(void);

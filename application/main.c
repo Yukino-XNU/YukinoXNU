@@ -198,6 +198,8 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.initrd_end = end;
         extra[extra_count++] = (struct lk_memory_range){start, end - start};
         lk_puts("YukinoXNU: initrd located (not loaded)\n");
+        /* Android payloads ride in the boot ramdisk inside this region. */
+        lk_platform_android_notify(&boot_tree);
     }
     struct lk_framebuffer framebuffer;
     int framebuffer_status = lk_device_framebuffer(&boot_tree, &framebuffer);
@@ -365,6 +367,11 @@ _Noreturn void lk_main(lk_u64 x0, lk_u64 x1, lk_u64 x2, lk_u64 x3,
 /* Weak defaults keep the generic loader buildable on platforms without a
  * stock Android payload.  The Pearl platform provides strong definitions;
  * the boot contract is documented in docs/lk-boot-menu.md. */
+__attribute__((weak)) void lk_platform_android_notify(struct lk_fdt *tree)
+{
+    (void)tree;
+}
+
 __attribute__((weak)) int lk_platform_android_present(void)
 {
     return 0;

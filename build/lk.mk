@@ -165,12 +165,10 @@ $(OUT)/wifi-payload.o: $(WIFI_FIRMWARE_BUNDLE) force-wifi-bundle | toolchain
 		--rename-section .data=.wifi_payload,alloc,load,readonly,data,contents "$<" "$@"
 endif
 ifneq ($(strip $(ANDROID_IMAGE_BUNDLE)),)
-OBJECTS += $(OUT)/android-image.o
-.PHONY: force-android-image
-$(OUT)/android-image.o: $(ANDROID_IMAGE_BUNDLE) force-android-image | toolchain
-	@mkdir -p $(@D)
-	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
-		--rename-section .data=.android_image,alloc,load,readonly,data,contents "$<" "$@"
+# The Android payload rides in the boot image's ramdisk slot (the loader
+# concatenates it into the live initrd), never inside the LK image: the
+# corot loader rejects gunzip outputs past roughly 15 MiB, and an embedded
+# payload would push LK over that line.
 endif
 DEPFILES := $(OBJECTS:.o=.d) $(OUT)/build/tests/exception_entry.c.d $(OUT)/build/tests/smp_entry.c.d $(OUT)/build/tests/main_handoff.c.d
 DEPFILES += $(OUT)/build/tests/menu_entry.c.d
@@ -421,9 +419,14 @@ boot: all
 
 boot-v2: all
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
+	$(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
+	  $(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
+	    $(if $(filter-out $(XNU_PAYLOAD),$(ANDROID_IMAGE_BUNDLE)),\
+	      $(if $(XNU_PAYLOAD),mkdir -p $(OUT) && cat $(XNU_PAYLOAD) $(ANDROID_IMAGE_BUNDLE) > $(OUT)/combined-ramdisk.img))))
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
-		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
+		$(if $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE),\
+		  --ramdisk "$(if $(XNU_PAYLOAD),$(if $(ANDROID_IMAGE_BUNDLE),$(OUT)/combined-ramdisk.img,$(XNU_PAYLOAD)),$(ANDROID_IMAGE_BUNDLE))") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
