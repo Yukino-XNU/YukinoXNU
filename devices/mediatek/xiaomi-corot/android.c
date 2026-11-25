@@ -30,11 +30,10 @@ void lk_android_chain_entry(void *fdt, void *entry)
 
 /* Payload header inside the concatenated initrd: "YKAL" magic,
  * text_offset (LE64), declared image size (LE64), stream bytes (LE64),
- * then a plain LZMA1 alone stream. The boot ramdisk leads the initrd,
- * but the scan tolerates other leading segments (the XNU bundle's gzip
- * cpio fails the magic check harmlessly). */
+ * then a plain LZMA1 alone stream. The payload rides as a DLKM vendor
+ * ramdisk fragment, which lands deep inside the initrd behind the
+ * generic and platform ramdisks, so the scan covers the whole region. */
 #define ANDROID_PAYLOAD_HEADER 28
-#define ANDROID_PAYLOAD_SCAN (1 << 20)
 
 static struct lk_fdt chain_tree;
 static struct lk_fdt *payload_tree;
@@ -401,8 +400,7 @@ static const unsigned char *payload_stream(lk_u64 *stream_bytes,
         lk_fdt_chosen_u64(payload_tree, "linux,initrd-end", &end) ||
         end <= start)
         return 0;
-    lk_u64 limit = start + ANDROID_PAYLOAD_SCAN;
-    if (limit > end) limit = end;
+    lk_u64 limit = end;
     for (lk_u64 p = start; p + ANDROID_PAYLOAD_HEADER + 14 <= limit; p += 4) {
         const unsigned char *q = (const unsigned char *)(lk_uptr)p;
         if (q[0] != 'Y' || q[1] != 'K' || q[2] != 'A' || q[3] != 'L')

@@ -305,10 +305,11 @@ int main(void)
         assert(lk_platform_android_present() == 0);
     }
 
-    /* A payload beyond the scan window is invisible. */
+    /* A payload deep inside the initrd (vendor ramdisk territory) is
+     * still found: the scan covers the whole region. */
     memset(initrd, 0, sizeof(initrd));
-    place_payload((1 << 20) + 4096, "YKAL", 0, 48168960, stream, stream_len);
-    assert(lk_platform_android_present() == 0);
+    place_payload((2 << 20) - 4096, "YKAL", 0, 48168960, stream, stream_len);
+    assert(lk_platform_android_present() == 1);
 
     /* A tree without initrd bounds hides the payload. */
     build_fdt(0, 0, sample_bootargs, 512);
