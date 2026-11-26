@@ -12,6 +12,9 @@ PLATFORM_VIRTUAL_TIMER_IRQ := 27
 PLATFORM_SOURCES += platform/mediatek/MT6985/entropy.c
 PLATFORM_FLAGS += -DLK_PLATFORM_SECURE_RNG
 PLATFORM_SOURCES += platform/mediatek/MT6985/ufs_resources.c
+# The boot loader keeps the inherited UFS link alive so the Android payload
+# trailer can be read back; the same driver serves the native XNU kernel.
+PLATFORM_SOURCES += platform/mediatek/MT6985/ufs.c
 
 XNU_PLATFORM_SOURCES := \
     platform/mediatek/MT6985/ufs.c \

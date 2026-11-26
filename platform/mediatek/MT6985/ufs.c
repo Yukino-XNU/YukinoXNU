@@ -96,15 +96,16 @@ int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     if(!io || !io->read32 || !io->write32 || !io->time_us ||
        !ao || !ao->read32 || !ao->write32 || !pdn || !pdn->read32 || !pdn->write32)
         return LK_BLOCK_INVALID;
-    if(mode<LK_UFS_INHERITED || mode>LK_UFS_COLD)return LK_BLOCK_INVALID;
+    if(mode<LK_UFS_INHERITED || mode>LK_UFS_HOST)return LK_BLOCK_INVALID;
     lk_u32 queue;int error=mt6985_ufs_legacy_mode(io,&queue);if(error)return error;
     lk_ufs_snapshot(io,&s->before);
     if(s->before.enable==0xffffffffU || s->before.cap==0xffffffffU)return LK_BLOCK_IO;
     if(s->before.doorbell || s->before.task_doorbell){
         /* Only our failed slot may be aborted. Never reset a bootloader queue. */
         lk_u64 list=(lk_u64)s->before.list_high<<32|s->before.list_low;
-        if(mode!=LK_UFS_RECOVER || !io->physical || list!=io->physical || s->before.task_doorbell ||
-           s->before.doorbell!=1)return LK_BLOCK_BUSY;
+        if((mode!=LK_UFS_RECOVER && mode!=LK_UFS_HOST) || !io->physical ||
+           list!=io->physical || s->before.task_doorbell || s->before.doorbell!=1)
+            return LK_BLOCK_BUSY;
     }
     if(mode==LK_UFS_INHERITED && !(s->before.enable&1))return LK_BLOCK_UNSUPPORTED;
     s->stage=2;
@@ -123,8 +124,14 @@ int mt6985_ufs_prepare(const struct lk_dma_io *io,const struct lk_dma_io *ao,
     delay(io,100);
     if((error=firmware(s,8,1,1)))return error;
     wr(io,0x24,0);wr(io,0x18,0); /* bootstrap has no runtime clock gating */
-    if(mode!=LK_UFS_INHERITED && (error=reset(io,ao,pdn,s,1)))return error;
-    if(rd(io,0x20)&FATAL_IS)return LK_BLOCK_IO;
+    /* HOST keeps the device out of reset so its LUN configuration survives. */
+    if(mode!=LK_UFS_INHERITED && (error=reset(io,ao,pdn,s,mode!=LK_UFS_HOST)))return error;
+    /* Resetting the device and re-enabling HCE latch stale error bits in IS
+     * before the link exists, so testing FATAL_IS here aborts every cold probe
+     * of a healthy controller. Clear them and continue: the link-startup loop
+     * and the post-link probe/status checks below still reject a link that
+     * genuinely fails to come up. */
+    wr(io,0x20,rd(io,0x20));
     s->ip_version=rd(io,0x2240);s->probe_before=probe(io,s);
     s->stage=5;
     /* Wait for any automatic Hibern8 transition to finish, then prevent new

@@ -18,7 +18,11 @@ int lk_ufs_uic(const struct lk_dma_io *io,lk_u32 command,lk_u32 argument,lk_u32 
     while(!(io->read32(io->context,0x30)&8))
         if(io->time_us(io->context)-start>=UIC_TIMEOUT_US)return LK_BLOCK_TIMEOUT;
     lk_u32 complete=0x400U|(command==0x18 ? 0x20U:power ? 0x10U:0);
-    if(io->read32(io->context,0x20)&0x70884U)return LK_BLOCK_IO;
+    /* A reset or HCE enable latches stale fatal bits before any command runs;
+     * failing here aborts every cold-probe UIC command. Clear them (W1C) and
+     * let the completion loop below judge what this command actually does. */
+    lk_u32 stale=io->read32(io->context,0x20)&0x70884U;
+    if(stale)io->write32(io->context,0x20,stale);
     io->write32(io->context,0x20,complete);
     io->write32(io->context,0x94,argument);
     io->write32(io->context,0x98,0);

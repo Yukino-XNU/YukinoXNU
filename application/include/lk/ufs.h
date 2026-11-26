@@ -61,8 +61,10 @@ struct lk_ufs_link_state {
 /* After a link/device reset: NOP handshake, set and poll fDeviceInit. */
 int lk_ufs_device_init(struct lk_ufs_host *);
 
-/* COLD is the normal kernel-driver probe; INHERITED remains diagnostic only. */
-enum lk_ufs_probe_mode { LK_UFS_INHERITED=0, LK_UFS_RECOVER=1, LK_UFS_COLD=2 };
+/* COLD is the normal kernel-driver probe; INHERITED remains diagnostic only.
+ * HOST resets and re-trains the host link without asserting the device RST_n,
+ * which keeps the bootloader's LUN configuration intact. */
+enum lk_ufs_probe_mode { LK_UFS_INHERITED=0, LK_UFS_RECOVER=1, LK_UFS_COLD=2, LK_UFS_HOST=3 };
 
 struct lk_ufs_device_info { lk_u32 spec_version, manufacturer, lun_count, enabled_luns; };
 int lk_ufs_read_descriptor(struct lk_ufs_host *,unsigned,unsigned,unsigned char *,lk_u32 *);
