@@ -160,7 +160,8 @@ def empty_ramdisk():
     return gzip_payload(cpio + bytes((-len(cpio)) % 4))
 
 
-def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gzip", partition_size=None):
+def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gzip",
+            partition_size=None, trailer=None, initramfs=None, trailer_offset=None):
     if (len(header) < 1584 or header[:8] != b"ANDROID!" or
             struct.unpack_from("<I", header, 40)[0] != 4 or
             struct.unpack_from("<I", header, 20)[0] != 1584 or
@@ -216,6 +217,50 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
     for payload in (kernel, ramdisk, dtb):
         result.extend(bytes((-len(result)) % page)); result.extend(payload)
     result.extend(bytes((-len(result)) % page))
+    # The Android Image trailer sits past every header-declared range: the
+    # stock loader never maps it, and LK reads it back through UFS by GPT name.
+    # It is deliberately excluded from the digest above.
+    if trailer is not None:
+        if not trailer or len(trailer) >= 1 << 32:
+            raise ValueError("non-empty bounded trailer required")
+        if partition_size is None:
+            raise ValueError("trailer requires the captured partition size")
+        if trailer_offset is not None:
+            # The stock loader verifies this partition's AVB footer and
+            # vbmeta, so the image must end before the captured vbmeta
+            # offset. Both offsets divide evenly into 2 MiB, so the trailer
+            # is simply placed at a fixed, page-aligned offset far below it.
+            if initramfs is not None:
+                raise ValueError("trailer_offset and initramfs are exclusive")
+            if trailer_offset < len(result) or trailer_offset + len(trailer) > partition_size:
+                raise ValueError("trailer offset exceeds the boot partition")
+            result.extend(bytes(trailer_offset - len(result)))
+            result.extend(trailer)
+        elif initramfs is not None:
+            # The loader also caps the ramdisk it will map, so both the stock
+            # initramfs and the Android Image ride past the boot image. A
+            # 24-byte descriptor directly before the payload carries the
+            # partition offset and length LK must read back through UFS.
+            if not initramfs or len(initramfs) >= 1 << 32:
+                raise ValueError("non-empty bounded initramfs required")
+            padded = initramfs + bytes((-len(initramfs)) % 4096)
+            total = len(padded) + 24 + len(trailer)
+            pad = partition_size - len(result) - total
+            if pad < 0:
+                raise ValueError("boot image, initramfs and payload exceed the partition")
+            offset = len(result) + pad
+            result.extend(bytes(pad))
+            result.extend(padded)
+            result.extend(b"YINI" + struct.pack("<IQQ", 0, len(initramfs), offset))
+            result.extend(trailer)
+        else:
+            # Pin the trailer to the end of the partition: LK reads a fixed
+            # tail window, so the payload must not straddle its start.
+            pad = partition_size - len(result) - len(trailer)
+            if pad < 0:
+                raise ValueError("boot image plus trailer exceeds the partition")
+            result.extend(bytes(pad))
+            result.extend(trailer)
     if partition_size is not None and (partition_size <= 0 or len(result) > partition_size):
         raise ValueError("boot image exceeds the device boot partition size")
     return bytes(result), source

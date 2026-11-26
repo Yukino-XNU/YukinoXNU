@@ -46,6 +46,13 @@ else ifneq ($(LK_MEMU_MIUIX),0)
 $(error LK_MEMU_MIUIX must be 0 or 1)
 endif
 
+LK_DIAGNOSTIC_PAINT ?= 0
+ifeq ($(LK_DIAGNOSTIC_PAINT),1)
+DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_PAINT
+else ifneq ($(LK_DIAGNOSTIC_PAINT),0)
+$(error LK_DIAGNOSTIC_PAINT must be 0 or 1)
+endif
+
 LK_XNU_BOOTSTRAP ?= 0
 ifeq ($(LK_XNU_BOOTSTRAP),1)
 ifeq ($(strip $(XNU_BOOTSTRAP_DIAGNOSTIC)),)
@@ -138,13 +145,20 @@ endif
 XNU_BUNDLE ?=
 WIFI_FIRMWARE_BUNDLE ?=
 ANDROID_IMAGE_BUNDLE ?=
+# The corot loader caps the ramdisk it maps, so both the stock initrd (init_boot
+# + vendor_boot ramdisks, 44.6 MiB) and the Android Image ride in the trailer
+# past the declared boot image ranges, where LK reads them back through UFS.
+BOOT_RAMDISK ?=
+ANDROID_TRAILER ?=
+ANDROID_TRAILER_OFFSET ?=
+ANDROID_INITRAMFS ?=
 BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
 WIFI_SUFFIX := $(if $(strip $(WIFI_FIRMWARE_BUNDLE)),-wifi-bundle)
 ANDROID_SUFFIX := $(if $(strip $(ANDROID_IMAGE_BUNDLE)),-android-image)
 OUT := out/$(DEVICE)/$(TOOLCHAIN)$(DIAGNOSTIC_SUFFIX)$(BUNDLE_SUFFIX)$(WIFI_SUFFIX)$(ANDROID_SUFFIX)$(DEBUG_SUFFIX)
 QEMU_OUT := out/qemu-virt/$(TOOLCHAIN)$(DEBUG_SUFFIX)
-SOURCES := application/arch/arm64/entry.S application/arch/arm64/android_chain.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
-           $(PLATFORM_SOURCES) $(DEVICE_SOURCES)
+SOURCES := $(sort application/arch/arm64/entry.S application/arch/arm64/android_chain.S application/arch/arm64/smccc.S application/arch/arm64/exception.c application/main.c $(MODULE_SOURCES) \
+           $(PLATFORM_SOURCES) $(DEVICE_SOURCES))
 OBJECTS := $(addprefix $(OUT)/,$(addsuffix .o,$(SOURCES)))
 ifneq ($(strip $(XNU_BUNDLE)),)
 OBJECTS += $(OUT)/xnu-payload.o
@@ -425,8 +439,11 @@ boot-v2: all
 	      $(if $(XNU_PAYLOAD),mkdir -p $(OUT) && cat $(XNU_PAYLOAD) $(ANDROID_IMAGE_BUNDLE) > $(OUT)/combined-ramdisk.img))))
 	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
-		$(if $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE),\
-		  --ramdisk "$(if $(XNU_PAYLOAD),$(if $(ANDROID_IMAGE_BUNDLE),$(OUT)/combined-ramdisk.img,$(XNU_PAYLOAD)),$(ANDROID_IMAGE_BUNDLE))") \
+		$(if $(BOOT_RAMDISK),--ramdisk "$(BOOT_RAMDISK)",$(if $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE),\
+		  --ramdisk "$(if $(XNU_PAYLOAD),$(if $(ANDROID_IMAGE_BUNDLE),$(OUT)/combined-ramdisk.img,$(XNU_PAYLOAD)),$(ANDROID_IMAGE_BUNDLE))")) \
+		$(if $(ANDROID_TRAILER),--trailer "$(ANDROID_TRAILER)") \
+		$(if $(ANDROID_TRAILER_OFFSET),--trailer-offset "$(ANDROID_TRAILER_OFFSET)") \
+		$(if $(ANDROID_INITRAMFS),--initramfs "$(ANDROID_INITRAMFS)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
