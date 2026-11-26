@@ -30,16 +30,5 @@ XNU_UFS_ROOT_PARTITION := userdata
 DISPLAY_DPI := 446
 
 XNU_NATIVE_SUPPORTED := 1
-XNU_DEVICE_SOURCES += \
-    application/power/kernel_battery.cpp \
-    application/wifi/power.c \
-    application/wifi/rom.c \
-    application/wifi/command.c \
-    application/wifi/wfdma.c \
-    application/wifi/kernel_dma.c \
-    application/wifi/runtime.c \
-    application/wifi/ios.c \
-    application/wifi/scan.c \
-    application/wifi/station.c \
-    application/wifi/station_wire.c \
-    application/wifi/station_crypto.c
+include application/power/power.mk
+include application/wifi/wifi.mk
