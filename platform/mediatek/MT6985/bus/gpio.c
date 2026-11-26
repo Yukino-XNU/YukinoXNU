@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#include <lk/gpio.h>
+#include <platform/gpio.h>
 int lk_mtk_gpio_snapshot(const struct lk_gpio_io *io,unsigned pin,struct lk_gpio_state *s)
 {
     if(!io || !io->read32 || !io->write32 || !s || pin>=256)return -1;

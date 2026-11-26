@@ -1,5 +1,5 @@
-#include <lk/xnu_pmif.h>
-#include <lk/pmif.h>
+#include <platform/xnu_pmif.h>
+#include <platform/pmif.h>
 #include <IOKit/IOLocks.h>
 extern unsigned long ml_io_map(unsigned long,unsigned long);
 static IOLock *guard;

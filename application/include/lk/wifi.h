@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #pragma once
 #include <lk/types.h>
-#include <lk/gpio.h>
+#include <platform/gpio.h>
 #define LK_WIFI_MAX_REGIONS 10
 struct lk_wifi_region {
     lk_u32 address,offset,size,features,security;

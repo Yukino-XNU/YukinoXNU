@@ -1,6 +1,6 @@
 /* Same verified keypad/MT6363 wiring used by corot's LK menu. */
 #include <lk/xnu_buttons.h>
-#include <lk/xnu_pmif.h>
+#include <platform/xnu_pmif.h>
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 extern unsigned long ml_io_map(unsigned long,unsigned long);

@@ -1,4 +1,4 @@
-#include <lk/pmif.h>
+#include <platform/pmif.h>
 
 static int wait_state(struct lk_pmif *b, lk_u32 state)
 {

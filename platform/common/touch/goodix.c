@@ -3,7 +3,7 @@
  * Berlin wire format from Goodix goodix_brl_hw.c/goodix_brl_spi.c in Xiaomi
  * cb2ab59a621b17aafa4a3f349c84d9f18adf7aaf. Firmware stays in the controller;
  * this driver never erases/programs firmware or accepts unchecked IC offsets. */
-#include <lk/goodix.h>
+#include <goodix.h>
 static lk_u16 le16(const unsigned char *p){return (lk_u16)(p[0]|((lk_u16)p[1]<<8));}
 static lk_u32 le32(const unsigned char *p){return le16(p)|((lk_u32)le16(p+2)<<16);}
 static int checksum(const unsigned char *p,lk_u32 n)

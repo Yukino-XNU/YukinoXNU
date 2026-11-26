@@ -118,7 +118,7 @@ MODULE_SOURCES :=
 MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
 include $(MODULE_CONFIGS)
 MODULE_SOURCES += $(MODULE_SOURCES_RNG)
-APP_INCLUDE_FLAGS := -Iapplication/include
+APP_INCLUDE_FLAGS := -Iapplication/include -Iplatform/common/include
 PLATFORM_INCLUDE_FLAGS := $(addprefix -I,$(PLATFORM_INCLUDES))
 
 TOOLCHAIN ?= gnu

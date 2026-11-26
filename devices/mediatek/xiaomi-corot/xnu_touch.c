@@ -2,8 +2,8 @@
  * Register sequences follow pinned Xiaomi corot-t-oss SPI, pinctrl, clock,
  * MT6373 regulator and PMIF sources; no controller firmware programming. */
 #include <lk/xnu_touch.h>
-#include <lk/spi.h>
-#include <lk/xnu_pmif.h>
+#include <platform/spi.h>
+#include <platform/xnu_pmif.h>
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 extern unsigned long ml_io_map(unsigned long,unsigned long);

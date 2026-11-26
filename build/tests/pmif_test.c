@@ -1,4 +1,4 @@
-#include <lk/pmif.h>
+#include <platform/pmif.h>
 #include <assert.h>
 #include <stdio.h>
 

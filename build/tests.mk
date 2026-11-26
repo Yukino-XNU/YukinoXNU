@@ -13,10 +13,10 @@ out/tests/cpu_test: build/tests/cpu_test.c application/cpu/dsu.c application/cpu
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/cpu_test.c application/cpu/dsu.c application/cpu/counter.c -o $@
 
-out/tests/hardware_test: build/tests/hardware_test.c application/runtime/hardware.c application/memory/emi.c application/cpu/dsu.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/hardware_test: build/tests/hardware_test.c application/runtime/hardware.c platform/mediatek/MT6985/memory/emi.c application/cpu/dsu.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/hardware_test.c application/runtime/hardware.c application/memory/emi.c application/cpu/dsu.c -o $@
+		$(APP_INCLUDE_FLAGS) build/tests/hardware_test.c application/runtime/hardware.c platform/mediatek/MT6985/memory/emi.c application/cpu/dsu.c -o $@
 
 out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
@@ -28,17 +28,17 @@ out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c applicati
 	$(HOST_CC) -DLK_DIAGNOSTIC_RAMOOPS -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
 
-out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
+out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/boot/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/bootinfo_test.c \
-		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/bootinfo.c -o $@
+		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/boot/bootinfo.c -o $@
 
-out/tests/watchdog_test: build/tests/watchdog_test.c platform/mediatek/MT6985/watchdog.c platform/mediatek/MT6985/include/platform/watchdog.h application/fdt/fdt.c application/fdt/resources.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/watchdog_test: build/tests/watchdog_test.c platform/mediatek/MT6985/power/watchdog.c platform/mediatek/MT6985/include/platform/watchdog.h application/fdt/fdt.c application/fdt/resources.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include build/tests/watchdog_test.c \
-		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/watchdog.c -o $@
+		application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/power/watchdog.c -o $@
 
 out/tests/log_test: build/tests/log_test.c application/log/log.c application/pstore/console.c application/include/lk/pstore.h application/include/lk/log.h application/include/lk/platform.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
@@ -50,7 +50,7 @@ out/tests/debug_log_test: build/tests/log_test.c application/log/log.c applicati
 	$(HOST_CC) -DLK_DEBUG -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/log_test.c application/log/log.c application/pstore/console.c -o $@
 
-DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display.c platform/mediatek/MT6985/display_resources.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
+DISPLAY_TEST_SOURCES := build/tests/display_test.c platform/mediatek/MT6985/display/display.c platform/mediatek/MT6985/display/display_resources.c application/fdt/fdt.c application/fdt/resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c
 out/tests/display_test: $(DISPLAY_TEST_SOURCES) platform/mediatek/MT6985/include/platform/display.h $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -64,7 +64,7 @@ out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c appl
 
 SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c \
                          application/fdt/fdt.c application/fdt/resources.c application/log/log.c application/pstore/console.c \
-                         platform/mediatek/MT6985/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
+                         platform/mediatek/MT6985/boot/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
 out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -112,11 +112,11 @@ out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/button
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
 
-out/tests/pmif_test: build/tests/pmif_test.c application/spmi/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/pmif_test: build/tests/pmif_test.c platform/mediatek/MT6985/power/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
 
-out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c application/spmi/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c platform/mediatek/MT6985/power/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -124,21 +124,21 @@ out/tests/gic_test: build/tests/gic_test.c application/gic/redistributor.c appli
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/secure_rng_test: build/tests/secure_rng_test.c application/entropy/secure_probe.c application/entropy/secure_provider.c application/entropy/seed.c platform/mediatek/MT6985/entropy.c application/fdt/fdt.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/secure_rng_test: build/tests/secure_rng_test.c application/entropy/secure_probe.c application/entropy/secure_provider.c application/entropy/seed.c platform/mediatek/MT6985/entropy/entropy.c application/fdt/fdt.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
+out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platform_test.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu/xnu.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/xnu.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 # Optional read-only check against a captured live FDT, supplied as argv[1].
-out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c devices/mediatek/xiaomi-corot/power.c devices/mediatek/xiaomi-corot/wifi.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu.c platform/mediatek/MT6985/entropy.c platform/mediatek/MT6985/display_resources.c platform/mediatek/MT6985/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c devices/mediatek/xiaomi-corot/power.c devices/mediatek/xiaomi-corot/wifi.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu/xnu.c platform/mediatek/MT6985/entropy/entropy.c platform/mediatek/MT6985/display/display_resources.c platform/mediatek/MT6985/storage/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 test: out/tests/buttons_test out/tests/keys_test out/tests/memu_test out/tests/android_test out/tests/pmif_test out/tests/corot_keys_test out/tests/gic_test out/tests/random_test out/tests/xnu_platform_test out/tests/entropy_test out/tests/xnu_abi_test out/tests/xnu_test out/tests/runtime_memory_test out/tests/hardware_test out/tests/cpu_test out/tests/fdt_test out/tests/memory_test out/tests/bootinfo_test out/tests/watchdog_test out/tests/display_test out/tests/debug_display_test out/tests/log_test out/tests/debug_log_test out/tests/simplefb_test
-XNU_CONSOLE_TEST_SOURCES := build/tests/xnu_console_test.c application/xnu/kernel_console.c platform/mediatek/MT6985/xnu_console.c $(filter-out build/tests/display_test.c,$(DISPLAY_TEST_SOURCES))
+XNU_CONSOLE_TEST_SOURCES := build/tests/xnu_console_test.c application/xnu/kernel_console.c platform/mediatek/MT6985/xnu/xnu_console.c $(filter-out build/tests/display_test.c,$(DISPLAY_TEST_SOURCES))
 out/tests/xnu_console_test: $(XNU_CONSOLE_TEST_SOURCES) build/tests/display_test.c $(wildcard build/tests/xnu_headers/*/*.h) $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_DISPLAY_TEST -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -152,7 +152,7 @@ out/tests/block_test: build/tests/block_test.c application/block/io.c applicatio
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -lz -o $@
 
-out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c application/ufs/uic.c platform/mediatek/MT6985/ufs.c platform/mediatek/MT6985/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
+out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c application/ufs/uic.c platform/mediatek/MT6985/storage/ufs.c platform/mediatek/MT6985/xnu/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -184,7 +184,7 @@ out/tests/xnu_user_memory_test: build/tests/xnu_user_memory_test.cpp build/tests
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibuild/tests/xnu_memory_headers -Iapplication/include $< -o $@
 
-out/tests/power_test: build/tests/power_test.c application/power/bq28z610.c application/power/mt6375.c application/i2c/mediatek.c application/include/lk/power.h
+out/tests/power_test: build/tests/power_test.c platform/common/power/bq28z610.c platform/mediatek/MT6985/power/mt6375.c platform/mediatek/MT6985/bus/i2c.c application/include/lk/power.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -196,15 +196,15 @@ out/tests/wifi_runtime_test: build/tests/wifi_runtime_test.c application/wifi/ro
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_power_test: build/tests/wifi_power_test.c application/gpio/mediatek.c application/wifi/power.c application/include/lk/wifi.h application/include/lk/gpio.h
+out/tests/wifi_power_test: build/tests/wifi_power_test.c platform/mediatek/MT6985/bus/gpio.c application/wifi/power.c application/include/lk/wifi.h application/include/lk/gpio.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c application/wifi/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
+out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c platform/mediatek/MT6985/connectivity/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/pcie_test: build/tests/pcie_test.c application/pcie/mediatek_gen3.c platform/mediatek/MT6985/pcie.c application/include/lk/pcie.h platform/mediatek/MT6985/include/platform/pcie.h
+out/tests/pcie_test: build/tests/pcie_test.c platform/mediatek/MT6985/connectivity/pcie_gen3.c platform/mediatek/MT6985/connectivity/pcie.c application/include/lk/pcie.h platform/mediatek/MT6985/include/platform/pcie.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -269,7 +269,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	python3 build/tests/test_mininit.py
 	python3 build/tests/test_ios_root.py
 
-out/tests/touch_test: build/tests/touch_test.c application/touch/goodix.c application/spi/mediatek.c application/include/lk/goodix.h application/include/lk/spi.h
+out/tests/touch_test: build/tests/touch_test.c platform/common/touch/goodix.c platform/mediatek/MT6985/bus/spi.c application/include/lk/goodix.h application/include/lk/spi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 

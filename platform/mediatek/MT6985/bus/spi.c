@@ -3,7 +3,7 @@
  * Original author: Leilk Liu <leilk.liu@mediatek.com>.
  * FIFO/IPM/SW-CS sequencing adapted from MediaTek spi-mt65xx.c, Xiaomi corot
  * cb2ab59a621b17aafa4a3f349c84d9f18adf7aaf. No Linux runtime dependencies. */
-#include <lk/spi.h>
+#include <platform/spi.h>
 #define CMD 0x18
 #define CS (1U<<7)
 #define BASE ((1U<<12)|(1U<<13)|(1U<<18)|(1U<<19))

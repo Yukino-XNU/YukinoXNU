@@ -49,7 +49,7 @@ class ProductBuild(unittest.TestCase):
         qemu = config.configuration(ROOT / "devices/qemu-virt/device.mk")
         self.assertEqual(phone["SOC"], "MT6985")
         self.assertEqual(qemu["SOC"], "virt")
-        self.assertIn("platform/mediatek/MT6985/ufs.c", phone["XNU_PLATFORM_SOURCES"])
+        self.assertIn("platform/mediatek/MT6985/storage/ufs.c", phone["XNU_PLATFORM_SOURCES"])
         self.assertNotIn("MT6985", phone["XNU_COMMON_SOURCES"])
         self.assertNotIn("mt6639.c", phone["XNU_COMMON_SOURCES"])
         self.assertEqual(qemu["XNU_PLATFORM_SOURCES"], "")

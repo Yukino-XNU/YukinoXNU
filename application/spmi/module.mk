@@ -1,1 +1,1 @@
-MODULE_SOURCES += application/spmi/pmif.c
+MODULE_SOURCES += platform/mediatek/MT6985/power/pmif.c

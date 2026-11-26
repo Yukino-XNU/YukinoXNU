@@ -1,5 +1,5 @@
-#include <lk/goodix.h>
-#include <lk/spi.h>
+#include <goodix.h>
+#include <platform/spi.h>
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>

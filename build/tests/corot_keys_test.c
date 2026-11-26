@@ -1,5 +1,5 @@
 #include <lk/memu.h>
-#include <lk/pmif.h>
+#include <platform/pmif.h>
 #include <platform/keys.h>
 #include <assert.h>
 #include <stdio.h>
