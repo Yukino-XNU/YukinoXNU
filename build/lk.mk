@@ -116,7 +116,7 @@ endif
 MODULE_SOURCES :=
 # Every application module builds by default; the ones that only declare
 # XNU-side sources stay opt-in per device.
-XNU_ONLY_MODULES := power wifi
+XNU_ONLY_MODULES := hid power wifi
 APPLICATION_MODULES := $(filter-out $(XNU_ONLY_MODULES),$(notdir $(patsubst %/,%,$(dir $(wildcard application/*/*.mk)))))
 MODULE_CONFIGS := $(foreach m,$(APPLICATION_MODULES),application/$(m)/$(m).mk)
 include $(MODULE_CONFIGS)
