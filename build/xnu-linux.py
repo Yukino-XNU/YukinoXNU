@@ -61,7 +61,7 @@ def patch_series(device_config=None):
             values[match[1]] = match[2]
     if set(values) != {"SOC_VENDOR", "SOC"}:
         raise ValueError(f"literal SOC_VENDOR and SOC are required in {config}")
-    directories = (ROOT / "platform/common/xnu/8796",
+    directories = (ROOT / "platform/common/xnu/xnu/8796",
                    ROOT / "platform" / values["SOC_VENDOR"] / values["SOC"] / "xnu/8796",
                    config.parent / "xnu/8796")
     result = []
@@ -111,19 +111,19 @@ def digest(path):
 
 
 def pthread_patches():
-    return sorted((ROOT / "platform/common/libpthread/514.100.2").glob("*.patch"))
+    return sorted((ROOT / "platform/common/xnu/libpthread/514.100.2").glob("*.patch"))
 
 
 def crypto_patches():
-    return sorted((ROOT / "platform/common/bearssl/7bea48e5").glob("*.patch"))
+    return sorted((ROOT / "platform/common/xnu/bearssl/7bea48e5").glob("*.patch"))
 
 
 def hfs_patches():
-    return sorted((ROOT / "platform/common/hfs/627.100.6").glob("*.patch"))
+    return sorted((ROOT / "platform/common/xnu/hfs/627.100.6").glob("*.patch"))
 
 
 def hid_patches():
-    return sorted((ROOT / "platform/common/iohid/1915.140.3").glob("*.patch"))
+    return sorted((ROOT / "platform/common/xnu/iohid/1915.140.3").glob("*.patch"))
 
 
 def build_fingerprint():

@@ -44,7 +44,7 @@ def main():
                         ignore=shutil.ignore_patterns('.git'))
     hfs = BUILD / 'hfsplus-source'
     shutil.copytree(sources['hfsplus'], hfs, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.git'))
-    for patch in sorted((ROOT / 'platform/common/libdmg-hfsplus/7ac55ec').glob('*.patch')):
+    for patch in sorted((ROOT / 'platform/common/xnu/libdmg-hfsplus/7ac55ec').glob('*.patch')):
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=hfs, check=True)
     for name, source, target in [('apfs', apfs, 'apfs-fuse'), ('hfsplus', hfs, 'hfsplus')]:
         obj = BUILD / (name+'-obj')
@@ -78,7 +78,7 @@ def main():
         target.unlink(missing_ok=True)
         target.symlink_to(path)
     inputs = [ROOT/'build/ios-tools.json', Path(__file__).resolve(), ROOT/'build/hfs-image.c',ROOT/'build/hfs-read.c']
-    inputs += sorted((ROOT/'platform/common/libdmg-hfsplus/7ac55ec').glob('*.patch'))
+    inputs += sorted((ROOT/'platform/common/xnu/libdmg-hfsplus/7ac55ec').glob('*.patch'))
     (PREFIX / 'receipt.json').write_text(json.dumps({
         'inputs': {str(path.relative_to(ROOT)): fetch.digest(path) for path in inputs},
         'host_packages_installed': False}, indent=2)+'\n')
