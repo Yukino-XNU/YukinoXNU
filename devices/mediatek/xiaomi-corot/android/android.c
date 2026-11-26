@@ -1316,12 +1316,11 @@ static int android_initrd_bounds(lk_u64 *start, lk_u64 *end)
          * the last factory boot can still be intact in DRAM. */
         int tail = bootconfig_tail_end(*end);
         if (tail) {
-            lk_u64 ramdisk_end = *end;
-            *end = (lk_u64)tail;
 #ifdef LK_DEBUG
             kernel_log_emit("YukinoXNU: bootcfg| ",
-                            (const unsigned char *)(lk_uptr)ramdisk_end, 240);
+                            (const unsigned char *)(lk_uptr)*end, 240);
 #endif
+            *end = (lk_u64)tail;
         }
         android_bootconfig_tail = !!tail;
         report_initrd(tail ? "rebuilt+tail" : "rebuilt", *start, *end);

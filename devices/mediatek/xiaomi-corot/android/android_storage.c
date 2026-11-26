@@ -348,11 +348,15 @@ int lk_platform_android_storage_read(const char *name, lk_u64 offset,
     unsigned char *p = out;
     lk_u64 at = offset;
     lk_u32 left = bytes;
+#ifdef LK_DEBUG
     int trace = bytes > ANDROID_STORAGE_CHUNK;
-    lk_u64 read_start = lk_cpu_ticks();
-    lk_u32 frequency = lk_cpu_counter_frequency();
+#endif
+    lk_u64 frequency = lk_cpu_counter_frequency();
     lk_u64 slowest_us = 0;
+#ifdef LK_DEBUG
+    lk_u64 read_start = lk_cpu_ticks();
     lk_u32 max_retries = 0, last_status = 0;
+#endif
     while (left) {
         lk_u32 n = left > ANDROID_STORAGE_CHUNK ? ANDROID_STORAGE_CHUNK : left;
         lk_u64 chunk_start = lk_cpu_ticks();
@@ -361,8 +365,10 @@ int lk_platform_android_storage_read(const char *name, lk_u64 offset,
         lk_u64 chunk_us = lk_cpu_ticks_to_us(lk_cpu_ticks() - chunk_start,
                                              frequency);
         if (chunk_us > slowest_us) slowest_us = chunk_us;
+#ifdef LK_DEBUG
         if (host.retries > max_retries) max_retries = host.retries;
         last_status = host.scsi_status;
+#endif
         if (error) {
 #ifdef LK_DEBUG
             if (trace) {

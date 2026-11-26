@@ -7,6 +7,16 @@ include $(PLATFORM_CONFIG)
 CONTROLLER_MODULES += ufs
 # This model chains the stock Android kernel from the Miuix menu.
 ANDROID_SUPPORT := true
+# Full default build: the Miuix menu, the display diagnostic and the captured
+# stock inputs under inputs/xiaomi-corot/ (see .gitignore) produce the
+# ready-to-flash v2 image with a plain ./build.sh xiaomi-corot.
+DIAGNOSTIC ?= ramoops-display
+LK_MEMU_MIUIX ?= 1
+BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
+VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
+LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
+ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
+ANDROID_TRAILER_OFFSET ?= 2097152
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.

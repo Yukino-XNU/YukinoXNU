@@ -3,6 +3,7 @@
 DEVICE ?= qemu-virt
 DIAGNOSTIC ?= none
 LK_DEBUG ?= 0
+DIAGNOSTIC ?= none
 DEVICE_CONFIG ?= $(shell python3 build/config.py --resolve '$(DEVICE)')
 ifeq ($(strip $(DEVICE_CONFIG)),)
 $(error Select a supported DEVICE with ./build.sh --list)
@@ -444,15 +445,15 @@ include build/tests.mk
 
 boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
-	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output $(OUT)/boot.img $(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)")
+	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output out/$(DEVICE)-boot.img $(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)")
 
 boot-v2: all
-	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
+	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'boot-v2 skipped: no BOOT_HEADER/VENDOR_BOOT captured inputs'; exit 0; }
 	$(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
 	  $(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
 	    $(if $(filter-out $(XNU_PAYLOAD),$(ANDROID_IMAGE_BUNDLE)),\
 	      $(if $(XNU_PAYLOAD),mkdir -p $(OUT) && cat $(XNU_PAYLOAD) $(ANDROID_IMAGE_BUNDLE) > $(OUT)/combined-ramdisk.img))))
-	python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
+	$(if $(strip $(BOOT_HEADER)$(VENDOR_BOOT)),python3 build/pack-boot-v2.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
 		$(if $(BOOT_RAMDISK),--ramdisk "$(BOOT_RAMDISK)",$(if $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE),\
 		  --ramdisk "$(if $(XNU_PAYLOAD),$(if $(ANDROID_IMAGE_BUNDLE),$(OUT)/combined-ramdisk.img,$(XNU_PAYLOAD)),$(ANDROID_IMAGE_BUNDLE))")) \
@@ -461,17 +462,17 @@ boot-v2: all
 		$(if $(ANDROID_INITRAMFS),--initramfs "$(ANDROID_INITRAMFS)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
-		--output $(OUT)/lk-boot-v2.img --report $(OUT)/lk-boot-v2.json
+		--output out/$(DEVICE)-lk-boot-v2.img --report out/$(DEVICE)-lk-boot-v2.json)
 
 boot-v4: all
-	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'Set BOOT_HEADER and VENDOR_BOOT to captured originals'; exit 1; }
-	python3 build/pack-boot-v4.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
+	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'boot-v4 skipped: no BOOT_HEADER/VENDOR_BOOT captured inputs'; exit 0; }
+	$(if $(strip $(BOOT_HEADER)$(VENDOR_BOOT)),python3 build/pack-boot-v4.py --header "$(BOOT_HEADER)" --vendor-boot "$(VENDOR_BOOT)" \
 		--kernel $(OUT)/lk.bin $(if $(LIVE_FDT),--live-fdt "$(LIVE_FDT)") \
 		$(if $(XNU_PAYLOAD),--ramdisk "$(XNU_PAYLOAD)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \
 		$(if $(filter 1,$(BOOT_PAD)),--pad) \
-		--output $(OUT)/lk-boot-v4.img --report $(OUT)/lk-boot-v4.json
+		--output out/$(DEVICE)-lk-boot-v4.img --report out/$(DEVICE)-lk-boot-v4.json)
 
 smoke: out/tests/simplefb_test out/tests/xnu_test
 	$(MAKE) DEVICE=qemu-virt DEVICE_CONFIG=devices/qemu-virt/device.mk OUT=$(QEMU_OUT) LK_XNU_BOOTSTRAP=0 DIAGNOSTIC=none LK_RNG_TEST=0 XNU_BUNDLE= all $(QEMU_OUT)/exception.bin $(QEMU_OUT)/smp.bin $(QEMU_OUT)/main-handoff.bin $(QEMU_OUT)/menu.bin $(QEMU_OUT)/xnu-flow.bin

@@ -25,7 +25,7 @@ def main():
     p.add_argument("--target", action="append", default=[], help="make target; repeat for several")
     p.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 12))
     p.add_argument("--toolchain", choices=("gnu", "llvm"), default="gnu")
-    p.add_argument("--diagnostic", default="none")
+    p.add_argument("--diagnostic", default=None)
     p.add_argument("--xnu-bootstrap", action="store_true")
     p.add_argument("--out", type=Path, help="override LK output directory")
     p.add_argument("--xnu-out", type=Path, help="isolated native XNU build directory")
@@ -54,12 +54,14 @@ def main():
     if not 1 <= a.jobs <= 128:
         p.error("--jobs must be between 1 and 128")
     name, config = resolve(a.product)
-    targets = a.target or ["all"]
+    targets = a.target or ["all", "boot-v2"]
     if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", t) or ".." in t.split("/") for t in targets):
         p.error("invalid make target")
     cmd = ["make", "--no-print-directory", f"-j{a.jobs}", f"DEVICE={name}",
            f"DEVICE_CONFIG={config}", f"LK_DEBUG={int(a.variant == 'debug')}",
-           f"TOOLCHAIN={a.toolchain}", f"DIAGNOSTIC={a.diagnostic}", f"XNU_JOBS={a.jobs}"]
+           f"TOOLCHAIN={a.toolchain}", f"XNU_JOBS={a.jobs}"]
+    if a.diagnostic is not None:
+        cmd.append(f"DIAGNOSTIC={a.diagnostic}")
     if a.xnu_bootstrap:
         cmd += ["LK_XNU_BOOTSTRAP=1"]
     paths = {"OUT": a.out, "XNU_BUILD_OUT": a.xnu_out, "BOOT_HEADER": a.boot_header,
