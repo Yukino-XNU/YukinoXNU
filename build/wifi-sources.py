@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = ROOT/'platform/mediatek/MT6985/wifi-source.json'
+PIN = ROOT/'platform/mediatek/MT6985/wifi/wifi-source.json'
 
 
 def main():

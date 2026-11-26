@@ -200,7 +200,7 @@ out/tests/wifi_power_test: build/tests/wifi_power_test.c platform/mediatek/MT698
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c platform/mediatek/MT6985/connectivity/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
+out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c platform/mediatek/MT6985/wifi/mt6639.c application/wifi/bundle.c application/include/lk/wifi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 

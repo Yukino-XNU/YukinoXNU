@@ -14,7 +14,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check',action='store_true')
     args=parser.parse_args()
-    pin=json.loads((ROOT/'platform/mediatek/MT6985/wifi-reference.json').read_text())
+    pin=json.loads((ROOT/'platform/mediatek/MT6985/wifi/wifi-reference.json').read_text())
     target=ROOT/'build/tools/mt6639-oppo'
     if target.is_symlink():raise ValueError('reference directory must not be a symlink')
     target.mkdir(parents=True,exist_ok=True)

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main():
-    pin = json.loads((ROOT / "platform/mediatek/MT6985/ufs-source.json").read_text())
+    pin = json.loads((ROOT / "platform/mediatek/MT6985/storage/ufs-source.json").read_text())
     destination = ROOT / pin["directory"]
     if not destination.resolve().is_relative_to((ROOT / "build/tools").resolve()):
         raise ValueError("source destination must be under build/tools")
