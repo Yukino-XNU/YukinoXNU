@@ -6,6 +6,9 @@
 
 #include "../../devices/mediatek/xiaomi-corot/android.c"
 
+/* The chainload scan reads the RAM-bank bound main.c records here. */
+volatile struct lk_boot_status lk_boot_status;
+
 /* Host stand-ins for the log API the chainload code prints through. */
 void lk_puts(const char *text) { fputs(text, stdout); }
 void lk_puthex(lk_u64 value) { printf("%llx", (unsigned long long)value); }

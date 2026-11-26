@@ -198,9 +198,17 @@ static void inspect_fdt(lk_u64 address)
         lk_boot_status.initrd_end = end;
         extra[extra_count++] = (struct lk_memory_range){start, end - start};
         lk_puts("YukinoXNU: initrd located (not loaded)\n");
+#ifdef LK_DEBUG
+        lk_puts("YukinoXNU: initrd start="); lk_puthex(start);
+        lk_puts(" end="); lk_puthex(end);
+        lk_puts(" bytes="); lk_putdec(end - start); lk_puts("\n");
+#endif
         /* Android payloads ride in the boot ramdisk inside this region. */
         lk_platform_android_notify(&boot_tree);
     }
+#ifdef LK_DEBUG
+    else lk_puts("YukinoXNU: initrd absent from FDT\n");
+#endif
     struct lk_framebuffer framebuffer;
     int framebuffer_status = lk_device_framebuffer(&boot_tree, &framebuffer);
     lk_debug_event("framebuffer.metadata.status", (lk_u64)framebuffer_status);
@@ -219,6 +227,23 @@ static void inspect_fdt(lk_u64 address)
         return;
     }
     lk_boot_status.memory_status = 0;
+    if (lk_boot_status.initrd_start) {
+        struct lk_memory_range probe =
+            {lk_boot_status.initrd_start, 1};
+        for (lk_u32 i = 0; i < memory_map.bank_count; ++i) {
+            if (!lk_memory_range_contains(&memory_map.banks[i], &probe)) continue;
+            lk_boot_status.initrd_scan_end =
+                memory_map.banks[i].base + memory_map.banks[i].size;
+            break;
+        }
+    }
+#ifdef LK_DEBUG
+    if (lk_boot_status.initrd_scan_end) {
+        lk_puts("YukinoXNU: initrd bank end=");
+        lk_puthex(lk_boot_status.initrd_scan_end);
+        lk_puts("\n");
+    }
+#endif
     lk_debug_event("memory.planned", memory_map.total_ram);
     phase_ticks = trace_phase("boot.metadata_us", phase_ticks);
 #ifdef LK_DIAGNOSTIC_RAMOOPS
@@ -302,6 +327,28 @@ static void inspect_fdt(lk_u64 address)
             lk_debug_event("framebuffer.background.complete", !framebuffer_console.clear_from);
         }
     }
+#ifdef LK_DIAGNOSTIC_PAINT
+    /* Bring-up proof: if LK reached a usable framebuffer, fill the whole
+     * canvas with all-ones (white in every supported pixel format), clean it
+     * to the point of coherency, submit one frame and stop. A dead screen
+     * after this image proves LK never executed on the device. */
+    if (!framebuffer_status) {
+        volatile lk_u64 *words = (volatile lk_u64 *)(lk_uptr)framebuffer_console.framebuffer.base;
+        lk_u64 bytes = framebuffer_console.framebuffer.size & ~(lk_u64)7;
+        for (lk_u64 i = 0; i < bytes / 8; ++i) words[i] = ~(lk_u64)0;
+        lk_u64 ctr;
+        __asm__ volatile("mrs %0,ctr_el0" : "=r"(ctr));
+        lk_u64 line = 4ULL << ((ctr >> 16) & 15);
+        lk_u64 end = framebuffer_console.framebuffer.base + bytes;
+        for (lk_u64 a = framebuffer_console.framebuffer.base & ~(line - 1); a < end; a += line)
+            __asm__ volatile("dc cvac,%0" ::"r"(a) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+#ifdef LK_DIAGNOSTIC_DISPLAY
+        (void)lk_device_framebuffer_present();
+#endif
+        lk_halt();
+    }
+#endif
     if (lk_boot_status.framebuffer_status != 4)
         lk_boot_status.framebuffer_status = !framebuffer_status ? 1 : framebuffer_status == -2 ? 2 : 3;
     (void)trace_phase("boot.replay_us", phase_ticks);
@@ -314,6 +361,46 @@ static void inspect_fdt(lk_u64 address)
     lk_boot_status.usable_bytes = memory_map.total_usable;
     lk_boot_status.reserved_ranges = memory_map.reserved_count;
     lk_boot_status.dynamic_requests = memory_map.dynamic_count;
+}
+
+/* Reason shown beneath the disabled Android entry. The initrd size in MiB
+ * distinguishes a stock-shaped (short) initrd from a fully delivered one,
+ * which is what tells a truncated vendor ramdisk apart from a scan fault. */
+const char *lk_platform_android_detail(void);
+static char *append_decimal(char *p, lk_u64 value)
+{
+    char digits[20];
+    unsigned count = 0;
+    if (!value) { *p++ = '0'; return p; }
+    while (value) { digits[count++] = (char)('0' + value % 10); value /= 10; }
+    while (count) *p++ = digits[--count];
+    return p;
+}
+
+static const char *android_reason_string(void)
+{
+    static char reason[64];
+    char *p = reason;
+    const char *text = "absent; ";
+    while (*text) *p++ = *text++;
+    if (lk_boot_status.initrd_end > lk_boot_status.initrd_start) {
+        text = "initrd ";
+        while (*text) *p++ = *text++;
+        p = append_decimal(p,
+            (lk_boot_status.initrd_end - lk_boot_status.initrd_start) >> 20);
+        *p++ = 'M';
+    } else {
+        text = "no initrd";
+        while (*text) *p++ = *text++;
+    }
+    const char *detail = lk_platform_android_detail();
+    if (detail) {
+        *p++ = ';';
+        *p++ = ' ';
+        while (*detail && p < reason + sizeof(reason) - 1) *p++ = *detail++;
+    }
+    *p = 0;
+    return reason;
 }
 
 static void report_hardware(void)
@@ -377,6 +464,12 @@ __attribute__((weak)) int lk_platform_android_present(void)
     return 0;
 }
 
+/* Optional short diagnostic appended to the disabled Android subtitle. */
+__attribute__((weak)) const char *lk_platform_android_detail(void)
+{
+    return 0;
+}
+
 __attribute__((weak)) _Noreturn void
 lk_platform_android_boot(void *fdt, int recovery)
 {
@@ -410,13 +503,40 @@ static void close_advanced(void *context)
     menu->selected = 1;
 }
 
+/* A kernel expects every non-boot CPU to be off. LK parks the workers it
+ * started in its own code and data; once the kernel reclaims that RAM they
+ * would run garbage, and its PSCI CPU_ON for them would fail with ALREADY_ON,
+ * so they would never join the kernel. Power them down exactly like the XNU
+ * path does, and refuse the boot if PSCI CPU_OFF cannot be confirmed. */
+static int stop_secondaries_for_kernel(void)
+{
+    if (!smp_result.requested) return 0;
+    int status = lk_smp_quiesce(&smp_result);
+    if (status || !lk_smp_quiesced()) {
+        lk_puts("YukinoXNU: Android SMP quiesce failed status=");
+        lk_puthex((lk_u64)status);
+        lk_puts("\n");
+        return -1;
+    }
+    lk_puts("YukinoXNU: Android secondaries powered off\n");
+    return 0;
+}
+
 static _Noreturn void boot_android(void *context)
 {
+    if (stop_secondaries_for_kernel()) {
+        lk_puts("YukinoXNU: Android boot refused; secondaries still running\n");
+        lk_halt();
+    }
     lk_platform_android_boot(context, 0);
 }
 
 static _Noreturn void boot_recovery(void *context)
 {
+    if (stop_secondaries_for_kernel()) {
+        lk_puts("YukinoXNU: Recovery boot refused; secondaries still running\n");
+        lk_halt();
+    }
     lk_platform_android_boot(context, 1);
 }
 
@@ -582,7 +702,7 @@ static _Noreturn void main_continue(void)
     if (pstore_status == -2) lk_log_debug_snapshot();
 #endif
     int android_present = lk_platform_android_present();
-    const char *android_unavailable = android_present ? 0 : "Android payload absent";
+    const char *android_unavailable = android_present ? 0 : android_reason_string();
     boot_entries[0] = (struct lk_memu_entry){.name = "Android",
         .unavailable = android_unavailable,
         .kernel_present = android_present,

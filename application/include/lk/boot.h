@@ -27,6 +27,10 @@ struct lk_boot_status {
     lk_u64 fdt_size;
     lk_u64 initrd_start;
     lk_u64 initrd_end;
+    /* End of the RAM bank that backs the initrd, zero when unknown. Lets the
+     * platform widen its payload scan when the loader reports an initrd-end
+     * that stops short of content appended inside the same ramdisk frame. */
+    lk_u64 initrd_scan_end;
     lk_u64 memory_status;
     lk_u64 ram_bytes;
     lk_u64 usable_bytes;

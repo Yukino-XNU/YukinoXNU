@@ -56,11 +56,21 @@ void lk_platform_watchdog_diagnostic(const struct lk_fdt *tree)
     /* Persist the attempt before touching MMIO so an access fault is visible. */
     lk_debug_event("watchdog.probe", resource.base);
     lk_u32 before = 0, after = 0;
-    int status = mt6985_watchdog_stop((volatile void *)(lk_uptr)resource.base,
+    /* WDT_STATUS (+0x24) low bits record the last reset's origin (the stock
+     * LK reads and clears them at 0x4704c). Print them first: after a crash
+     * this line says whether the previous reset was the watchdog or not. */
+    volatile lk_u32 *status = (volatile lk_u32 *)(resource.base + 0x24);
+    lk_puts("YukinoXNU: AP watchdog last_status=");
+    lk_puthex(*status);
+    lk_puts("\n");
+    int status_result = mt6985_watchdog_stop((volatile void *)(lk_uptr)resource.base,
                                      resource.size, &before, &after);
     lk_debug_event("watchdog.before", before);
     lk_debug_event("watchdog.after", after);
-    if (status) lk_puts("YukinoXNU: AP watchdog stop not confirmed\n");
+    (void)status_result;
+    lk_puts("YukinoXNU: AP watchdog mode=");
+    lk_puthex(before);
+    lk_puts("\n");
 }
 #endif
 
