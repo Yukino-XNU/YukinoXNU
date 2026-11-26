@@ -112,11 +112,11 @@ out/tests/buttons_test: build/tests/buttons_test.c application/include/lk/button
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $< -o $@
 
-out/tests/pmif_test: build/tests/pmif_test.c platform/mediatek/MT6985/power/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/pmif_test: build/tests/pmif_test.c platform/mediatek/MT6985/bus/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
 
-out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c platform/mediatek/MT6985/power/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c platform/mediatek/MT6985/bus/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -204,7 +204,7 @@ out/tests/wifi_test: build/tests/wifi_test.c application/wifi/firmware.c platfor
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/pcie_test: build/tests/pcie_test.c platform/mediatek/MT6985/connectivity/pcie_gen3.c platform/mediatek/MT6985/connectivity/pcie.c application/include/lk/pcie.h platform/mediatek/MT6985/include/platform/pcie.h
+out/tests/pcie_test: build/tests/pcie_test.c platform/mediatek/MT6985/bus/pcie_gen3.c platform/mediatek/MT6985/bus/pcie.c application/include/lk/pcie.h platform/mediatek/MT6985/include/platform/pcie.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
