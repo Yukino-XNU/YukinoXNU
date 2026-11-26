@@ -4,8 +4,9 @@ SOC := MT6985
 DEVICE_ALIASES := corot
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
-APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb memu xnu block
 CONTROLLER_MODULES += ufs
+# This model chains the stock Android kernel from the Miuix menu.
+ANDROID_SUPPORT := true
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
@@ -13,7 +14,6 @@ XNU_CPU_COUNT := 8
 # Full boot_b partition readback in the corot capture, not a generic SoC limit.
 BOOT_PARTITION_SIZE := 67108864
 
-include devices/mediatek/xiaomi-corot/android/android.mk
 include devices/mediatek/xiaomi-corot/display/display.mk
 include devices/mediatek/xiaomi-corot/input/input.mk
 include devices/mediatek/xiaomi-corot/memory/memory.mk

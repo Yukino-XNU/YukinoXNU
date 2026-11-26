@@ -114,8 +114,16 @@ else ifneq ($(LK_XNU_WIFI_OWNER_TEST),0)
 $(error LK_XNU_WIFI_OWNER_TEST must be 0 or 1)
 endif
 MODULE_SOURCES :=
+# Every application module builds by default; the ones that only declare
+# XNU-side sources stay opt-in per device.
+XNU_ONLY_MODULES := power wifi
+APPLICATION_MODULES := $(filter-out $(XNU_ONLY_MODULES),$(notdir $(patsubst %/,%,$(dir $(wildcard application/*/*.mk)))))
 MODULE_CONFIGS := $(foreach m,$(APPLICATION_MODULES),application/$(m)/$(m).mk)
 include $(MODULE_CONFIGS)
+# Android chainload support is declared by the device (ANDROID_SUPPORT := true).
+ifeq ($(ANDROID_SUPPORT),true)
+include devices/$(SOC_VENDOR)/$(DEVICE)/android/android.mk
+endif
 MODULE_SOURCES += $(MODULE_SOURCES_RNG)
 # Controller stacks that live under platform/common are included after the
 # module list reset; devices opt in via CONTROLLER_MODULES.
