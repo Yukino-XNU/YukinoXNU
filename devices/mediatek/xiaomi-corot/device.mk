@@ -31,8 +31,8 @@ XNU_DEVICE_SOURCES := \
     devices/mediatek/xiaomi-corot/xnu_wifi.c
 
 XNU_DEVICE_SOURCES += \
-    platform/common/touch/goodix.c \
-    platform/common/power/bq28z610.c \
+    platform/common/goodix/goodix.c \
+    platform/common/bq28z610/bq28z610.c \
     platform/mediatek/MT6985/power/mt6375.c \
     application/power/kernel_battery.cpp \
     application/wifi/power.c \

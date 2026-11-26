@@ -184,7 +184,7 @@ out/tests/xnu_user_memory_test: build/tests/xnu_user_memory_test.cpp build/tests
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ibuild/tests/xnu_memory_headers -Iapplication/include $< -o $@
 
-out/tests/power_test: build/tests/power_test.c platform/common/power/bq28z610.c platform/mediatek/MT6985/power/mt6375.c platform/mediatek/MT6985/bus/i2c.c application/include/lk/power.h
+out/tests/power_test: build/tests/power_test.c platform/common/bq28z610/bq28z610.c platform/mediatek/MT6985/power/mt6375.c platform/mediatek/MT6985/bus/i2c.c application/include/lk/power.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -269,7 +269,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	python3 build/tests/test_mininit.py
 	python3 build/tests/test_ios_root.py
 
-out/tests/touch_test: build/tests/touch_test.c platform/common/touch/goodix.c platform/mediatek/MT6985/bus/spi.c application/include/lk/goodix.h application/include/lk/spi.h
+out/tests/touch_test: build/tests/touch_test.c platform/common/goodix/goodix.c platform/mediatek/MT6985/bus/spi.c application/include/lk/goodix.h application/include/lk/spi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
