@@ -64,7 +64,7 @@ class ProductBuild(unittest.TestCase):
             directory.mkdir()
             soc = base / "platform.mk"
             soc.write_text("PLATFORM_INCLUDES := out/tests/build-config/include\n"
-                           "XNU_PLATFORM_SOURCES := application/ufs/uic.c\n")
+                           "XNU_PLATFORM_SOURCES := platform/common/ufs/uic.c\n")
             device = directory / "device.mk"
             device.write_text("SOC_VENDOR := testvendor\nSOC := testchip\nDEVICE_ALIASES := test-alias\n"
                               f"PLATFORM_CONFIG := {soc.relative_to(ROOT)}\ninclude $(PLATFORM_CONFIG)\n"
@@ -73,7 +73,7 @@ class ProductBuild(unittest.TestCase):
             values = config.configuration(device)
             self.assertEqual(values["SOC"], "testchip")
             self.assertEqual(values["PLATFORM_INCLUDES"], "out/tests/build-config/include")
-            self.assertEqual(values["XNU_PLATFORM_SOURCES"], "application/ufs/uic.c")
+            self.assertEqual(values["XNU_PLATFORM_SOURCES"], "platform/common/ufs/uic.c")
             self.assertNotIn("MT6985", json.dumps(values))
             self.cli("test-new-product", "release", "--dry-run")
             device.write_text(device.read_text().replace("test-alias", "corot"))

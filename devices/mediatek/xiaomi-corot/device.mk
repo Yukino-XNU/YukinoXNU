@@ -4,7 +4,8 @@ SOC := MT6985
 DEVICE_ALIASES := corot
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
-APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb memu xnu block ufs
+APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb memu xnu block
+CONTROLLER_MODULES += ufs
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.

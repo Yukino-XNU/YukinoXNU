@@ -120,7 +120,7 @@ out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
-out/tests/gic_test: build/tests/gic_test.c application/gic/redistributor.c application/gic/affinity.c application/include/lk/gic.h
+out/tests/gic_test: build/tests/gic_test.c platform/common/gic/redistributor.c platform/common/gic/affinity.c application/include/lk/gic.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
@@ -148,11 +148,11 @@ out/tests/xnu_trace_test: build/tests/xnu_trace_test.c application/xnu/trace.c $
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
-out/tests/block_test: build/tests/block_test.c application/block/io.c application/block/gpt.c application/virtio/block.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/block_test: build/tests/block_test.c application/block/io.c application/block/gpt.c platform/qemu/virt/virtio/block.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -lz -o $@
 
-out/tests/ufs_test: build/tests/ufs_test.c application/ufs/host.c application/ufs/scsi.c application/ufs/uic.c platform/mediatek/MT6985/storage/ufs.c platform/mediatek/MT6985/xnu/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
+out/tests/ufs_test: build/tests/ufs_test.c platform/common/ufs/host.c platform/common/ufs/scsi.c platform/common/ufs/uic.c platform/mediatek/MT6985/storage/ufs.c platform/mediatek/MT6985/xnu/xnu_storage.c $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/ufs.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 

@@ -71,7 +71,6 @@ ifeq ($(LK_IRQ_TEST),1)
 ifeq ($(PLATFORM_VIRTUAL_TIMER_IRQ),)
 $(error This platform has no verified virtual timer INTID)
 endif
-APPLICATION_MODULES += gic
 DIAGNOSTIC_FLAGS += -DLK_DIAGNOSTIC_IRQ -DLK_VIRTUAL_TIMER_IRQ=$(PLATFORM_VIRTUAL_TIMER_IRQ)
 DIAGNOSTIC_SUFFIX := $(DIAGNOSTIC_SUFFIX)-irq-test
 else ifneq ($(LK_IRQ_TEST),0)
@@ -118,6 +117,14 @@ MODULE_SOURCES :=
 MODULE_CONFIGS := $(foreach m,$(APPLICATION_MODULES),application/$(m)/$(m).mk)
 include $(MODULE_CONFIGS)
 MODULE_SOURCES += $(MODULE_SOURCES_RNG)
+# Controller stacks that live under platform/common are included after the
+# module list reset; devices opt in via CONTROLLER_MODULES.
+ifneq ($(filter ufs,$(CONTROLLER_MODULES)),)
+include platform/common/ufs/ufs.mk
+endif
+ifeq ($(LK_IRQ_TEST),1)
+include platform/common/gic/gic.mk
+endif
 APP_INCLUDE_FLAGS := -Iapplication/include -Iplatform/common/include
 PLATFORM_INCLUDE_FLAGS := $(addprefix -I,$(PLATFORM_INCLUDES))
 

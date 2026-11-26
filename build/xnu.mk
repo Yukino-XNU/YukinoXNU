@@ -14,13 +14,13 @@ XNU_COMMON_SOURCES := \
     application/include/lk/block_cache.h \
     application/ext4/read.c \
     application/include/lk/ext4.h \
-    application/virtio/block.c \
+    platform/qemu/virt/virtio/block.c \
     application/xnu/kernel_storage.c \
     application/include/lk/block.h \
     application/include/lk/virtio_block.h \
-    application/ufs/host.c \
-    application/ufs/scsi.c \
-    application/ufs/uic.c \
+    platform/common/ufs/host.c \
+    platform/common/ufs/scsi.c \
+    platform/common/ufs/uic.c \
     application/include/lk/ufs.h \
     application/include/lk/ufshci.h \
     application/include/lk/xnu_storage.h \
@@ -86,8 +86,8 @@ XNU_COMMON_SOURCES := \
     application/include/lk/memory.h \
     application/xnu/kernel_random.c \
     application/include/lk/xnu_random.h \
-    application/gic/affinity.c \
-    application/gic/group1.c \
+    platform/common/gic/affinity.c \
+    platform/common/gic/group1.c \
     application/xnu/kernel_irq.c \
     application/include/lk/xnu_irq.h \
     application/include/lk/gic.h \
