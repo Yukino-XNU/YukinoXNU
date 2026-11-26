@@ -50,5 +50,5 @@ XNU_DEVICE_SOURCES += \
     platform/mediatek/MT6985/connectivity/mt6639.c \
     application/wifi/kernel_wifi.cpp
 
-include platform/common/goodix/goodix.mk
+include platform/common/goodix/berlin/berlin.mk
 include platform/common/bq28z610/bq28z610.mk

@@ -269,7 +269,7 @@ test: out/tests/wifi_dma_test out/tests/wifi_runtime_test out/tests/wifi_power_t
 	python3 build/tests/test_mininit.py
 	python3 build/tests/test_ios_root.py
 
-out/tests/touch_test: build/tests/touch_test.c platform/common/goodix/goodix.c platform/mediatek/MT6985/bus/spi.c application/include/lk/goodix.h application/include/lk/spi.h
+out/tests/touch_test: build/tests/touch_test.c platform/common/goodix/berlin/berlin.c platform/mediatek/MT6985/bus/spi.c application/include/lk/goodix.h application/include/lk/spi.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g $(APP_INCLUDE_FLAGS) $(filter %.c,$^) -o $@
 
