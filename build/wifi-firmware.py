@@ -9,7 +9,7 @@ import urllib.request
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = ROOT/'devices/mediatek/xiaomi-corot/wifi-firmware.json'
+PIN = ROOT/'devices/mediatek/xiaomi-corot/wifi/wifi-firmware.json'
 
 
 def main():

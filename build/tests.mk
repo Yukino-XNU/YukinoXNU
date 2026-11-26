@@ -23,10 +23,10 @@ out/tests/fdt_test: build/tests/fdt_test.c application/fdt/fdt.c application/fdt
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
 		$(APP_INCLUDE_FLAGS) build/tests/fdt_test.c application/fdt/fdt.c application/fdt/resources.c -o $@
 
-out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c application/include/lk/fdt.h application/include/lk/memory_map.h application/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
+out/tests/memory_test: build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory/memory_map.c application/include/lk/fdt.h application/include/lk/memory_map.h application/include/lk/memory.h application/include/lk/types.h application/include/lk/device.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_DIAGNOSTIC_RAMOOPS -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
-		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory_map.c -o $@
+		$(APP_INCLUDE_FLAGS) build/tests/memory_test.c application/fdt/fdt.c application/fdt/resources.c application/memory/ranges.c devices/mediatek/xiaomi-corot/memory/memory_map.c -o $@
 
 out/tests/bootinfo_test: build/tests/bootinfo_test.c platform/mediatek/MT6985/boot/bootinfo.c platform/mediatek/MT6985/include/platform/bootinfo.h application/fdt/fdt.c application/fdt/resources.c application/include/lk/fdt.h application/include/lk/types.h build/lk.mk
 	@mkdir -p $(@D)
@@ -64,7 +64,7 @@ out/tests/debug_display_test: $(DISPLAY_TEST_SOURCES) application/log/log.c appl
 
 SIMPLEFB_TEST_SOURCES := build/tests/simplefb_test.c application/simplefb/fdt.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c \
                          application/fdt/fdt.c application/fdt/resources.c application/log/log.c application/pstore/console.c \
-                         platform/mediatek/MT6985/boot/bootinfo.c devices/mediatek/xiaomi-corot/framebuffer.c
+                         platform/mediatek/MT6985/boot/bootinfo.c devices/mediatek/xiaomi-corot/display/framebuffer.c
 out/tests/simplefb_test: $(SIMPLEFB_TEST_SOURCES) build/tests/fill_cases.h $(wildcard application/include/lk/*.h) platform/mediatek/MT6985/include/platform/bootinfo.h build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
@@ -100,7 +100,7 @@ out/tests/memu_test: build/tests/memu_test.c application/memu/state.c $(wildcard
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
 
-out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices/mediatek/xiaomi-corot/android.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/android_test: build/tests/android_test.c application/fdt/fdt.c devices/mediatek/xiaomi-corot/android/android.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) \
 		build/tests/android_test.c application/fdt/fdt.c -llzma \
@@ -116,7 +116,7 @@ out/tests/pmif_test: build/tests/pmif_test.c platform/mediatek/MT6985/bus/pmif.c
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS)  $(filter %.c,$^) -o $@
 
-out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input.c application/memu/keys.c platform/mediatek/MT6985/bus/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/corot_keys_test: build/tests/corot_keys_test.c devices/mediatek/xiaomi-corot/input/input.c application/memu/keys.c platform/mediatek/MT6985/bus/pmif.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
@@ -133,7 +133,7 @@ out/tests/xnu_platform_test: application/simplefb/layout.c build/tests/xnu_platf
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 
 # Optional read-only check against a captured live FDT, supplied as argv[1].
-out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/touch.c devices/mediatek/xiaomi-corot/power.c devices/mediatek/xiaomi-corot/wifi.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu/xnu.c platform/mediatek/MT6985/entropy/entropy.c platform/mediatek/MT6985/display/display_resources.c platform/mediatek/MT6985/storage/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
+out/tests/xnu_handoff_test: build/tests/xnu_platform_test.c devices/mediatek/xiaomi-corot/input/touch.c devices/mediatek/xiaomi-corot/power/power.c devices/mediatek/xiaomi-corot/wifi/wifi.c application/xnu/platform.c application/xnu/adt.c application/fdt/fdt.c application/fdt/resources.c platform/mediatek/MT6985/xnu/xnu.c platform/mediatek/MT6985/entropy/entropy.c platform/mediatek/MT6985/display/display_resources.c platform/mediatek/MT6985/storage/ufs_resources.c application/simplefb/console.c application/simplefb/layout.c application/font/builtin.c $(wildcard application/include/lk/*.h) build/lk.mk
 	@mkdir -p $(@D)
 	$(HOST_CC) -DLK_XNU_BOOTSTRAP -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined $(APP_INCLUDE_FLAGS) -Iplatform/mediatek/MT6985/include $(filter %.c,$^) -o $@
 

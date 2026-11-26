@@ -1,22 +1,28 @@
+# xiaomi-corot (MT6985): a thin shell that includes the per-domain modules.
 SOC_VENDOR := mediatek
 SOC := MT6985
 DEVICE_ALIASES := corot
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
+APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb memu xnu block ufs
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
 XNU_CPU_COUNT := 8
 # Full boot_b partition readback in the corot capture, not a generic SoC limit.
 BOOT_PARTITION_SIZE := 67108864
-# Device-only source files and dependencies belong here as they are implemented.
-APPLICATION_MODULES := runtime fdt memory entropy pstore log cpu font simplefb memu xnu block ufs
-DEVICE_SOURCES := devices/mediatek/xiaomi-corot/memory_map.c devices/mediatek/xiaomi-corot/framebuffer.c devices/mediatek/xiaomi-corot/input.c
-DEVICE_SOURCES += devices/mediatek/xiaomi-corot/android.c
-DEVICE_SOURCES += devices/mediatek/xiaomi-corot/android_storage.c
-DEVICE_SOURCES += devices/mediatek/xiaomi-corot/touch.c
-DEVICE_SOURCES += devices/mediatek/xiaomi-corot/power.c
-DEVICE_SOURCES += devices/mediatek/xiaomi-corot/wifi.c
+
+include devices/mediatek/xiaomi-corot/android/android.mk
+include devices/mediatek/xiaomi-corot/display/display.mk
+include devices/mediatek/xiaomi-corot/input/input.mk
+include devices/mediatek/xiaomi-corot/memory/memory.mk
+include devices/mediatek/xiaomi-corot/power/power.mk
+include devices/mediatek/xiaomi-corot/wifi/wifi.mk
+include devices/mediatek/xiaomi-corot/xnu/xnu.mk
+
+# Device drivers contributed by this model's XNU build.
+include platform/common/goodix/berlin/berlin.mk
+include platform/common/bq28z610/bq28z610.mk
 
 # Explicit destructive HFS-root test profile only; normal/probe builds ignore it.
 XNU_UFS_ROOT_PARTITION := userdata
@@ -24,12 +30,6 @@ XNU_UFS_ROOT_PARTITION := userdata
 DISPLAY_DPI := 446
 
 XNU_NATIVE_SUPPORTED := 1
-XNU_DEVICE_SOURCES := \
-    devices/mediatek/xiaomi-corot/xnu_touch.c \
-    devices/mediatek/xiaomi-corot/xnu_buttons.c \
-    devices/mediatek/xiaomi-corot/xnu_power.c \
-    devices/mediatek/xiaomi-corot/xnu_wifi.c
-
 XNU_DEVICE_SOURCES += \
     application/power/kernel_battery.cpp \
     application/wifi/power.c \
@@ -42,13 +42,4 @@ XNU_DEVICE_SOURCES += \
     application/wifi/scan.c \
     application/wifi/station.c \
     application/wifi/station_wire.c \
-    application/wifi/station_crypto.c \
-    application/wifi/kernel_network.cpp \
-    application/wifi/nvram.c \
-    application/wifi/firmware.c \
-    application/wifi/bundle.c \
-    platform/mediatek/MT6985/connectivity/mt6639.c \
-    application/wifi/kernel_wifi.cpp
-
-include platform/common/goodix/berlin/berlin.mk
-include platform/common/bq28z610/bq28z610.mk
+    application/wifi/station_crypto.c

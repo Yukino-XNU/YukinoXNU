@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <lzma.h>
 
-#include "../../devices/mediatek/xiaomi-corot/android.c"
+#include "../../devices/mediatek/xiaomi-corot/android/android.c"
 
 /* The chainload scan reads the RAM-bank bound main.c records here. */
 volatile struct lk_boot_status lk_boot_status;

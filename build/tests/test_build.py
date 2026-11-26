@@ -85,7 +85,7 @@ class ProductBuild(unittest.TestCase):
         module = importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         module.DEVICE_CONFIG = ROOT / "devices/mediatek/xiaomi-corot/device.mk"
         files = module.bootstrap_sources()
-        self.assertIn(ROOT / "devices/mediatek/xiaomi-corot/xnu_wifi.c", files)
+        self.assertIn(ROOT / "devices/mediatek/xiaomi-corot/xnu/xnu_wifi.c", files)
         outputs = [module.stage_target(p) for p in files if p.suffix in (".c", ".cpp", ".S")]
         self.assertEqual(len(outputs), len(set(outputs)))
         self.assertIn(Path("libkern/yukino/platform_ufs.c"), outputs)
