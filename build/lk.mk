@@ -115,7 +115,7 @@ else ifneq ($(LK_XNU_WIFI_OWNER_TEST),0)
 $(error LK_XNU_WIFI_OWNER_TEST must be 0 or 1)
 endif
 MODULE_SOURCES :=
-MODULE_CONFIGS := $(addsuffix /module.mk,$(addprefix application/,$(APPLICATION_MODULES)))
+MODULE_CONFIGS := $(foreach m,$(APPLICATION_MODULES),application/$(m)/$(m).mk)
 include $(MODULE_CONFIGS)
 MODULE_SOURCES += $(MODULE_SOURCES_RNG)
 APP_INCLUDE_FLAGS := -Iapplication/include -Iplatform/common/include
