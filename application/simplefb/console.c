@@ -61,13 +61,6 @@ int lk_simplefb_bind(struct lk_fb_console *console, const struct lk_framebuffer 
         (lk_u64)fb->stride * fb->height > ~(lk_uptr)0 - (lk_uptr)mapping) return -1;
     console->framebuffer = *fb;
     console->pixels = mapping;
-    if (fb->width > 32) {
-        lk_u32 bytes = pixel_bytes(fb->format);
-        lk_u32 x = (fb->width - 32) * bytes;
-        for (lk_u32 y = 0; y < fb->height; ++y)
-            fill_pixels((volatile unsigned char *)mapping + (lk_u64)y * fb->stride + x,
-                        32 * bytes, bytes, 0, 0);
-    }
     console->column = console->row = 0;
     console->scale = scale;
     const lk_u32 marker = fb->width > 32 ? 32 : 0;

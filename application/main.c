@@ -174,11 +174,20 @@ static void trace_fb_retire(const struct trace_fb_state *before)
 }
 static void xnu_trace_marker(unsigned index, lk_u32 color)
 {
+    static int marker_initialized;
     const struct lk_framebuffer *fb = &framebuffer_console.framebuffer;
     if (!framebuffer_console.pixels || !fb->base || fb->stride < 4) return;
     if (fb->format != LK_PIXEL_XRGB8888 && fb->format != LK_PIXEL_ARGB8888) return;
     const lk_u32 x0 = fb->width > 32 ? fb->width - 32 : 0;
     const lk_u32 y0 = index * 32;
+    if (!marker_initialized) {
+        for (lk_u32 y = 0; y < 5 * 32 && y < fb->height; ++y) {
+            volatile lk_u32 *row = (volatile lk_u32 *)(framebuffer_console.pixels +
+                (lk_u64)y * fb->stride + x0 * 4);
+            for (lk_u32 x = 0; x < 32 && x0 + x < fb->width; ++x) row[x] = 0;
+        }
+        marker_initialized = 1;
+    }
     for (lk_u32 y = 0; y < 32 && y0 + y < fb->height; ++y) {
         volatile lk_u32 *row = (volatile lk_u32 *)(framebuffer_console.pixels +
             (lk_u64)(y0 + y) * fb->stride + x0 * 4);
