@@ -8,11 +8,11 @@
  	yukino_trace_stage(12);
  #endif
  	vm_map_address_t va_l1, va_l1_end;
-@@ -2273,6 +2274,7 @@
- 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
- 
- 	flush_mmu_tlb();
+@@ -2379,6 +2380,7 @@
+     yukino_trace_stage(0x1c);
+ #endif
+ 	pmap_bootstrap(dynamic_memory_begin);
 +	yukino_psci_probe_reset();
  #if defined(YUKINO_EXPERIMENTAL_CLANG)
-     yukino_trace_stage(0x1a);
+     yukino_trace_stage(0x1d);
  #endif
