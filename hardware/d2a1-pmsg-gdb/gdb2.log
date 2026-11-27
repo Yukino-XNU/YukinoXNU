@@ -1,0 +1,13 @@
+The target architecture is set to "aarch64".
+0x000000004008e86c in ?? ()
+Breakpoint 1 at 0xfffffe00073a2b5c
+
+Thread 1 hit Breakpoint 1, 0xfffffe00073a2b5c in ?? ()
+HIT pc=0xfffffe00073a2b5c lr=0xfffffe000794c974 x0=0x62
+Breakpoint 2 at 0xfffffe000794c974
+
+Thread 1 hit Breakpoint 2, 0xfffffe000794c974 in ?? ()
+RET x0=0x1 pc=0xfffffe000794c974
+[Inferior 1 (process 1) detached]
+warning: No executable has been specified and target does not support
+determining executable automatically.  Try using the "file" command.
