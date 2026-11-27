@@ -1,0 +1,18 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1910,6 +1910,7 @@
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+ 	extern void yukino_trace_stage(unsigned);
+ 	extern void yukino_trace_disable(void);
++extern void yukino_psci_probe_reset(void);
+ 	yukino_trace_stage(12);
+ #endif
+ 	vm_map_address_t va_l1, va_l1_end;
+@@ -2273,6 +2274,7 @@
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ 
+ 	flush_mmu_tlb();
++	yukino_psci_probe_reset();
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+     yukino_trace_stage(0x1a);
+ #endif
