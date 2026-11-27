@@ -1,3 +1,4 @@
+#include <pexpert/pexpert.h>
 #include <lk/xnu_trace.h>
 
 /* The original boot-args page, including our sidecar, remains reserved. Apple's
@@ -82,4 +83,22 @@ void yukino_trace_disable(void)
 void yukino_trace_putc(char ch)
 {
     if (trace) yukino_trace_stage(0x100U | (unsigned char)ch);
+}
+
+
+void yukino_psci_probe_reset(void)
+{
+    unsigned long long frq, start, now;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(start));
+    if (!frq) frq = 24000000ull;
+    do { __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now)); }
+    while (now - start < frq * 6ull);
+    register unsigned long long x0 __asm__("x0") = 0x84000009ull;
+    register unsigned long long x1 __asm__("x1") = 0;
+    int qemu_hvc = 0;
+    (void)PE_parse_boot_argn("yukino-psci-hvc", &qemu_hvc, sizeof(qemu_hvc));
+    if (qemu_hvc) __asm__ volatile("hvc #0" : : "r"(x0), "r"(x1) : "memory");
+    else __asm__ volatile("smc #0" : : "r"(x0), "r"(x1) : "memory");
+    for (;;) __asm__ volatile("wfi");
 }
