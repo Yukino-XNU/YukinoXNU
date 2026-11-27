@@ -3,10 +3,12 @@
 #include <lk/memory.h>
 #include <lk/simplefb.h>
 #include <lk/adt.h>
+#include <lk/device.h>
 #include <platform/mt6893_io.h>
 #include <platform/watchdog.h>
 
 #define CHOPIN_XNU_PAGE 16384ull
+extern lk_u32 lk_platform_pmsg_session(void);
 
 int lk_m23_xnu_validate_layout(const struct lk_m23_layout *l)
 {
@@ -84,15 +86,26 @@ static int m23_describe(struct lk_adt_writer *w, const struct lk_xnu_environment
     /* Framebuffer is optional until the real v12 Simplefb descriptor is
      * proven compatible with the inherited-console probe; never fail Prepare
      * because the optional display handoff is absent. */
-    if (!fb || lk_simplefb_validate(fb)) return 0;
-    return lk_adt_begin(w, "yukino-framebuffer") ||
-           lk_adt_string(w, "compatible", "yukino,ram-framebuffer") ||
-           lk_adt_u64_pair(w, "reg", fb->base, fb->size) ||
-           lk_adt_property(w, "width", &fb->width, 4) ||
-           lk_adt_property(w, "height", &fb->height, 4) ||
-           lk_adt_property(w, "stride", &fb->stride, 4) ||
-           lk_adt_property(w, "format", &fb->format, 4) ||
-           lk_adt_end(w);
+    if (fb && !lk_simplefb_validate(fb)) {
+        if (lk_adt_begin(w, "yukino-framebuffer") ||
+            lk_adt_string(w, "compatible", "yukino,ram-framebuffer") ||
+            lk_adt_u64_pair(w, "reg", fb->base, fb->size) ||
+            lk_adt_property(w, "width", &fb->width, 4) ||
+            lk_adt_property(w, "height", &fb->height, 4) ||
+            lk_adt_property(w, "stride", &fb->stride, 4) ||
+            lk_adt_property(w, "format", &fb->format, 4) ||
+            lk_adt_end(w)) return -1;
+    }
+    struct lk_memory_range pmsg;
+    if (lk_device_persistent_pmsg(env->tree, &pmsg) == 0 && pmsg.base && pmsg.size > 12) {
+        lk_u32 boot_id = lk_platform_pmsg_session();
+        if (lk_adt_begin(w, "yukino-pmsg") ||
+            lk_adt_string(w, "compatible", "yukino,pmsg-ring") ||
+            lk_adt_u64_pair(w, "reg", pmsg.base, pmsg.size) ||
+            lk_adt_property(w, "boot-id", &boot_id, sizeof(boot_id)) ||
+            lk_adt_string(w, "build-id", LK_CHOPIN_BUILD_TAG) || lk_adt_end(w)) return -1;
+    }
+    return 0;
 }
 int lk_m23_xnu_chopin_profile(struct lk_xnu_profile *p)
 {
