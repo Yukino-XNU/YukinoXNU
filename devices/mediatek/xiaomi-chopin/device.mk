@@ -12,7 +12,7 @@ include $(PLATFORM_CONFIG)
 # Evidence status: build + host tests + QEMU runs exist; no device
 # verification yet.  Remove or re-label once the maintainer rules on
 # how unverified diagnostic variants should be declared.
-DEVICE_DIAGNOSTICS := chopin-boot ramoops ramoops-display ramoops-watchdog ramoops-pmsg-minimal ramoops-pmsg-fb-minimal ramoops-pmsg-fb-text-wdtprobe ramoops-pmsg-fb-text-wdtprobe-oneshot ramoops-pmsg-fb-text-keyprobe ramoops-pmsg-fb-text-keyauth-wdt ramoops-pmsg-fb-text-keyauth-wdt-service ramoops-pmsg-fb-text-keyauth-wdt-handoff
+DEVICE_DIAGNOSTICS := chopin-boot ramoops ramoops-display ramoops-watchdog ramoops-pmsg-minimal ramoops-pmsg-fb-minimal ramoops-pmsg-fb-text-wdtprobe ramoops-pmsg-fb-text-wdtprobe-oneshot ramoops-pmsg-fb-text-keyprobe ramoops-pmsg-fb-text-keyauth-wdt ramoops-pmsg-fb-text-keyauth-wdt-service ramoops-pmsg-fb-text-gic-runtime ramoops-pmsg-fb-text-gic-hw
 
 # The same module list the other phone target uses; each module's generic code
 # is already exercised by the official corot and qemu-virt builds.
@@ -35,5 +35,9 @@ BOOT_PARTITION_SIZE := 134217728
 #                            connector reports 1080x2400 but DPI is unverified.
 #   XNU_UFS_ROOT_PARTITION - storage/root bring-up is out of scope for M6/M7.
 
-# Official XNU bootstrap trace profile (physical-only on sparse RAM).
-XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-pmsg-fb-text-keyauth-wdt-handoff
+# M23B minimal native XNU profile: generic ARM64 XNU, no MT6893 hardware adapters yet.
+XNU_NATIVE_SUPPORTED := 1
+XNU_CPU_COUNT := 8
+XNU_PLATFORM_SOURCES := platform/mediatek/MT6893/yukino_display_chopin.c platform/mediatek/MT6893/yukino_platform_chopin_stub.c
+XNU_DEVICE_SOURCES :=
+XNU_SOURCE_MAP := platform/mediatek/MT6893/yukino_display_chopin.c=osfmk/arm64/yukino_display.c platform/mediatek/MT6893/yukino_platform_chopin_stub.c=libkern/yukino/platform_chopin_stub.c
