@@ -1,0 +1,18 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -93,6 +93,7 @@
+ 
+ extern void     patch_low_glo(void);
+ extern int      serial_init(void);
++extern void     yukino_psci_probe_reset(void);
+ extern void sleep_token_buffer_init(void);
+ 
+ extern vm_offset_t intstack_top;
+@@ -582,6 +583,7 @@
+     yukino_trace_stage(0x21);
+ #endif
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	yukino_psci_probe_reset();
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
