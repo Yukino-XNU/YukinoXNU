@@ -1,0 +1,20 @@
+{
+  "source_root": "source-archive/m67-r0",
+  "source_commit": "1f7c26412e32300eb406f8bef7db01a293af5fba",
+  "recovered_from": "/root/yx/m27-r3brepro",
+  "applied_changes": [
+    "M65 trace_fb_handoff / trace_fb_retire",
+    "M67 fixed A-E markers",
+    "M68 1048 px text width + 32 px reserved marker strip",
+    "M68 marker strip initialization and D/E colors/positions"
+  ],
+  "toolchain": {
+    "gcc": "aarch64-none-elf-gcc (Arm GNU Toolchain 13.3.Rel1) 13.3.1 20240614",
+    "path": "/root/yx/m67-r0/build/tools/arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf/bin"
+  },
+  "build_commands": {
+    "device_lk": "./build.sh xiaomi-chopin debug --diagnostic ramoops-pmsg-fb-text-keyauth-wdt-handoff --xnu-bootstrap --xnu-bundle archive/m68-marker-strip/xnu-payload.bin --out out/m68b -j 8",
+    "qemu_lk": "same + --set QEMU_SCENARIO=keyauth-wdt-service --out out/m68b-q"
+  },
+  "note": "M67-R is an independent reconstruction, not a byte-identical reproduction of the lost M67 build; key LK functions match M67 mnemonics."
+}
