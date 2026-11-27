@@ -1,0 +1,53 @@
+--- a/osfmk/arm64/yukino_trace.c	2026-11-27 20:13:46.085190739 +0800
++++ b/osfmk/arm64/yukino_trace.c	2026-11-27 20:13:46.474400618 +0800
+@@ -3,6 +3,7 @@
+ /* The original boot-args page, including our sidecar, remains reserved. Apple's
+  * later const_boot_args copy contains only the public 736-byte structure. */
+ static volatile lk_u64 *trace;
++static volatile lk_u64 *post_mmu_sidecar;
+ /* The fatal assembly vector must not dereference boot_args or the bad stack. */
+ volatile lk_u64 yukino_trace_fault_capsule[2];
+ extern const unsigned char yukino_trace_vectors[];
+@@ -70,8 +71,16 @@
+     yukino_trace_stage(4);
+ }
+ 
++void yukino_trace_post(unsigned stage)
++{
++    if (!post_mmu_sidecar) return;
++    post_mmu_sidecar[5] = 0x504f53544d4d5500ULL | (stage & 0xffu);
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
+ void yukino_trace_disable(void)
+ {
++    post_mmu_sidecar = trace;
+     yukino_trace_stage(0x36);
+     yukino_trace_stage(0x19);
+     yukino_trace_fault_leave();
+--- a/osfmk/arm64/arm_vm_init.c	2026-11-27 20:13:46.239039991 +0800
++++ b/osfmk/arm64/arm_vm_init.c	2026-11-27 20:14:04.500744982 +0800
+@@ -1973,6 +1973,7 @@
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+ 	extern void yukino_trace_stage(unsigned);
+ 	extern void yukino_trace_disable(void);
++	extern void yukino_trace_post(unsigned);
+ extern void yukino_trace_post(unsigned);
+ 	yukino_trace_stage(12);
+ #endif
+@@ -2339,6 +2340,7 @@
+ 
+ 	flush_mmu_tlb();
+ 	yukino_trace_post(0x1a);
++	yukino_trace_post(0x1a);
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+     yukino_trace_stage(0x1a);
+ #endif
+@@ -2446,6 +2448,7 @@
+ #endif
+ 	pmap_bootstrap(dynamic_memory_begin);
+ 	yukino_trace_post(0x1b);
++	yukino_trace_post(0x1b);
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+     yukino_trace_stage(0x1d);
+ #endif
