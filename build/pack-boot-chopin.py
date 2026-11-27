@@ -135,6 +135,10 @@ def pack(header_bytes, kernel, ramdisk=b"", dtb=b"", compression="gzip",
         raise ValueError(f"dtb is {len(dtb)} bytes but the header declares {header['dtb_size']}")
     if not header["dtb_size"] and dtb:
         raise ValueError("header declares no DTB but a DTB was supplied")
+    # A CHOPIN bootloader expects the factory ramdisk to be gzip.  Refuse a raw
+    # Android cpio here instead of producing a logo-loop image.
+    if ramdisk and ramdisk[:2] != b"\x1f\x8b":
+        raise ValueError("ramdisk is not gzip; refusing raw cpio/factory dump")
     check_load_ranges(header, packed_kernel, ramdisk, second, dtb)
 
     page = header["page_size"]
@@ -190,6 +194,7 @@ def main():
                         help="captured original v2 boot header (>=1660 bytes)")
     parser.add_argument("--kernel", type=Path, required=True, help="raw ARM64 Image (lk.bin)")
     parser.add_argument("--ramdisk", type=Path)
+    parser.add_argument("--expect-ramdisk-sha256")
     parser.add_argument("--dtb", type=Path, help="DTB bytes to embed after the ramdisk")
     parser.add_argument("--second", type=Path)
     parser.add_argument("--recovery-dtbo", type=Path)
@@ -200,6 +205,10 @@ def main():
     parser.add_argument("--partition-size", type=int)
     args = parser.parse_args()
     try:
+        if args.ramdisk:
+            rdata = args.ramdisk.read_bytes()
+            if args.expect_ramdisk_sha256 and sha256(rdata) != args.expect_ramdisk_sha256.lower():
+                raise SystemExit("ramdisk sha256 mismatch")
         inputs = [path for path in (args.header, args.kernel, args.ramdisk, args.dtb,
                                     args.second, args.recovery_dtbo) if path]
         for path in (args.output, args.report):
