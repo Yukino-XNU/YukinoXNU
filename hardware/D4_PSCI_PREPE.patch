@@ -1,0 +1,18 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -93,6 +93,7 @@
+ 
+ extern void     patch_low_glo(void);
+ extern int      serial_init(void);
++extern void     yukino_psci_probe_reset(void);
+ extern void sleep_token_buffer_init(void);
+ 
+ extern vm_offset_t intstack_top;
+@@ -622,6 +623,7 @@
+ 		(void)switch_to_serial_console(); /* Switch into serial mode from video console */
+ 		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
+ 	}
++	yukino_psci_probe_reset();
+ 	PE_create_console();
+ 
+ 	/* setup console output */
