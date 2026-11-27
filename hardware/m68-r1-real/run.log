@@ -1,0 +1,19 @@
+2026-11-27T07:36:27Z === candidate admission run: M68-R1 boot recovery, single authorized experiment commit=R1 lazy marker; M68 XNU D/E; 0067/0072 retained, 0073 disabled ===
+2026-11-27T07:36:28Z candidate OK img=40043fab9c14fad0f7256fb825b1daa92f178c32f1935c0f922c918d27b0a905 lk=5f2cec6bba0b73857fb79809ec099e0b8f965ac2d2f2d1868d308fedd7da3c81 size=26025984
+2026-11-27T07:36:28Z build tag=3083f5d-dirty macros_ok=true
+2026-11-27T07:36:28Z NOT_FOR_FLASH: reason=experimental offline image; AVB/vbmeta are untouched and no signature is produced; device_acceptance=not tested by automation; admitted for one user-authorized experiment (M68-R1-CHOPIN-BOOT-RECOVERY); production and automatic flashing prohibited; unsigned experimental image, AVB/vbmeta untouched
+2026-11-27T07:36:29Z device=chopin slot=_b boot_completed=1 battery=level: 100 magisk=uid=0(root) gid=0(root) groups=0(root) context=u:r:magisk:s0
+2026-11-27T07:36:29Z boot_b=9138b74ebebf5286396ef4670d19e7b34da838b68d4ef47fe1fdc7d9a29a76b7  /dev/block/by-name/boot_b
+2026-11-27T07:36:29Z boot_a=b892a582891c15138e5e65a4d1508deaf8a422cfe86f281f0b7ac19874404829  /dev/block/by-name/boot_a
+2026-11-27T07:36:36Z adb reboot bootloader issued
+2026-11-27T07:36:44Z fastboot: fastboot.exe : is-userspace: no | At D:\IOS\YukinoXNU-Official-Dev\tools\m27\run_candidate_device.ps1:14 char:37 | + function Fb([string[]]$a) { return (& $fb @a 2>&1 | Out-String) } | +                                     ~~~~~~~~~~~~~ |     + CategoryInfo          : NotSpecified: (is-userspace: no:String) [], RemoteException |     + FullyQualifiedErrorId : NativeCommandError |   | Finished. Total time: 0.003s |  fastboot.exe : current-slot: b | At D:\IOS\YukinoXNU-Official-Dev\tools\m27\run_candidate_device.ps1:14 char:37 | + function Fb([string[]]$a) { return (& $fb @a 2>&1 | Out-String) } | +                                     ~~~~~~~~~~~~~ |     + CategoryInfo          : NotSpecified: (current-slot: b:String) [], RemoteException |     + FullyQualifiedErrorId : NativeCommandError |   | Finished. Total time: 0.001s |
+2026-11-27T07:36:45Z flash exit=0 wrote_okay=True
+2026-11-27T07:36:45Z detail: fastboot.exe : Fetching super (offset=0, size=100000)             FAILED (fetch:super:0x00000000:0x00100000 request fai | Failed to fetch first 1048576 bytes of super partition | Sending 'boot_b' (25416 KB)                        OKAY [  0.601s] | Writing 'boot_b'                                   OKAY [  0.056s] | Finished. Total time: 0.706s
+2026-11-27T07:36:45Z fastboot reboot: fastboot.exe : Rebooting                                          OKAY [  0.000s] At D:\IOS\YukinoXNU-Official-Dev\tools\m27\run_candidate_device.ps1:63 char:12 + $reboot = (& $fb reboot 2>&1 | Out-String) +            ~~~~~~~~~~~~~~~~~     + CategoryInfo          : NotSpecified: (Rebooting      ...OKAY [  0.000s]:String) [], RemoteException     + FullyQualifiedErrorId : NativeCommandError   Finished. Total time: 0.001s
+2026-11-27T07:36:45Z ACTIVE_BOOT_STARTED observation: no-display terminate=60s total=150s key=Volume Up
+2026-11-27T07:36:45Z OBS_TEMPLATE: logo_appear_s= logo_disappear_s= text_start_s= text_end_s= menu_first_display_s= key_pressed= result=
+2026-11-27T07:36:45Z ACTIVE_BOOT_STARTED; LK menu restored; XNU reached 0x30 -> 0x19; A-E not visible; user noted right edge cut.
+2026-11-27T07:41:55Z RESTORE_BEGIN; factory boot_b 9138b74e...;
+2026-11-27T07:41:59Z RESTORE_FLASH OKAY;
+2026-11-27T07:42:31Z RESTORE_VERIFY slot=_b boot_completed=1 magisk=root; boot_b=9138b74e...; boot_a=b892a582...; pstore empty.
+2026-11-27T07:42:32Z EXPERIMENT_CLOSED: single boot_b write, one boot, one handoff; M68-R1 stage 0x19; no retry.
