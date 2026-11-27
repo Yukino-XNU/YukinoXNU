@@ -1,0 +1,18 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -93,6 +93,7 @@
+ 
+ extern void     patch_low_glo(void);
+ extern int      serial_init(void);
++extern void     yukino_psci_probe_reset(void);
+ extern void sleep_token_buffer_init(void);
+ 
+ extern vm_offset_t intstack_top;
+@@ -559,6 +560,7 @@
+ 	yukino_trace_stage(11);
+ #endif
+ 	arm_vm_init(xmaxmem, args);
++	yukino_psci_probe_reset();
+ #if defined(YUKINO_EXPERIMENTAL_CLANG)
+     yukino_trace_stage(0x1f);
+ #endif
