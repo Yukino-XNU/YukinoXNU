@@ -126,6 +126,12 @@ include $(MODULE_CONFIGS)
 # Android chainload support is declared by the device (ANDROID_SUPPORT := true).
 ifeq ($(ANDROID_SUPPORT),true)
 include devices/$(SOC_VENDOR)/$(DEVICE)/android/android.mk
+else
+# Captured Android boot inputs are dead weight without the chainload: drop
+# them so the packed image carries only the LK kernel and its boot structure.
+ANDROID_TRAILER :=
+ANDROID_TRAILER_OFFSET :=
+ANDROID_INITRAMFS :=
 endif
 MODULE_SOURCES += $(MODULE_SOURCES_RNG)
 # Controller stacks that live under platform/common are included after the
