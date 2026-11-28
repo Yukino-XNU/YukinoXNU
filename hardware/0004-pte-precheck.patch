@@ -1,0 +1,34 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1824,6 +1824,31 @@
+ 	tmplate |= ARM_PTE_NG;
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
++	if ((start == 0x78E0C000ULL || start == 0x453EC000ULL) &&
++	    (end - start) == 0x9F8000ULL) {
++		unsigned check_pages = 0, check_missing = 0, check_valid = 0;
++		unsigned check_invalid = 0, check_compressed = 0, check_abnormal = 0;
++		for (vm_offset_t pv = virt, pp = start; pp < end; pv += PAGE_SIZE, pp += PAGE_SIZE) {
++			pt_entry_t *pre = pmap_pte(kernel_pmap, pv);
++			check_pages++;
++			if (pre == PT_ENTRY_NULL) { check_missing++; continue; }
++			pt_entry_t e = *pre;
++			unsigned type = (unsigned)(e & ARM_PTE_TYPE);
++			if (ARM_PTE_IS_COMPRESSED(e, pre)) check_compressed++;
++			else if (type == 0) check_invalid++;
++			else if (type == ARM_PTE_TYPE_VALID) check_valid++;
++			else check_abnormal++;
++		}
++		int pre_hvc = 0;
++		PE_parse_boot_argn("yukino-psci-hvc", &pre_hvc, sizeof(pre_hvc));
++		extern void yukino_psci_precheck_reset(unsigned, int);
++		unsigned pre_delay = 6u;
++		if (check_missing || check_compressed || check_abnormal || check_pages != 638u)
++			pre_delay = check_missing ? 12u : 15u;
++		else if (check_valid)
++			pre_delay = 9u;
++		yukino_psci_precheck_reset(pre_delay, pre_hvc);
++	}
+ 	vaddr = virt;
+ 	paddr = start;
+ 	while (paddr < end) {
