@@ -223,26 +223,32 @@ export LK_CFG_DEVICE_CONFIG := $(DEVICE_CONFIG)
 $(OUT)/build-config.json: force-lk-config build/stamp.py
 	@python3 build/stamp.py "$@"
 
-.PHONY: all toolchain xnu-source xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke rng-smoke check smoke test boot boot-v2 clean
+.PHONY: all toolchain xnu-source xnu-native force-xnu-kernel xnu-linux xnu-linux-tools xnu-linux-headers xnu-linux-smoke xnu-bundle-smoke irq-smoke rng-smoke check smoke test boot boot-v2 clean
 all: $(OUT)/lk.bin
 
 .PHONY: ios-tools
 ios-tools:
 	python3 build/bootstrap-ios-tools.py --jobs "$(XNU_JOBS)"
 
+XNU_BUILD_OUT ?= out/$(DEVICE)/xnu/linux
+XNU_JOBS ?= 8
+XNU_KERNEL ?= $(XNU_BUILD_OUT)/kernel
+
 xnu-source:
 	python3 build/fetch-xnu.py
 
 # Linux native host tools and an experimental source-only ARM64 XNU kernel.
 # The original Apple checkout remains untouched; hardware testing is separate.
-xnu-linux:
+.PHONY: force-xnu-kernel
+force-xnu-kernel:
+$(XNU_KERNEL): force-xnu-kernel
 	python3 build/xnu-linux.py kernel --device-config "$(DEVICE_CONFIG)" --jobs "$(XNU_JOBS)" --out "$(XNU_BUILD_OUT)"
+
+.PHONY: xnu-linux
+xnu-linux: $(XNU_KERNEL)
 
 # Prepare a separately selected physical disk-root payload. Does not flash,
 # format, resize or select a root device for normal/probe builds.
-XNU_BUILD_OUT ?= out/$(DEVICE)/xnu/linux
-XNU_JOBS ?= 8
-XNU_KERNEL ?= $(XNU_BUILD_OUT)/kernel
 XNU_STORAGE_STATS ?= 0
 XNU_TOUCH_DEBUG ?= 0
 XNU_POWER_DEBUG ?= 0
@@ -282,12 +288,23 @@ $(error XNU_DESKTOP must be 0 or 1)
 endif
 
 .PHONY: xnu-ufs-payload
-xnu-ufs-payload:
+# Depends on the kernel file (not the phony alias) so a parallel default
+# build never packs the payload before the kernel exists.
+xnu-ufs-payload: $(XNU_KERNEL)
 	@test -n "$(XNU_CPU_COUNT)" || { echo 'Set the device XNU_CPU_COUNT'; exit 1; }
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
 		--command-line "$(XNU_BOOT_ARGS) cpus=$(XNU_CPU_COUNT) yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_WIFI_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
+
+# Default full-build entry for XNU-native devices: build the kernel and pack
+# its UFS payload. Devices without XNU_NATIVE_SUPPORTED skip with a notice.
+ifeq ($(XNU_NATIVE_SUPPORTED),1)
+xnu-native: xnu-linux xnu-ufs-payload
+else
+xnu-native:
+	@echo 'XNU native build not declared by this device; skipped'
+endif
 
 xnu-linux-tools:
 	python3 build/xnu-linux.py tools --device-config "$(DEVICE_CONFIG)" --jobs "$(XNU_JOBS)" --out "$(XNU_BUILD_OUT)"

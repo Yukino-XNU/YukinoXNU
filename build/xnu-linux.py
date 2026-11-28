@@ -61,7 +61,7 @@ def patch_series(device_config=None):
             values[match[1]] = match[2]
     if set(values) != {"SOC_VENDOR", "SOC"}:
         raise ValueError(f"literal SOC_VENDOR and SOC are required in {config}")
-    directories = (ROOT / "platform/common/xnu/xnu/8796",
+    directories = (ROOT / "platform/common/xnu/8796",
                    ROOT / "platform" / values["SOC_VENDOR"] / values["SOC"] / "xnu/8796",
                    config.parent / "xnu/8796")
     result = []
@@ -301,6 +301,13 @@ def prepare_source():
                 if words[0] not in selected:
                     continue
                 registered.add(words[0])
+                if registry == "iokit/conf/files.arm64":
+                    # doconf reads the word after "optional" as a config option
+                    # (MASTER defines IOKITCPP); a bare "optional" aborts the
+                    # generated Makefile, silently reusing a stale one. Both
+                    # patches and appended entries must use one valid spelling,
+                    # and iokitcpp never changes how a .c file is compiled.
+                    line = words[0] + " optional iokitcpp"
             lines.append(line)
         text = "\n".join(lines) + "\n"
         if path.read_text() != text:
@@ -414,6 +421,7 @@ def make_options(source, jobs):
     # wrappers/profile must invalidate objects just like changing the compiler.
     options["OTHER_CFLAGS"] = ("-DYUKINO_BUILD_ABI_HASH=" + build_fingerprint()[:16] +
                               " -I" + str(ROOT / "application/include") +
+                              " -I" + str(ROOT / "platform/common/include") +
                               "".join(" -I" + str(ROOT / item) for item in
                                       native_configuration(str(selected_device()))["PLATFORM_INCLUDES"].split()) +
                               " -I" + str(source / "iokit/Kernel/arm/yukino_hid"))

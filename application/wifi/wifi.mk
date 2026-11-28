@@ -1,5 +1,7 @@
 # XNU-side Wi-Fi stack: firmware/DMA glue and the station state machine.
-XNU_DEVICE_SOURCES += application/wifi/power.c \
+XNU_DEVICE_SOURCES += application/wifi/kernel_wifi.cpp \
+    application/wifi/kernel_network.cpp \
+    application/wifi/power.c \
     application/wifi/rom.c \
     application/wifi/command.c \
     application/wifi/wfdma.c \
@@ -9,4 +11,7 @@ XNU_DEVICE_SOURCES += application/wifi/power.c \
     application/wifi/scan.c \
     application/wifi/station.c \
     application/wifi/station_wire.c \
-    application/wifi/station_crypto.c
+    application/wifi/station_crypto.c \
+    application/wifi/firmware.c \
+    application/wifi/bundle.c \
+    application/wifi/nvram.c

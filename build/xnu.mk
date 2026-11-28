@@ -4,7 +4,6 @@ XNU_BOOT_ARGS ?= -v serial=3 debug=0x8 keepsyms=1 -noprogress yukino-irq-test=1 
     yukino-ios-userland=1 ignition_level=1 yukino-root-rw=1 yukino-aks-test=1 \
     launchd_unsecure_cache=1 yukino-watchdog-test=1 yukino-gui=1 yukino-sandbox-test=1 yukino-panic-halt=1
 
-include application/hid/hid.mk
 
 # Shared native XNU source set. Hardware adapters are supplied by device/SoC.
 XNU_COMMON_SOURCES := \
@@ -37,7 +36,7 @@ XNU_COMMON_SOURCES := \
     application/include/lk/xnu_console.h \
     application/xnu/kernel_sample.c \
     application/xnu/kernel_task_sample.c \
-    application/include/lk/gpio.h \
+    platform/mediatek/MT6985/include/platform/gpio.h \
     application/include/lk/wifi_runtime.h \
     application/include/lk/wifi_ios.h \
     application/include/lk/wifi_scan.h \
@@ -50,12 +49,12 @@ XNU_COMMON_SOURCES := \
     application/include/lk/xnu_wifi.h \
     application/include/lk/power.h \
     application/include/lk/xnu_power.h \
-    application/include/lk/xnu_pmif.h \
+    platform/mediatek/MT6985/include/platform/xnu_pmif.h \
     application/include/lk/xnu_buttons.h \
     application/include/lk/buttons.h \
-    application/include/lk/spi.h \
-    application/include/lk/goodix.h \
-    application/include/lk/pmif.h \
+    platform/mediatek/MT6985/include/platform/spi.h \
+    platform/common/include/goodix.h \
+    platform/mediatek/MT6985/include/platform/pmif.h \
     application/include/lk/xnu_touch.h \
     application/xnu/kernel_platform.cpp \
     application/xnu/kernel_cpu.cpp \
@@ -103,3 +102,6 @@ XNU_SOURCE_MAP += \
     application/xnu/kernel_storage.c=bsd/dev/yukino_storage.c \
     application/xnu/kernel_sample.c=bsd/dev/yukino_sample.c \
     application/xnu/kernel_task_sample.c=osfmk/kern/yukino_task_sample.c
+
+# HID service sources append after the common set is fixed above.
+include application/hid/hid.mk

@@ -14,13 +14,17 @@ from dependencies import ensure, profiles
 def main():
     p = argparse.ArgumentParser(description=__doc__, epilog=(
         "Examples:\n  ./build.sh --list\n  ./build.sh xiaomi-corot debug\n"
+        "  ./build.sh xiaomi-corot -j24        (LK + v2 image + native XNU kernel)\n"
+        "  ./build.sh xiaomi-corot noxnu -j24  (LK + v2 image only)\n"
         "  ./build.sh qemu-virt release -j 8\n"
         "  ./build.sh xiaomi-corot debug --target boot-v2 --diagnostic ramoops-display "
         "--xnu-bootstrap --boot-header PATH --vendor-boot PATH --fdt PATH\n"
         "  ./build.sh xiaomi-corot debug --target xnu-linux"),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("product", nargs="?")
-    p.add_argument("variant", nargs="?", choices=("debug", "release"), default="release")
+    p.add_argument("variant", nargs="?", choices=("debug", "release", "noxnu", "debug-noxnu"),
+                   default="release",
+                   help="noxnu variants skip the native XNU kernel build")
     p.add_argument("--list", action="store_true", help="list discovered products")
     p.add_argument("--target", action="append", default=[], help="make target; repeat for several")
     p.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 12))
@@ -54,11 +58,16 @@ def main():
     if not 1 <= a.jobs <= 128:
         p.error("--jobs must be between 1 and 128")
     name, config = resolve(a.product)
-    targets = a.target or ["all", "boot-v2"]
+    no_xnu = a.variant.endswith("noxnu")
+    variant = "debug" if a.variant.startswith("debug") else "release"
+    # Default full build: LK, the packed v2 image and (on XNU-native devices)
+    # the native XNU kernel plus its UFS payload. noxnu keeps it LK-only.
+    targets = a.target or (["all", "boot-v2"] if no_xnu
+                           else ["xnu-native", "all", "boot-v2"])
     if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", t) or ".." in t.split("/") for t in targets):
         p.error("invalid make target")
     cmd = ["make", "--no-print-directory", f"-j{a.jobs}", f"DEVICE={name}",
-           f"DEVICE_CONFIG={config}", f"LK_DEBUG={int(a.variant == 'debug')}",
+           f"DEVICE_CONFIG={config}", f"LK_DEBUG={int(variant == 'debug')}",
            f"TOOLCHAIN={a.toolchain}", f"XNU_JOBS={a.jobs}"]
     if a.diagnostic is not None:
         cmd.append(f"DIAGNOSTIC={a.diagnostic}")
@@ -82,7 +91,7 @@ def main():
         seen.add(key)
         cmd.append(f"{key}={value}")
     cmd += targets
-    print(f"Product: {name} | variant: {a.variant} | configuration: {config}", flush=True)
+    print(f"Product: {name} | variant: {variant}{' (noxnu)' if no_xnu else ''} | configuration: {config}", flush=True)
     print(shlex.join(cmd), flush=True)
     if a.dry_run:
         return 0
