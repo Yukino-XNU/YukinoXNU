@@ -287,21 +287,32 @@ else ifneq ($(XNU_UI_DIAGNOSTICS),0)
 $(error XNU_UI_DIAGNOSTICS must be 0 or 1)
 endif
 XNU_UFS_PAYLOAD ?= out/$(DEVICE)/xnu-ufs-root.bin
+# Devices that declare a UFS root partition embed their XNU payload in the
+# boot image ramdisk slot by default: the stock loader maps that region as
+# the initrd, and LK opens the YUKXNU01 container straight from it.
+ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
+XNU_PAYLOAD ?= $(XNU_UFS_PAYLOAD)
+endif
 ifeq ($(XNU_DESKTOP),1)
 XNU_DESKTOP_FLAGS := yukino-desktop=1
 else ifneq ($(XNU_DESKTOP),0)
 $(error XNU_DESKTOP must be 0 or 1)
 endif
 
-.PHONY: xnu-ufs-payload
-# Depends on the kernel file (not the phony alias) so a parallel default
-# build never packs the payload before the kernel exists.
-xnu-ufs-payload: $(XNU_KERNEL)
+# A real file rule (not only the phony alias) so boot-v2 can depend on the
+# payload file itself and a parallel build never packs a ramdisk that is not
+# there yet.
+$(XNU_UFS_PAYLOAD): $(XNU_KERNEL)
 	@test -n "$(XNU_CPU_COUNT)" || { echo 'Set the device XNU_CPU_COUNT'; exit 1; }
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
 		--command-line "$(XNU_BOOT_ARGS) cpus=$(XNU_CPU_COUNT) yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_WIFI_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
+
+.PHONY: xnu-ufs-payload
+# Depends on the kernel file (not the phony alias) so a parallel default
+# build never packs the payload before the kernel exists.
+xnu-ufs-payload: $(XNU_UFS_PAYLOAD)
 
 # Default full-build entry for XNU-native devices: build the kernel and pack
 # its UFS payload. Devices without XNU_NATIVE_SUPPORTED skip with a notice.
@@ -472,7 +483,9 @@ boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
 	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output out/$(DEVICE)-boot.img $(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)")
 
-boot-v2: all
+# The ramdisk slot embeds the XNU payload on UFS-root devices, so boot-v2
+# waits for the payload file itself (empty when XNU is disabled).
+boot-v2: all $(XNU_PAYLOAD)
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'boot-v2 skipped: no BOOT_HEADER/VENDOR_BOOT captured inputs'; exit 0; }
 	$(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
 	  $(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\

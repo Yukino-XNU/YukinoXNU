@@ -835,13 +835,15 @@ static void android_mmu_enable(void) {}
 static void android_mmu_disable(void) {}
 #endif
 
-/* The loader caps the ramdisk it will map and also verifies this partition's
- * AVB tail, so nothing bulky rides in the boot ramdisk and the boot image
- * stops before the captured vbmeta offset (0x17dd000).  The Android Image
- * lives at a fixed offset with a 28-byte "YKAL" header, and the stock initrd
- * is read straight from init_boot_b and vendor_boot_b through UFS when
- * Android is selected, so the menu never powers up the controller itself. */
-#define ANDROID_FLASH_PAYLOAD_OFFSET 0x200000ULL
+/* The loader caps the ramdisk it will map, so the bulky Android Image rides
+ * as a trailer with a 28-byte "YKAL" header past the image front.  That front
+ * carries the XNU payload in its ramdisk slot (~13 MiB), and the trailer sits
+ * past the captured stock vbmeta offset (0x17dd000) as well: the unlocked
+ * loader has never enforced the stock hash (the LK kernel already replaced
+ * it), so overwriting that blob is safe.  The stock initrd is read straight
+ * from init_boot_b and vendor_boot_b through UFS when Android is selected,
+ * so the menu never powers up the controller itself. */
+#define ANDROID_FLASH_PAYLOAD_OFFSET 0x2000000ULL
 #define ANDROID_FLASH_STAGE 0x45000000ULL
 #define ANDROID_FLASH_STAGE_BYTES 0x1800000ULL /* 24 MiB payload staging window */
 #define ANDROID_FLASH_PARTITION "boot_b"

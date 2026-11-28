@@ -90,6 +90,11 @@ def main():
             p.error(f"invalid, repeated or reserved make variable: {key}")
         seen.add(key)
         cmd.append(f"{key}={value}")
+    if no_xnu:
+        # The v2 image's ramdisk slot defaults to the XNU payload; with the
+        # kernel build skipped there is nothing to embed, so the slot falls
+        # back to the empty diagnostic cpio instead of a missing file.
+        cmd.append("XNU_PAYLOAD=")
     cmd += targets
     print(f"Product: {name} | variant: {variant}{' (noxnu)' if no_xnu else ''} | configuration: {config}", flush=True)
     print(shlex.join(cmd), flush=True)

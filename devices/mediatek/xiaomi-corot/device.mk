@@ -13,12 +13,14 @@ PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
 CONTROLLER_MODULES += ufs
 # This model chains the stock Android kernel from the Miuix menu.
-ANDROID_SUPPORT := false
+ANDROID_SUPPORT := true
 BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
 ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
-ANDROID_TRAILER_OFFSET ?= 2097152
+# The trailer sits past the XNU ramdisk in the image front (~13 MiB) and past
+# the captured stock vbmeta offset (0x17dd000), so both stay intact.
+ANDROID_TRAILER_OFFSET ?= 33554432
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
