@@ -35,6 +35,13 @@ XNU_BUNDLE := out/xiaomi-corot/xnu-ufs-root.bin
 # blob, so every AVB number the loader reads comes from this image
 # instead of the overwritten stock metadata.
 BOOT_PARTITION_SIZE := 67108864
+# Self-sign the AVB chain with the AOSP avbtool: the vbmeta at the
+# captured offset carries a SHA256_RSA2048 signature and a hash
+# descriptor covering this image's own boot data. The unlocked loader
+# skips hash enforcement, but a structurally complete, signed vbmeta is
+# the closest match to what the stock metadata that used to boot always
+# provided. Test key - never trusted by any locked device.
+AVB_KEY := build/keys/xiaomi-corot-avb.pem
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.

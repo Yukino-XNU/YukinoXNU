@@ -166,6 +166,41 @@ def empty_footer(image_data_size, vbmeta_offset, vbmeta_size):
     return bytes(footer)
 
 
+def avbtool_resign(image, vbmeta_offset, trailer_offset, trailer_size, key_path,
+                   partition_size, salt="00000000000000000000000000000000"):
+    """Replace the empty vbmeta/footer pair with a self-signed AVB chain.
+
+    Runs the AOSP avbtool over the image data preceding the vbmeta offset
+    (the boot header, kernel, ramdisk and dtb - everything the loader
+    parses), which appends a real SHA256_RSA2048-signed vbmeta with a
+    hash descriptor for this very data at that offset and writes the
+    matching footer at the end of the partition. The Android trailer
+    rides after the vbmeta and stays outside the signed range, exactly
+    like before. A fixed salt keeps the build deterministic.
+    """
+    import subprocess, sys, tempfile
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    avbtool = root / "build/tools/avbtool.py"
+    trailer = bytes(image[trailer_offset:trailer_offset + trailer_size])
+    base = bytes(image[:vbmeta_offset])
+    with tempfile.TemporaryDirectory(prefix="avb-sign-") as temporary:
+        target = Path(temporary) / "base.img"
+        target.write_bytes(base)
+        subprocess.run([sys.executable, str(avbtool), "add_hash_footer",
+                        "--image", str(target), "--partition_name", "boot",
+                        "--partition_size", str(partition_size),
+                        "--key", str(key_path),
+                        "--algorithm", "SHA256_RSA2048", "--salt", salt],
+                       check=True, stdout=subprocess.DEVNULL)
+        signed = bytearray(target.read_bytes())
+    if len(signed) != partition_size:
+        raise ValueError("avbtool produced an unexpected image size")
+    if trailer:
+        signed[trailer_offset:trailer_offset + trailer_size] = trailer
+    return bytes(signed)
+
+
 def lz4_legacy_payload(data):
     """LZ4-legacy stream of literal-only blocks, 8 MiB per block.
 

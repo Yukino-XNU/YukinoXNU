@@ -514,6 +514,7 @@ boot-v2: all
 		$(if $(ANDROID_TRAILER),--trailer "$(ANDROID_TRAILER)") \
 		$(if $(ANDROID_TRAILER_OFFSET),--trailer-offset "$(ANDROID_TRAILER_OFFSET)") \
 		$(if $(ANDROID_VBMETA_OFFSET),--vbmeta-offset "$(ANDROID_VBMETA_OFFSET)") \
+		$(if $(AVB_KEY),--avb-key "$(AVB_KEY)") \
 		$(if $(ANDROID_INITRAMFS),--initramfs "$(ANDROID_INITRAMFS)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \

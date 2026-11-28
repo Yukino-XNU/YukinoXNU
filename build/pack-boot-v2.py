@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from boot_image import pack_v2
+from boot_image import avbtool_resign, pack_v2
 
 
 def main():
@@ -28,6 +28,9 @@ def main():
     parser.add_argument("--vbmeta-offset", type=int,
                         help="captured partition offset of the stock vbmeta; the image carries a valid "
                              "empty blob there so the loader's AVB parse succeeds")
+    parser.add_argument("--avb-key", type=Path,
+                        help="self-sign the image with the AOSP avbtool using this RSA key; "
+                             "produces a real SHA256_RSA2048 vbmeta with a hash descriptor")
     parser.add_argument("--compression", choices=("gzip", "none", "lz4"), default="gzip")
     parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
     parser.add_argument("--output", type=Path, required=True)
@@ -52,6 +55,13 @@ def main():
                                 trailer=trailer, initramfs=initramfs,
                                 trailer_offset=args.trailer_offset,
                                 vbmeta_offset=args.vbmeta_offset)
+        if args.avb_key:
+            if not (args.vbmeta_offset and args.partition_size):
+                parser.exit(1, "--avb-key needs --vbmeta-offset and --partition-size\n")
+            if not (args.trailer_offset and args.trailer_offset > args.vbmeta_offset):
+                parser.exit(1, "--avb-key needs a trailer offset past the vbmeta blob\n")
+            image = avbtool_resign(image, args.vbmeta_offset, args.trailer_offset,
+                                   len(trailer), args.avb_key, args.partition_size)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(image)
         report = {"header_version": 2, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(),
@@ -67,7 +77,7 @@ def main():
                   "kernel_compression": args.compression,
                   "vbmeta_offset": args.vbmeta_offset,
                   "partition_size": args.partition_size,
-                  "avb_signature": False, "device_acceptance": "not tested"}
+                  "avb_signature": bool(args.avb_key), "device_acceptance": "not tested"}
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, indent=2) + "\n")
