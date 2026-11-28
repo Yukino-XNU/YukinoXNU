@@ -173,13 +173,19 @@ endif
 XNU_BUNDLE ?=
 WIFI_FIRMWARE_BUNDLE ?=
 ANDROID_IMAGE_BUNDLE ?=
+# The loader parses the vbmeta at the captured offset even on an unlocked
+# device, so the image carries a valid empty blob there (and repairs
+# partitions whose stock vbmeta an earlier overlong image zeroed).
+ANDROID_VBMETA_OFFSET ?= 24869888
 # The Android trailer offset follows the image front: with the XNU payload
-# embedded the gzip kernel slot is ~5 MiB, so the trailer starts at 6 MiB;
-# without it the front is ~1.4 MiB and the historical 2 MiB offset applies.
+# embedded the gzip kernel slot is ~5 MiB, and the trailer must also clear
+# the vbmeta blob, so it starts at 26 MiB; without it the front is ~1.4 MiB
+# and the historical 2 MiB offset applies (the image then pads up to the
+# vbmeta blob and stops right after it).
 ifeq ($(strip $(XNU_BUNDLE)),)
 ANDROID_TRAILER_OFFSET ?= 2097152
 else
-ANDROID_TRAILER_OFFSET ?= 6291456
+ANDROID_TRAILER_OFFSET ?= 27262976
 endif
 # The corot loader caps the ramdisk it will map, so both the stock initrd (init_boot
 # + vendor_boot ramdisks, 44.6 MiB) and the Android Image ride in the trailer
@@ -506,6 +512,7 @@ boot-v2: all
 		  --ramdisk "$(if $(XNU_PAYLOAD),$(if $(ANDROID_IMAGE_BUNDLE),$(OUT)/combined-ramdisk.img,$(XNU_PAYLOAD)),$(ANDROID_IMAGE_BUNDLE))")) \
 		$(if $(ANDROID_TRAILER),--trailer "$(ANDROID_TRAILER)") \
 		$(if $(ANDROID_TRAILER_OFFSET),--trailer-offset "$(ANDROID_TRAILER_OFFSET)") \
+		$(if $(ANDROID_VBMETA_OFFSET),--vbmeta-offset "$(ANDROID_VBMETA_OFFSET)") \
 		$(if $(ANDROID_INITRAMFS),--initramfs "$(ANDROID_INITRAMFS)") \
 		$(if $(BOOT_PARTITION_SIZE),--partition-size "$(BOOT_PARTITION_SIZE)") \
 		$(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)") \

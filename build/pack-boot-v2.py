@@ -25,6 +25,9 @@ def main():
                         help="stock initramfs placed in the trailer ahead of the payload")
     parser.add_argument("--trailer-offset", type=int,
                         help="fixed partition offset for the trailer; keeps the stock AVB tail intact")
+    parser.add_argument("--vbmeta-offset", type=int,
+                        help="captured partition offset of the stock vbmeta; the image carries a valid "
+                             "empty blob there so the loader's AVB parse succeeds")
     parser.add_argument("--compression", choices=("gzip", "none", "lz4"), default="gzip")
     parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
     parser.add_argument("--output", type=Path, required=True)
@@ -47,7 +50,8 @@ def main():
                                 ramdisk=args.ramdisk.read_bytes() if args.ramdisk else None,
                                 compression=args.compression, partition_size=args.partition_size,
                                 trailer=trailer, initramfs=initramfs,
-                                trailer_offset=args.trailer_offset)
+                                trailer_offset=args.trailer_offset,
+                                vbmeta_offset=args.vbmeta_offset)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(image)
         report = {"header_version": 2, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(),
@@ -61,6 +65,7 @@ def main():
                                 "sha256": hashlib.sha256(initramfs).hexdigest()}
                                if initramfs else None,
                   "kernel_compression": args.compression,
+                  "vbmeta_offset": args.vbmeta_offset,
                   "partition_size": args.partition_size,
                   "avb_signature": False, "device_acceptance": "not tested"}
         if args.report:

@@ -127,6 +127,25 @@ def gzip_payload(data):
     return b"\x1f\x8b\x08\0\0\0\0\0\x02\xff" + compressed + struct.pack("<II", zlib.crc32(data), len(data))
 
 
+def empty_vbmeta():
+    """A minimal valid AVB vbmeta blob: the 256-byte header only.
+
+    The stock loader parses the vbmeta at the captured offset even on an
+    unlocked device, and zeros there abort the boot before LK ever runs.
+    An empty blob - algorithm NONE, no descriptors, no signature blocks -
+    parses cleanly, and with the device unlocked nothing further is
+    verified: the same reason kernels whose hashes stopped matching the
+    stock vbmeta have always booted. Writing it also repairs partitions
+    whose stock vbmeta was already zeroed by an earlier overlong image.
+    """
+    blob = bytearray(256)
+    blob[0:4] = b"AVB0"
+    struct.pack_into("<II", blob, 4, 1, 1)  # required libavb version
+    release = b"yukino empty vbmeta"
+    blob[128:128 + len(release)] = release
+    return bytes(blob)
+
+
 def lz4_legacy_payload(data):
     """LZ4-legacy stream of literal-only blocks, 8 MiB per block.
 
@@ -161,7 +180,8 @@ def empty_ramdisk():
 
 
 def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gzip",
-            partition_size=None, trailer=None, initramfs=None, trailer_offset=None):
+            partition_size=None, trailer=None, initramfs=None, trailer_offset=None,
+            vbmeta_offset=None):
     if (len(header) < 1584 or header[:8] != b"ANDROID!" or
             struct.unpack_from("<I", header, 40)[0] != 4 or
             struct.unpack_from("<I", header, 20)[0] != 1584 or
@@ -216,6 +236,7 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
     page = source["page_size"]
     for payload in (kernel, ramdisk, dtb):
         result.extend(bytes((-len(result)) % page)); result.extend(payload)
+    front = len(result)
     result.extend(bytes((-len(result)) % page))
     # The Android Image trailer sits past every header-declared range: the
     # stock loader never maps it, and LK reads it back through UFS by GPT name.
@@ -261,6 +282,23 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
                 raise ValueError("boot image plus trailer exceeds the partition")
             result.extend(bytes(pad))
             result.extend(trailer)
+    # The loader parses the vbmeta at the captured offset even on unlocked
+    # devices, so every image long enough to reach it must carry a valid
+    # blob there - and writing one also repairs a partition whose stock
+    # vbmeta an earlier overlong image zeroed out.
+    if vbmeta_offset is not None:
+        blob = empty_vbmeta()
+        end = vbmeta_offset + len(blob)
+        if vbmeta_offset < front:
+            raise ValueError("vbmeta offset collides with the image front")
+        if partition_size is not None and end > partition_size:
+            raise ValueError("vbmeta offset exceeds the boot partition")
+        if trailer is not None and trailer_offset is not None and not (
+                end <= trailer_offset or trailer_offset + len(trailer) <= vbmeta_offset):
+            raise ValueError("trailer overlaps the vbmeta blob")
+        if len(result) < end:
+            result.extend(bytes(end - len(result)))
+        result[vbmeta_offset:vbmeta_offset + len(blob)] = blob
     if partition_size is not None and (partition_size <= 0 or len(result) > partition_size):
         raise ValueError("boot image exceeds the device boot partition size")
     return bytes(result), source
