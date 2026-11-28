@@ -128,7 +128,7 @@ def gzip_payload(data):
 
 
 def empty_vbmeta():
-    """A minimal valid AVB vbmeta blob: the 256-byte header only.
+    """A minimal valid AVB vbmeta blob, padded to the conventional 4 KiB.
 
     The stock loader parses the vbmeta at the captured offset even on an
     unlocked device, and zeros there abort the boot before LK ever runs.
@@ -137,13 +137,33 @@ def empty_vbmeta():
     verified: the same reason kernels whose hashes stopped matching the
     stock vbmeta have always booted. Writing it also repairs partitions
     whose stock vbmeta was already zeroed by an earlier overlong image.
+    The 4 KiB length matches what a device vbmeta region conventionally
+    holds, so the footer we pair with it never disagrees with the stock
+    footer's idea of the region size.
     """
-    blob = bytearray(256)
+    blob = bytearray(4096)
     blob[0:4] = b"AVB0"
     struct.pack_into("<II", blob, 4, 1, 1)  # required libavb version
     release = b"yukino empty vbmeta"
     blob[128:128 + len(release)] = release
     return bytes(blob)
+
+
+def empty_footer(image_data_size, vbmeta_offset, vbmeta_size):
+    """The AVB footer that pairs with our vbmeta blob (avb_footer.h layout).
+
+    The footer lives in the last 64 bytes of the partition and tells the
+    loader where the vbmeta is and how long it is; without a matching one
+    the stock footer keeps describing the stock vbmeta, and a replaced
+    blob then fails whatever size or hash check the loader performs.
+    image_data_size follows avbtool's semantics: the length of the image
+    data that precedes the vbmeta.
+    """
+    footer = bytearray(64)
+    footer[0:4] = b"AVBf"
+    struct.pack_into("<II", footer, 4, 1, 0)
+    struct.pack_into("<QQQ", footer, 12, image_data_size, vbmeta_offset, vbmeta_size)
+    return bytes(footer)
 
 
 def lz4_legacy_payload(data):
@@ -280,6 +300,8 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
             pad = partition_size - len(result) - len(trailer)
             if pad < 0:
                 raise ValueError("boot image plus trailer exceeds the partition")
+            if vbmeta_offset is not None:
+                raise ValueError("an end-pinned trailer leaves no room for the AVB footer")
             result.extend(bytes(pad))
             result.extend(trailer)
     # The loader parses the vbmeta at the captured offset even on unlocked
@@ -299,6 +321,17 @@ def pack_v2(header, kernel, vendor, live_fdt=None, ramdisk=None, compression="gz
         if len(result) < end:
             result.extend(bytes(end - len(result)))
         result[vbmeta_offset:vbmeta_offset + len(blob)] = blob
+        # Pair the blob with our own footer in the last 64 bytes of the
+        # partition: the stock footer still describes the stock vbmeta's
+        # extent, and any size or hash check against it fails on our blob.
+        # This is the full AVB convention - the footer points at the vbmeta
+        # this very image wrote, so every number the loader reads is ours.
+        if partition_size is not None:
+            footer = empty_footer(vbmeta_offset, vbmeta_offset, len(blob))
+            if len(result) > partition_size - len(footer):
+                raise ValueError("image data exceeds the footer position")
+            result.extend(bytes(partition_size - len(footer) - len(result)))
+            result.extend(footer)
     if partition_size is not None and (partition_size <= 0 or len(result) > partition_size):
         raise ValueError("boot image exceeds the device boot partition size")
     return bytes(result), source

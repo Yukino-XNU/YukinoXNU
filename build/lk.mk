@@ -176,7 +176,8 @@ ANDROID_IMAGE_BUNDLE ?=
 # The loader parses the vbmeta at the captured offset even on an unlocked
 # device, so the image carries a valid empty blob there (and repairs
 # partitions whose stock vbmeta an earlier overlong image zeroed).
-ANDROID_VBMETA_OFFSET ?= 24869888
+# 0x17dd000 is the captured stock vbmeta position from the boot partition.
+ANDROID_VBMETA_OFFSET ?= 25022464
 # The Android trailer offset follows the image front: with the XNU payload
 # embedded the gzip kernel slot is ~5 MiB, and the trailer must also clear
 # the vbmeta blob, so it starts at 26 MiB; without it the front is ~1.4 MiB

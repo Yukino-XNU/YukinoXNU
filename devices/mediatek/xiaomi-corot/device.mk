@@ -30,6 +30,11 @@ ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
 # build/lk.mk derives the Android trailer offset from this (6 MiB with the
 # bundle, the historical 2 MiB without).
 XNU_BUNDLE := out/xiaomi-corot/xnu-ufs-root.bin
+# Full partition image: the packed result is padded to the real boot
+# partition size and carries its own AVB footer paired with the vbmeta
+# blob, so every AVB number the loader reads comes from this image
+# instead of the overwritten stock metadata.
+BOOT_PARTITION_SIZE := 67108864
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
