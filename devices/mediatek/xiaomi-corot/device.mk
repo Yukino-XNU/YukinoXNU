@@ -13,7 +13,7 @@ PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
 CONTROLLER_MODULES += ufs
 # This model chains the stock Android kernel from the Miuix menu.
-ANDROID_SUPPORT := true
+ANDROID_SUPPORT := false
 BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
