@@ -12,17 +12,24 @@ LK_MEMU_MIUIX ?= 1
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
 CONTROLLER_MODULES += ufs
+# The inherited-UFS GPT partition reader is device infrastructure: the Android
+# chainloader and the XNU payload path both read partitions through it, so it
+# builds regardless of ANDROID_SUPPORT.
+DEVICE_SOURCES += devices/mediatek/xiaomi-corot/android/android_storage.c
 # This model chains the stock Android kernel from the Miuix menu.
 ANDROID_SUPPORT := true
 BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
 ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
-# The zopfli-compressed XNU ramdisk keeps the image front under ~6 MiB, so the
-# trailer starts at 8 MiB: a 2 MiB-aligned offset clear of every declared
-# range. The stock vbmeta at 0x17dd000 is overwritten either way; the unlocked
-# loader has never enforced its hash.
-ANDROID_TRAILER_OFFSET ?= 8388608
+# The XNU payload is embedded inside the LK image itself (the .xnu_payload
+# section): the stock loader gunzips the kernel slot in DRAM, so the YUKXNU01
+# container travels together with LK in one kernel blob and needs no extra
+# partition, no ramdisk slot and no runtime read. The kernel-slot gzip output
+# stays around 5 MiB, well under the loader's ~15 MiB kernel cap.
+# build/lk.mk derives the Android trailer offset from this (6 MiB with the
+# bundle, the historical 2 MiB without).
+XNU_BUNDLE := out/xiaomi-corot/xnu-ufs-root.bin
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
@@ -43,9 +50,6 @@ include platform/common/bq28z610/bq28z610.mk
 
 # Explicit destructive HFS-root test profile only; normal/probe builds ignore it.
 XNU_UFS_ROOT_PARTITION := userdata
-# Extreme transport compression for the payload in the boot ramdisk slot:
-# zopfli deflate (gzip -9 fallback), inflated by LK into a cached DRAM window.
-XNU_PAYLOAD_COMPRESS ?= gzip
 # Xiaomi display specification: 1220 x 2712, 446 pixels per inch.
 DISPLAY_DPI := 446
 

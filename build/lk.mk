@@ -163,18 +163,29 @@ endif
 ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
 TARGET_FLAGS += -DLK_XNU_ROOT_PARTITION='"$(XNU_UFS_ROOT_PARTITION)"'
 endif
+# The compiled-in flash trailer offset must match what pack-boot-v2 writes.
+ifneq ($(strip $(ANDROID_TRAILER_OFFSET)),)
+TARGET_FLAGS += -DLK_ANDROID_FLASH_PAYLOAD_OFFSET=$(ANDROID_TRAILER_OFFSET)ULL
+endif
 ifneq ($(strip $(DISPLAY_DPI)),)
 TARGET_FLAGS += -DLK_DISPLAY_DPI=$(DISPLAY_DPI)
 endif
 XNU_BUNDLE ?=
 WIFI_FIRMWARE_BUNDLE ?=
 ANDROID_IMAGE_BUNDLE ?=
-# The corot loader caps the ramdisk it maps, so both the stock initrd (init_boot
+# The Android trailer offset follows the image front: with the XNU payload
+# embedded the gzip kernel slot is ~5 MiB, so the trailer starts at 6 MiB;
+# without it the front is ~1.4 MiB and the historical 2 MiB offset applies.
+ifeq ($(strip $(XNU_BUNDLE)),)
+ANDROID_TRAILER_OFFSET ?= 2097152
+else
+ANDROID_TRAILER_OFFSET ?= 6291456
+endif
+# The corot loader caps the ramdisk it will map, so both the stock initrd (init_boot
 # + vendor_boot ramdisks, 44.6 MiB) and the Android Image ride in the trailer
 # past the declared boot image ranges, where LK reads them back through UFS.
 BOOT_RAMDISK ?=
 ANDROID_TRAILER ?=
-ANDROID_TRAILER_OFFSET ?=
 ANDROID_INITRAMFS ?=
 BUNDLE_SUFFIX := $(if $(strip $(XNU_BUNDLE)),-xnu-bundle)
 WIFI_SUFFIX := $(if $(strip $(WIFI_FIRMWARE_BUNDLE)),-wifi-bundle)
@@ -287,15 +298,11 @@ else ifneq ($(XNU_UI_DIAGNOSTICS),0)
 $(error XNU_UI_DIAGNOSTICS must be 0 or 1)
 endif
 XNU_UFS_PAYLOAD ?= out/$(DEVICE)/xnu-ufs-root.bin
-# gzip: pack the payload as one gzip member; LK inflates it in a claimed
-# decode window before opening the YUKXNU01 container. Empty keeps it raw.
+# gzip: pack the payload as one gzip member for transports that want it
+# (the boot ramdisk slot cannot carry it: the stock initrd leaves under
+# 3.5 MiB of the loader's 48 MiB ramdisk cap). Empty keeps it raw, which is
+# what the corot UFS-root path uses.
 XNU_PAYLOAD_COMPRESS ?=
-# Devices that declare a UFS root partition embed their XNU payload in the
-# boot image ramdisk slot by default: the stock loader maps that region as
-# the initrd, and LK opens the YUKXNU01 container straight from it.
-ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
-XNU_PAYLOAD ?= $(XNU_UFS_PAYLOAD)
-endif
 ifeq ($(XNU_DESKTOP),1)
 XNU_DESKTOP_FLAGS := yukino-desktop=1
 else ifneq ($(XNU_DESKTOP),0)
@@ -487,9 +494,7 @@ boot: all
 	@test -n "$(BOOT_HEADER)" || { echo 'Set BOOT_HEADER to the captured stock boot header'; exit 1; }
 	python3 build/pack-boot.py --header "$(BOOT_HEADER)" --kernel $(OUT)/lk.bin --output out/$(DEVICE)-boot.img $(if $(BOOT_KERNEL_COMPRESSION),--compression "$(BOOT_KERNEL_COMPRESSION)")
 
-# The ramdisk slot embeds the XNU payload on UFS-root devices, so boot-v2
-# waits for the payload file itself (empty when XNU is disabled).
-boot-v2: all $(XNU_PAYLOAD)
+boot-v2: all
 	@test -n "$(BOOT_HEADER)" -a -n "$(VENDOR_BOOT)" || { echo 'boot-v2 skipped: no BOOT_HEADER/VENDOR_BOOT captured inputs'; exit 0; }
 	$(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\
 	  $(if $(strip $(XNU_PAYLOAD)$(ANDROID_IMAGE_BUNDLE)),\

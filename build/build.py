@@ -93,8 +93,10 @@ def main():
     if no_xnu:
         # The v2 image's ramdisk slot defaults to the XNU payload; with the
         # kernel build skipped there is nothing to embed, so the slot falls
-        # back to the empty diagnostic cpio instead of a missing file.
-        cmd.append("XNU_PAYLOAD=")
+        # back to the empty diagnostic cpio instead of a missing file. The
+        # kernel-slot bundle is dropped for the same reason, which also puts
+        # the Android trailer back at the historical 2 MiB offset.
+        cmd += ["XNU_PAYLOAD=", "XNU_BUNDLE="]
     cmd += targets
     print(f"Product: {name} | variant: {variant}{' (noxnu)' if no_xnu else ''} | configuration: {config}", flush=True)
     print(shlex.join(cmd), flush=True)
