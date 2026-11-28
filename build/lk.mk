@@ -287,6 +287,9 @@ else ifneq ($(XNU_UI_DIAGNOSTICS),0)
 $(error XNU_UI_DIAGNOSTICS must be 0 or 1)
 endif
 XNU_UFS_PAYLOAD ?= out/$(DEVICE)/xnu-ufs-root.bin
+# gzip: pack the payload as one gzip member; LK inflates it in a claimed
+# decode window before opening the YUKXNU01 container. Empty keeps it raw.
+XNU_PAYLOAD_COMPRESS ?=
 # Devices that declare a UFS root partition embed their XNU payload in the
 # boot image ramdisk slot by default: the stock loader maps that region as
 # the initrd, and LK opens the YUKXNU01 container straight from it.
@@ -307,6 +310,7 @@ $(XNU_UFS_PAYLOAD): $(XNU_KERNEL)
 	@test -n "$(XNU_UFS_ROOT_PARTITION)" || { echo 'Set a device-specific XNU_UFS_ROOT_PARTITION'; exit 1; }
 	python3 build/pack-xnu.py --kernel "$(XNU_KERNEL)" \
 		--command-line "$(XNU_BOOT_ARGS) cpus=$(XNU_CPU_COUNT) yukino-root-partition=$(XNU_UFS_ROOT_PARTITION) $(XNU_STORAGE_FLAGS) $(XNU_TOUCH_FLAGS) $(XNU_POWER_FLAGS) $(XNU_WIFI_FLAGS) $(XNU_DESKTOP_FLAGS) $(XNU_UI_FLAGS)" \
+		$(if $(XNU_PAYLOAD_COMPRESS),--compress "$(XNU_PAYLOAD_COMPRESS)") \
 		--output "$(XNU_UFS_PAYLOAD)" --report "$(XNU_UFS_PAYLOAD).json"
 
 .PHONY: xnu-ufs-payload

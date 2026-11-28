@@ -4,9 +4,34 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import tempfile
 
 HEADER = struct.Struct("<8sII10Q")
+
+
+def compress(payload):
+    """Squeeze the packed container into a single gzip member.
+
+    zopfli iterates the deflate search far past what gzip -9 does and still
+    emits a plain RFC 1952 stream (decode cost is unchanged), so it is the
+    "extreme" setting for transport size; gzip -9 is the fallback. LK's
+    boot-time inflate is plain deflate, which is exactly why LZMA/xz is not
+    an option: an LZMA range coder needs dozens of DRAM-resident probability
+    updates per output byte and crawls with the MMU and D-cache off.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "payload.bin"
+        raw.write_bytes(payload)
+        if shutil.which("zopfli"):
+            result = subprocess.run(["zopfli", "-c", str(raw)],
+                                    capture_output=True, check=True)
+            return result.stdout, "zopfli"
+        result = subprocess.run(["gzip", "-9c", str(raw)],
+                                capture_output=True, check=True)
+        return result.stdout, "gzip-9"
 
 
 def pack(kernel, ramdisk=b"", command_line="-v keepsyms=1"):
@@ -42,6 +67,8 @@ def main():
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--ramdisk", type=Path)
     parser.add_argument("--command-line", default="-v keepsyms=1")
+    parser.add_argument("--compress", choices=("none", "gzip"), default="none",
+                        help="gzip: emit the container as one gzip member; LK inflates it in DRAM")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
@@ -54,12 +81,17 @@ def main():
         kernel = args.kernel.read_bytes()
         ramdisk = args.ramdisk.read_bytes() if args.ramdisk else b""
         payload = pack(kernel, ramdisk, args.command_line)
+        method = "none"
+        if args.compress == "gzip":
+            payload, method = compress(payload)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(payload)
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps({"format": "YUKXNU01", "version": 1,
+                "compression": method,
                 "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+                "container_bytes": len(pack(kernel, ramdisk, args.command_line)),
                 "kernel_sha256": hashlib.sha256(kernel).hexdigest(),
                 "ramdisk_sha256": hashlib.sha256(ramdisk).hexdigest(),
                 "command_line": args.command_line, "runtime_macho_validation_required": True,

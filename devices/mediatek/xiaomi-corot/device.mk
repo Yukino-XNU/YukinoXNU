@@ -18,9 +18,11 @@ BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
 ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
-# The trailer sits past the XNU ramdisk in the image front (~13 MiB) and past
-# the captured stock vbmeta offset (0x17dd000), so both stay intact.
-ANDROID_TRAILER_OFFSET ?= 33554432
+# The zopfli-compressed XNU ramdisk keeps the image front under ~6 MiB, so the
+# trailer starts at 8 MiB: a 2 MiB-aligned offset clear of every declared
+# range. The stock vbmeta at 0x17dd000 is overwritten either way; the unlocked
+# loader has never enforced its hash.
+ANDROID_TRAILER_OFFSET ?= 8388608
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.
@@ -41,6 +43,9 @@ include platform/common/bq28z610/bq28z610.mk
 
 # Explicit destructive HFS-root test profile only; normal/probe builds ignore it.
 XNU_UFS_ROOT_PARTITION := userdata
+# Extreme transport compression for the payload in the boot ramdisk slot:
+# zopfli deflate (gzip -9 fallback), inflated by LK into a cached DRAM window.
+XNU_PAYLOAD_COMPRESS ?= gzip
 # Xiaomi display specification: 1220 x 2712, 446 pixels per inch.
 DISPLAY_DPI := 446
 

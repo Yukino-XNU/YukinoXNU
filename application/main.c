@@ -1,5 +1,8 @@
 #include <lk/boot.h>
+#include <lk/decode_window.h>
 #include <lk/fdt.h>
+#include <lk/gzip.h>
+#include <lk/memory_map.h>
 #include <lk/platform.h>
 #include <lk/device.h>
 #include <lk/log.h>
@@ -625,6 +628,59 @@ static _Noreturn void main_continue(void)
         struct lk_memory_range source = lk_xnu_embedded_payload();
         int embedded = source.size != 0;
         if (!embedded) source = initrd;
+        /* The packed initrd may carry the YUKXNU01 container gzip-compressed.
+         * ISIZE in the trailer states the byte count before any decode work;
+         * the inflated copy lands in a claimed window inside the cached
+         * decode map, so it passes the reserved-RAM checks below like any
+         * other payload. A failed inflate leaves the payload empty, which the
+         * prepare step then reports as missing. */
+        if (!embedded && source.size >= 18) {
+            const unsigned char *stream =
+                (const unsigned char *)(lk_uptr)source.base;
+            if (stream[0] == 0x1f && stream[1] == 0x8b && stream[2] == 8) {
+                lk_u64 isize = (lk_u64)stream[source.size - 4] |
+                    (lk_u64)stream[source.size - 3] << 8 |
+                    (lk_u64)stream[source.size - 2] << 16 |
+                    (lk_u64)stream[source.size - 1] << 24;
+                lk_u64 claim = (isize + 0xffffULL) & ~0xffffULL;
+                const lk_u64 window_end = LK_DECODE_WINDOW_BASE +
+                    (lk_u64)LK_DECODE_WINDOW_MAX_BLOCKS * 0x200000ULL;
+                lk_u64 base = 0;
+                int failed = 1;
+                if (isize && claim <= LK_XNU_MAX_IMAGE + LK_XNU_MAX_RAMDISK + 4096 &&
+                    !lk_memory_find(&memory_map, claim, 0x1000,
+                                    LK_DECODE_WINDOW_BASE, window_end, &base) &&
+                    base + claim <= window_end &&
+                    !lk_memory_claim(&memory_map,
+                        (struct lk_memory_range){base, claim})) {
+                    unsigned blocks = (unsigned)
+                        ((base + claim - LK_DECODE_WINDOW_BASE + 0x1fffffULL) >> 21);
+                    if (blocks > LK_DECODE_WINDOW_MAX_BLOCKS)
+                        blocks = LK_DECODE_WINDOW_MAX_BLOCKS;
+                    lk_puts("YukinoXNU: XNU inflating compressed=");
+                    lk_putdec(source.size);
+                    lk_puts(" bytes=");
+                    lk_putdec(isize);
+                    lk_puts("\n");
+                    lk_u64 produced = 0;
+                    lk_decode_window_on(blocks);
+                    int error = lk_gzip_inflate(stream, source.size,
+                        (void *)(lk_uptr)base, isize, &produced);
+                    lk_decode_window_off();
+                    if (!error && produced == isize) {
+                        source = (struct lk_memory_range){base, isize};
+                        lk_puts("YukinoXNU: XNU source=inflated bytes=");
+                        lk_putdec(produced);
+                        lk_puts("\n");
+                        failed = 0;
+                    }
+                }
+                if (failed) {
+                    lk_puts("YukinoXNU: XNU payload inflate failed\n");
+                    source = (struct lk_memory_range){0, 0};
+                }
+            }
+        }
         lk_puts(embedded ? "YukinoXNU: XNU source=embedded bytes=" : "YukinoXNU: XNU source=initrd bytes=");
         lk_putdec(source.size); lk_puts("\n");
 #ifdef LK_DEBUG
