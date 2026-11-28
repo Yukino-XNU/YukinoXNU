@@ -1,0 +1,18 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1396,12 +1396,12 @@
+ 	}
+ 
+ 	extern void yukino_psci_probe_reset(void);
+-	if (p < endp && rowline > 0) {
+-		yukino_psci_probe_reset();
+-	}
+ 	for (row = p; row < endp; row += rowlongs) {
+ 		for (col = 0; col < rowline; col++) {
+ 			*(row + col) = vc_color_back;
++			if (row == p && col == 0) {
++				yukino_psci_probe_reset();
++			}
+ 		}
+ 	}
+ }
