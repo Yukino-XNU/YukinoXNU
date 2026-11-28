@@ -1,26 +1,26 @@
 # D4-COLORS-EXT-R1 real-device result
 
 Date: 2026-11-28
-Result: **GARBLED SCREEN BEFORE LK MENU — external gzip image accepted but display corrupted**
+Result: **LK MENU APPEARED — Volume Up then garbled screen; no Darwin text**
 
 ## Observation
 
-- No LK menu visible.
-- Physical screen became dark with green/dotted noise and horizontal streaking.
-- No readable text and no normal POCO logo loop.
-- Photo evidence: `evidence/chopin-d4-colors-ext-real-2026-11-28/screen-garbled.jpg`
-  - sha256 `99fd477094dac80de0519b718fb2f837816acff3f04f39385dd06ae17375b8ec`
+- LK menu appeared normally.
+- One Volume Up press.
+- After the key press, the physical screen became dark with green/dotted
+  noise and horizontal streaking.
+- No readable Darwin text.
 - Manual fastboot used to recover.
+
+The previous “FAILED BEFORE LK MENU” entry was a recording error and is
+corrected here: the failure occurs after the LK menu accepts the boot request.
 
 ## Meaning
 
-The boot image was accepted by the bootloader (unlike the previous logo-only
-bootloop), but the decompressed LK / early display did not produce a usable
-menu. Since the embedded gzip decompresses to a byte-identical LK on the host,
-the remaining difference is the bootloader's compressed-stream handling or
-early decompression/relocation result on device.
-
-This is a distinct failure mode from the Python-gzip candidates.
+The system-gzip boot image is accepted and the LK menu is fully usable.
+The failure is therefore after LK handoff, in the XNU display/VC path. Since the
+embedded gzip decompresses to a byte-identical LK on the host, gzip is not the
+cause of the post-menu garbled display.
 
 ## Candidate
 
