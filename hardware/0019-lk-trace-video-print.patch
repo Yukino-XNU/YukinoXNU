@@ -1,70 +1,10 @@
-diff --git a/application/main.c b/application/main.c
-index c607702..34bc034 100644
 --- a/application/main.c
 +++ b/application/main.c
-@@ -163,21 +163,64 @@ static void trace_fb_clean(const struct trace_fb_state *before)
-         __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
-     __asm__ volatile("dsb sy" ::: "memory");
- }
-+static int xnu_trace_handoff;
-+static void trace_fb_retire(const struct trace_fb_state *before)
-+{
-+    if (xnu_trace_handoff) {
-+        __asm__ volatile("dsb sy" ::: "memory");
-+        return;
-+    }
-+    trace_fb_clean(before);
-+}
-+static void xnu_trace_marker(unsigned index, lk_u32 color)
-+{
-+    static int marker_initialized;
-+    const struct lk_framebuffer *fb = &framebuffer_console.framebuffer;
-+    if (!framebuffer_console.pixels || !fb->base || fb->stride < 4) return;
-+    if (fb->format != LK_PIXEL_XRGB8888 && fb->format != LK_PIXEL_ARGB8888) return;
-+    const lk_u32 x0 = fb->width > 32 ? fb->width - 32 : 0;
-+    const lk_u32 y0 = index * 32;
-+    if (!marker_initialized) {
-+        for (lk_u32 y = 0; y < 5 * 32 && y < fb->height; ++y) {
-+            volatile lk_u32 *row = (volatile lk_u32 *)(framebuffer_console.pixels +
-+                (lk_u64)y * fb->stride + x0 * 4);
-+            for (lk_u32 x = 0; x < 32 && x0 + x < fb->width; ++x) row[x] = 0;
-+        }
-+        marker_initialized = 1;
-+    }
-+    for (lk_u32 y = 0; y < 32 && y0 + y < fb->height; ++y) {
-+        volatile lk_u32 *row = (volatile lk_u32 *)(framebuffer_console.pixels +
-+            (lk_u64)(y0 + y) * fb->stride + x0 * 4);
-+        for (lk_u32 x = 0; x < 32 && x0 + x < fb->width; ++x) row[x] = color;
-+        lk_uptr begin = (lk_uptr)row & ~(lk_uptr)63;
-+        lk_uptr end = (lk_uptr)row + 32 * 4;
-+        for (lk_uptr a = begin; a < end; a += 64)
-+            __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
-+    }
-+    __asm__ volatile("dsb sy" ::: "memory");
-+}
- static void xnu_early_trace(lk_u64 stage, lk_u64 esr, lk_u64 elr, lk_u64 far)
- {
-     struct trace_fb_state trace_state;
-     trace_fb_state(&trace_state);
-+    if (stage == 0x35) { xnu_trace_marker(3, 0x00ffff00u); return; }
-+    if (stage == 0x36) { xnu_trace_marker(4, 0x00ff00ffu); return; }
-+    if (stage == 0x30) {
-+        xnu_trace_handoff = 1;
-+        xnu_trace_marker(0, 0x00ff0000u);
-+    }
-     if (stage >= 0x100 && stage <= 0x1ff) {
-         char text[] = {(char)stage, 0};
-         lk_simplefb_puts(text, &framebuffer_console);
--        trace_fb_clean(&trace_state);   /* same MMU-on WB canvas path */
-+        trace_fb_retire(&trace_state);   /* same MMU-on WB canvas path */
-         return;
-     }
-     char line[] = "YukinoXNU: XNU early stage=00\n";
-     line[sizeof("YukinoXNU: XNU early stage=")-1] = "0123456789abcdef"[(stage >> 4) & 15];
+@@ -220,7 +220,7 @@
      line[sizeof("YukinoXNU: XNU early stage=")] = "0123456789abcdef"[stage & 15];
      lk_simplefb_puts(line, &framebuffer_console);
+     if (stage == 0x30) xnu_trace_marker(1, 0x0000ff00u);
 -    if ((stage >= 0xfb && stage <= 0xfd) || (stage >= 0xe0 && stage <= 0xe3) || stage==0x42) {
-+    if (stage == 0x30) xnu_trace_marker(1, 0x0000ff00u);
 +    if ((stage >= 0xfb && stage <= 0xfd) || (stage >= 0xe0 && stage <= 0xe3) || stage==0x42 || stage == 0x12) {
          char values[] = "A=0000000000000000 B=0000000000000000 C=0000000000000000\n";
          trace_hex(values+2, esr); trace_hex(values+21, elr); trace_hex(values+40, far);
