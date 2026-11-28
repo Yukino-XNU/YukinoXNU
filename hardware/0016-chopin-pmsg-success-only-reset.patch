@@ -1,0 +1,95 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1381,7 +1381,7 @@
+     return ~crc;
+ }
+ 
+-static void
++static int
+ yukino_pmsg_mark(vm_offset_t p, uint32_t rowbytes, uint32_t rowscan)
+ {
+     DTEntry node;
+@@ -1389,42 +1389,34 @@
+     unsigned int size;
+     if (SecureDTLookupEntry(NULL, "/yukino-pmsg", &node) != kSuccess ||
+         SecureDTGetProperty(node, "reg", &value, &size) != kSuccess || size != 16) {
+-        return;
++        return 0;
+     }
+     uint64_t base, span;
+     memcpy(&base, value, 8);
+     memcpy(&span, (const char *)value + 8, 8);
+-    if (!base || span <= 12 || span > (1024 * 1024)) {
+-        return;
+-    }
++    if (!base || span <= 12 || span > (1024 * 1024)) return 0;
+     volatile uint32_t *h = (volatile uint32_t *)phystokv(base);
+-    if (!h || h[0] != YUKINO_PMSG_DBGC) {
+-        return;
+-    }
++    if (!h || h[0] != YUKINO_PMSG_DBGC) return 0;
+     uint32_t capacity = (uint32_t)span - 12u;
+     uint32_t start = h[1], used = h[2];
+     if (start >= capacity || used > capacity ||
+-        start + sizeof(struct yukino_pmsg_record) > capacity) {
+-        return;
+-    }
++        start + sizeof(struct yukino_pmsg_record) > capacity) return 0;
+     volatile uint8_t *data = (volatile uint8_t *)(h + 3);
+     struct yukino_pmsg_record rec;
+     memset(&rec, 0, sizeof(rec));
+     rec.magic = YUKINO_PMSG_MAGIC;
+     rec.version = 1;
+-    rec.stage = 0x40;
++    rec.stage = 0x41;
+     rec.payload_length = 20;
+     rec.sequence = 1;
+     rec.session = YUKINO_PMSG_ID;
+     __asm__ volatile("mrs %0, cntpct_el0" : "=r"(rec.ticks));
+-    memcpy(rec.build, "D4PMSG01", 9);
++    memcpy(rec.build, "D4PMSG02", 9);
+     memcpy(rec.payload, &p, 8);
+     memcpy(rec.payload + 8, &rowbytes, 4);
+     memcpy(rec.payload + 12, &rowscan, 4);
+     rec.crc32 = yukino_pmsg_crc32(&rec, sizeof(rec));
+-    for (uint32_t i = 0; i < sizeof(rec); i++) {
+-        data[start + i] = ((const uint8_t *)&rec)[i];
+-    }
++    for (uint32_t i = 0; i < sizeof(rec); i++) data[start + i] = ((const uint8_t *)&rec)[i];
+     uint32_t next_start = start + sizeof(rec);
+     uint32_t next_used = used + sizeof(rec);
+     if (next_start == capacity) next_start = 0;
+@@ -1435,7 +1427,17 @@
+     flush_dcache64((addr64_t)(uintptr_t)(data + start), sizeof(rec), 0);
+     flush_dcache64((addr64_t)(uintptr_t)h, 12, 0);
+     __asm__ volatile("dsb sy" ::: "memory");
+-}
++    struct yukino_pmsg_record check;
++    for (uint32_t i = 0; i < sizeof(check); i++) ((uint8_t *)&check)[i] = data[start + i];
++    uint32_t stored_crc = check.crc32;
++    check.crc32 = 0;
++    if (check.magic != YUKINO_PMSG_MAGIC || check.version != 1 || check.stage != 0x41 ||
++        check.session != YUKINO_PMSG_ID || memcmp(check.build, "D4PMSG02", 9) != 0 ||
++        stored_crc != yukino_pmsg_crc32(&check, sizeof(check)) ||
++        h[1] != next_start || h[2] != next_used) return 0;
++    return 1;
++}
++
+ #endif
+ 
+ static void
+@@ -1484,8 +1486,12 @@
+ 
+ 	extern void yukino_psci_probe_reset(void);
+ 	if (p < endp && rowline > 0) {
+-		yukino_pmsg_mark((vm_offset_t)vinfo.v_baseaddr, vinfo.v_rowbytes, vinfo.v_rowscanbytes);
+-		yukino_psci_probe_reset();
++		if (yukino_pmsg_mark((vm_offset_t)vinfo.v_baseaddr, vinfo.v_rowbytes, vinfo.v_rowscanbytes)) {
++			yukino_psci_probe_reset();
++		}
++		for (;;) {
++			__asm__ volatile("wfi");
++		}
+ 	}
+ 	for (row = p; row < endp; row += rowlongs) {
+ 		for (col = 0; col < rowline; col++) {
