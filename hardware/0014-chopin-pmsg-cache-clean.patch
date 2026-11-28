@@ -1,0 +1,12 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1427,6 +1427,9 @@
+     }
+     h[1] = start + sizeof(rec);
+     h[2] = used + sizeof(rec);
++    extern void flush_dcache64(addr64_t, unsigned, int);
++    flush_dcache64((addr64_t)(uintptr_t)(data + start), sizeof(rec), 0);
++    flush_dcache64((addr64_t)(uintptr_t)h, 12, 0);
+     __asm__ volatile("dsb sy" ::: "memory");
+ }
+ #endif

@@ -1,0 +1,17 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1425,8 +1425,12 @@
+     for (uint32_t i = 0; i < sizeof(rec); i++) {
+         data[start + i] = ((const uint8_t *)&rec)[i];
+     }
+-    h[1] = start + sizeof(rec);
+-    h[2] = used + sizeof(rec);
++    uint32_t next_start = start + sizeof(rec);
++    uint32_t next_used = used + sizeof(rec);
++    if (next_start == capacity) next_start = 0;
++    if (next_used > capacity) next_used = capacity;
++    h[1] = next_start;
++    h[2] = next_used;
+     extern void flush_dcache64(addr64_t, unsigned, int);
+     flush_dcache64((addr64_t)(uintptr_t)(data + start), sizeof(rec), 0);
+     flush_dcache64((addr64_t)(uintptr_t)h, 12, 0);
