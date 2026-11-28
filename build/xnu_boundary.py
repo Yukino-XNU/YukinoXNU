@@ -1,6 +1,9 @@
 """The current, explicitly tested standalone-XNU dependency boundary."""
-STOP_MARKER = b'boot CPU registered; native SGI self-test passed'
-STOP_REASON = 'native platform and boot CPU registered; RAM-root PID 1 tested separately'
+# kernel_cpu.cpp's SMP bring-up text: the boot CPU reports its SGI delivery and
+# startAll() then reports the online topology. The marker tracks the deepest
+# reliably-observable checkpoint before subsystem bring-up continues.
+STOP_MARKER = b'XNU SMP online=1/1'
+STOP_REASON = 'native platform, boot CPU and SMP topology registered; RAM-root PID 1 tested separately'
 TRUST_CACHE_UNAVAILABLE = b'trust-cache service unavailable: Image4=missing AMFI=missing'
 MAC_INITIALIZED = b'MAC Framework successfully initialized'
 

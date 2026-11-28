@@ -17,6 +17,10 @@ void lk_hardware_detect(const struct lk_hardware_layout *layout,
     }
     if (layout->dram_kind == LK_HW_DRAM_MTK_EMI_V2)
         info->dram_status = lk_emi_v2_capacity(layout, io, &info->dram);
+    else if (layout->dram_kind == LK_HW_DRAM_FIXED_SIZE && layout->dram_fixed_bytes) {
+        info->dram.bytes = layout->dram_fixed_bytes;
+        info->dram_status = 0;
+    }
 }
 
 static int read32(lk_u64 address, lk_u32 *value, void *context)

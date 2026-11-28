@@ -2,7 +2,7 @@
 #include <lk/types.h>
 
 enum lk_hw_cpu_kind { LK_HW_CPU_NONE, LK_HW_CPU_DSU110 };
-enum lk_hw_dram_kind { LK_HW_DRAM_NONE, LK_HW_DRAM_MTK_EMI_V2 };
+enum lk_hw_dram_kind { LK_HW_DRAM_NONE, LK_HW_DRAM_MTK_EMI_V2, LK_HW_DRAM_FIXED_SIZE };
 #define LK_HW_MAX_EMI_CONTROLLERS 2
 #define LK_HW_MAX_EMI_CHANNELS 4
 struct lk_emi_layout {
@@ -13,6 +13,9 @@ struct lk_hardware_layout {
     enum lk_hw_dram_kind dram_kind;
     lk_u32 emi_count;
     struct lk_emi_layout emi[LK_HW_MAX_EMI_CONTROLLERS];
+    /* Only for the fixed-size backend: a test machine whose RAM size the
+     * harness itself controls (QEMU's -m). Physical platforms never set it. */
+    lk_u64 dram_fixed_bytes;
 };
 struct lk_hardware_io {
     int (*read32)(lk_u64 address, lk_u32 *value, void *context);

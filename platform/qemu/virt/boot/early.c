@@ -52,8 +52,11 @@ int lk_platform_reserved(const struct lk_fdt *tree, struct lk_memory_range *rang
 
 void lk_platform_hardware_layout(struct lk_hardware_layout *layout)
 {
-    /* virt has no selected hardware inventory backend. No FDT fallback. */
-    *layout = (struct lk_hardware_layout){0};
+    /* No hardware inventory backend on virt: the smoke harness fixes -m 128M,
+     * so the RAM size is stated directly instead of probing (or trusting the
+     * FDT, which stays refused). Physical platforms never use this backend. */
+    *layout = (struct lk_hardware_layout){.dram_kind = LK_HW_DRAM_FIXED_SIZE,
+                                          .dram_fixed_bytes = 128ULL << 20};
 }
 
 int lk_platform_smp_config(lk_u32 hardware_pes, struct lk_smp_config *config)

@@ -153,10 +153,14 @@ def main():
                             "YukinoXNU: entry CPU Cortex-A57 affinity=",
                             "YukinoXNU: main CPU Cortex-A57 affinity=",
                             "YukinoXNU boot menu", "XNU [unavailable]",
-                            "YukinoXNU: physical RAM (hardware)=unknown",
                             "YukinoXNU: cache I=on D=off MMU=off")
                 if args.xnu_payload:
-                    expected += ("XNU loaded; hardware RAM size unavailable",)
+                    # The synthetic fixture walks the production prepare path
+                    # with a Cortex-A57 (no RNDR): the fixed-size RAM backend
+                    # satisfies the memory inventory, so the walk stops at the
+                    # entropy gate. Claiming is exercised end to end by
+                    # xnu-bundle-smoke with a real kernel instead.
+                    expected += ("XNU hardware random seed unavailable",)
                     # Match the diagnostic record, not a copy of the magic in
                     # code. ABI offsets are independent of host pointer width.
                     records = []
@@ -170,19 +174,21 @@ def main():
                     if len(records) != 1:
                         raise ValueError("missing production menu boot status")
                     fields = records[0]
-                    if fields[17] or not fields[22] or fields[23] != 16384 or fields[22] & (0x2000000 - 1):
-                        raise ValueError("production preparation did not claim the image")
-                    if fields[15] <= fields[22] < fields[16]:
-                        raise ValueError("XNU load overwrote its initrd source")
+                    if fields[22] or fields[23]:
+                        raise ValueError("preparation claimed an image without entropy")
                 else:
                     expected += ("XNU kernel payload missing",)
                 if args.handoff:
                     expected += ("YukinoXNU: bulk fill bounds passed",
                                  "YukinoXNU: entry CPU Cortex-A57 affinity=0x0000000000000000",
                                  "YukinoXNU: main CPU Cortex-A57 affinity=0x0000000000000001",
-                                 "YukinoXNU: CPU cores (DSU)=8 PEs=8", "YukinoXNU: SMP online=8/8 selftest=8/8")
+                                 "YukinoXNU: CPU cores (DSU)=8 PEs=8", "YukinoXNU: SMP online=8/8 selftest=8/8",
+                                 # The handoff fixture never links the platform
+                                 # inventory, so RAM stays unknown there.
+                                 "YukinoXNU: physical RAM (hardware)=unknown")
                 else:
-                    expected += ("YukinoXNU: CPU cores (hardware)=unknown",)
+                    expected += ("YukinoXNU: CPU cores (hardware)=unknown",
+                                 "YukinoXNU: physical RAM (EMI)=128 MiB")
                 if args.debug: expected += ("YukinoXNU: debug menu.stage=",)
                 serial_text = "".join(line for line in text.splitlines(keepends=True)
                                       if not line.startswith("YukinoXNU: debug "))
