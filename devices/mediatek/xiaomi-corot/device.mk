@@ -2,16 +2,18 @@
 SOC_VENDOR := mediatek
 SOC := MT6985
 DEVICE_ALIASES := corot
+# Full default build: the Miuix menu, the display diagnostic and the captured
+# stock inputs under inputs/xiaomi-corot/ (see .gitignore) produce the
+# ready-to-flash v2 image with a plain ./build.sh xiaomi-corot.
+# The diagnostic default must precede the platform include: the per-domain
+# makefiles test DIAGNOSTIC while they are being included.
+DIAGNOSTIC ?= ramoops-display
+LK_MEMU_MIUIX ?= 1
 PLATFORM_CONFIG := platform/$(SOC_VENDOR)/$(SOC)/platform.mk
 include $(PLATFORM_CONFIG)
 CONTROLLER_MODULES += ufs
 # This model chains the stock Android kernel from the Miuix menu.
 ANDROID_SUPPORT := true
-# Full default build: the Miuix menu, the display diagnostic and the captured
-# stock inputs under inputs/xiaomi-corot/ (see .gitignore) produce the
-# ready-to-flash v2 image with a plain ./build.sh xiaomi-corot.
-DIAGNOSTIC ?= ramoops-display
-LK_MEMU_MIUIX ?= 1
 BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb

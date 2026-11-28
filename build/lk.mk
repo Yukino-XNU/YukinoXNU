@@ -1,14 +1,16 @@
 .DEFAULT_GOAL := all
 
 DEVICE ?= qemu-virt
-DIAGNOSTIC ?= none
 LK_DEBUG ?= 0
-DIAGNOSTIC ?= none
 DEVICE_CONFIG ?= $(shell python3 build/config.py --resolve '$(DEVICE)')
 ifeq ($(strip $(DEVICE_CONFIG)),)
 $(error Select a supported DEVICE with ./build.sh --list)
 endif
 include $(DEVICE_CONFIG)
+# The diagnostic default must land after the device makefile so a device can
+# carry its own ?= default (corot: ramoops-display); devices without one fall
+# back to none. build.py only passes DIAGNOSTIC when explicitly requested.
+DIAGNOSTIC ?= none
 ifeq ($(strip $(PLATFORM_CONFIG)),)
 $(error device.mk must include its PLATFORM_CONFIG)
 endif
