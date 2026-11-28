@@ -1,7 +1,7 @@
 # D4-CLEAREND-R1 real-device result
 
 Date: 2026-11-28
-Result: **0x12 captured; last readable stage 0x30; garble followed; automatic reset about 6 s; probe-hit consistent but attribution undetermined**
+Result: **0x12 captured; last readable stage 0x30; garble followed; automatic reset 3-4 s after garble; attribution undetermined**
 
 ## Candidate
 
@@ -23,16 +23,17 @@ RAMDISK ea604e0c80eb142d7456d787a1fc92795dda33a203fcb4e11ef5a02f56685303
 - Last readable stage in the screenshot: **0x30**.
 - 0x19 was not readable in the archived screenshot; it may be too fast.
 - Then screen garbled.
-- About **6 s** later, automatic reset.
+- About **3-4 s after the garble**, automatic reset.
 - Manual fastboot used to recover.
 
 ## Interpretation
 
 The clear-completion probe would reset immediately after the full clear loop, before VC text.  
-The garble-then-6s-reset sequence is **consistent with the clear-completion
-probe hit** (the probe waits about 6 s after the full clear). It is not
-uniquely attributable: a watchdog or another reset source cannot be excluded.
-No conclusion that the clear loop completed is made.
+The garble-then-3-4s-reset sequence is only weakly consistent with the
+clear-completion probe (the probe waits about 6 s after the full clear; the
+garble may have occurred partway through that wait). A watchdog or another
+reset source cannot be excluded. No conclusion that the clear loop completed
+is made.
 
 ## Recovery
 
