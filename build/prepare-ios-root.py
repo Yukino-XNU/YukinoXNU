@@ -168,6 +168,8 @@ def load_disables(path):
     Each non-comment line is one directive:
       disable <glob>            move matching files/bundles aside as *.disabled
       set-false <glob> <key>    force a boolean key to false in matching plists
+      migration-complete        record this build's migration as already done
+      setup-complete            record Setup Assistant as already finished
     """
     rules = []
     for number, raw in enumerate(Path(path).read_text().splitlines(), 1):
@@ -179,18 +181,28 @@ def load_disables(path):
             rules.append(('disable', fields[1]))
         elif fields[0] == 'set-false' and len(fields) == 3:
             rules.append(('set-false', fields[1], fields[2]))
+        elif fields[0] in ('migration-complete', 'setup-complete') and len(fields) == 1:
+            rules.append((fields[0],))
         else:
             raise ValueError('%s:%d: invalid disable declaration' % (path, number))
     return rules
 
 
-def apply_disables(nodes, rules, work):
+def apply_disables(nodes, rules, work, build=None, host_uuid=None):
     """Apply the device declaration to the assembled in-memory root tree."""
     if not rules:
         return
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     for rule in rules:
+        if rule[0] == 'migration-complete':
+            if not build or not host_uuid:
+                raise ValueError('migration-complete needs the firmware build and platform UUID')
+            migration_state(nodes, build, host_uuid, work)
+            continue
+        if rule[0] == 'setup-complete':
+            desktop_state(nodes, work)
+            continue
         pattern = rule[1]
         if rule[0] == 'disable':
             matched = sorted(name for name in nodes if fnmatch.fnmatch(name, pattern))
@@ -241,8 +253,7 @@ def desktop_state(nodes, work):
     return list(nodes)
 
 
-def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host_uuid=None,
-             rules=None, desktop=False):
+def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host_uuid=None, rules=None):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -307,10 +318,8 @@ def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host
     if gui:
         if not build:raise ValueError('GUI root needs an explicit firmware build')
         gui_restore(nodes,build,host_uuid,migration)
-        if desktop:
-            desktop_state(nodes,WORK/'desktop')
     if rules:
-        apply_disables(nodes,rules,WORK/'disabled')
+        apply_disables(nodes,rules,WORK/'disabled',build,host_uuid)
     for name in list(nodes):
         parent = Path(name).parent.as_posix()
         while parent != '/':
@@ -335,14 +344,14 @@ def main():
     parser.add_argument('--plan-only', action='store_true', help='validate all source entries without creating the image')
     parser.add_argument('--gui', action='store_true', help='prepare restore-created GUI directories and CPU-renderer settings')
     parser.add_argument('--no-migration', action='store_true', help='omit same-build migration preferences from the GUI root')
-    parser.add_argument('--desktop', action='store_true', help='add the development Setup completion preferences (needs --gui)')
     parser.add_argument('--disabled', type=Path, help='device declaration of extra iOS userland disables')
     args = parser.parse_args()
-    if args.desktop and not args.gui:
-        parser.error('--desktop needs --gui')
-    migration = args.gui and not args.no_migration
-    desktop = args.gui and args.desktop
     rules = load_disables(args.disabled) if args.disabled else None
+    declared = {rule[0] for rule in rules or ()}
+    if declared & {'migration-complete', 'setup-complete'} and not args.gui:
+        parser.error('migration-complete/setup-complete need --gui')
+    migration = (args.gui and not args.no_migration) or 'migration-complete' in declared
+    desktop = 'setup-complete' in declared
     WORK.mkdir(parents=True, exist_ok=True)
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
     directory = ROOT/'ipsw/extracted'/pin['build']
@@ -367,8 +376,7 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points, boot_identity,args.gui,migration,pin['build'],host_uuid,
-                                            rules=rules,desktop=desktop)
+            items, data, aliases = assemble(points, boot_identity,args.gui,migration,pin['build'],host_uuid,rules=rules)
             provenance = {'firmware': pin, 'components': report['components'],
                           'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,

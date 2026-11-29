@@ -2,12 +2,12 @@
 set -euo pipefail
 # Build the pinned iOS userland from the IPSW into a flashable raw HFSX image
 # for the GPT partition XNU mounts as its root (userdata). By default the image
-# is a fully usable desktop root: GUI directories, containers and CPU-renderer
-# settings are restored, the same-build migration is recorded as complete and
-# Setup is marked finished, so neither the migration flow nor Setup Assistant
-# runs. The boot side must advertise the development identity
-# (XNU_DESKTOP=1 -> yukino-desktop=1) or MobileGestalt waits on absent Apple
-# radios.
+# is a GUI root: directories, containers and CPU-renderer settings are restored.
+# The device declares anything else in <device>/ios-root.conf, including
+# 'migration-complete' and 'setup-complete', which record the same-build
+# migration and Setup as finished so neither flow runs on first boot. The boot
+# side must advertise the development identity (XNU_DESKTOP=1 ->
+# yukino-desktop=1) or MobileGestalt waits on absent Apple radios.
 # The pinned IPSW in ipsw/source.json is downloaded automatically when absent,
 # only the selected components are extracted, and the pinned APFS/HFS tools are
 # built on first use.
@@ -72,7 +72,7 @@ while (( $# )); do
         *) echo "ios.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-root_args=(--gui --desktop)
+root_args=(--gui --no-migration)
 if [[ -f "$device/ios-root.conf" ]]; then
     echo "Applying device disables: $device/ios-root.conf" >&2
     root_args+=(--disabled "$device/ios-root.conf")
@@ -85,7 +85,7 @@ if (( plan_only )); then
 fi
 mkdir -p -- "$(dirname -- "$out")"
 if [[ ! -f "$out" ]]; then
-    echo "Building userdata image (desktop root, migration and Setup marked complete): $out" >&2
+    echo "Building userdata image (GUI root plus device declarations): $out" >&2
     python3 build/prepare-ios-root.py "${root_args[@]}" --output "$out"
 else
     echo "userdata image ready: $out" >&2
