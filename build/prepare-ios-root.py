@@ -133,7 +133,7 @@ def migration_state(nodes, build, host_uuid, work=None):
     return names
 
 
-def gui_restore(nodes, build, host_uuid):
+def gui_restore(nodes, build, host_uuid, migration):
     """Restore-created GUI state; leave Setup and activation state untouched."""
     work=WORK/'gui'
     work.mkdir(parents=True,exist_ok=True)
@@ -146,7 +146,8 @@ def gui_restore(nodes, build, host_uuid):
             ('/private/var/mobile/Library',501,501,0o755),
             ('/private/var/mobile/Library/Preferences',501,501,0o755)):
         nodes[name]=(1,uid,gid,mode,name,'',hfs.HFS_EPOCH)
-    migration_state(nodes,build,host_uuid,work)
+    if migration:
+        migration_state(nodes,build,host_uuid,work)
     audio='/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin'
     for name,item in list(nodes.items()):
         if name==audio or name.startswith(audio+'/'):
@@ -188,7 +189,7 @@ def desktop_state(nodes, work):
     return list(nodes)
 
 
-def assemble(mounts, boot_identity, gui=False, build=None, host_uuid=None):
+def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host_uuid=None):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -252,7 +253,7 @@ def assemble(mounts, boot_identity, gui=False, build=None, host_uuid=None):
 
     if gui:
         if not build:raise ValueError('GUI root needs an explicit firmware build')
-        gui_restore(nodes,build,host_uuid)
+        gui_restore(nodes,build,host_uuid,migration)
     for name in list(nodes):
         parent = Path(name).parent.as_posix()
         while parent != '/':
@@ -276,7 +277,9 @@ def main():
     parser.add_argument('--size-mib', type=int)
     parser.add_argument('--plan-only', action='store_true', help='validate all source entries without creating the image')
     parser.add_argument('--gui', action='store_true', help='prepare restore-created GUI directories and CPU-renderer settings')
+    parser.add_argument('--no-migration', action='store_true', help='omit same-build migration preferences from the GUI root')
     args = parser.parse_args()
+    migration = args.gui and not args.no_migration
     WORK.mkdir(parents=True, exist_ok=True)
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
     directory = ROOT/'ipsw/extracted'/pin['build']
@@ -301,13 +304,14 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points, boot_identity,args.gui,pin['build'],host_uuid)
+            items, data, aliases = assemble(points, boot_identity,args.gui,migration,pin['build'],host_uuid)
             provenance = {'firmware': pin, 'components': report['components'],
                           'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,
                           'apple_binaries_modified': False,
                           'gui_restore_state': args.gui,
-                          'migration_platform_uuid': host_uuid if args.gui else None,
+                          'migration_state_prepared': migration,
+                          'migration_platform_uuid': host_uuid if migration else None,
                           'metadata_limits': ['hardlinks expanded', 'no extended attributes or file flags'],
                           'phone_storage_driver_ready': False, 'apple_launchd_started': False}
             plan = {'entries': len(items), 'data_bytes': data, **provenance}
@@ -317,7 +321,8 @@ def main():
                 hfs.create_items(items, data, args.output, args.size_mib, provenance, journaled=True)
                 command = ['python3', str(ROOT/'build/check-ios-root.py'), str(args.output),
                            '--report', str(args.output)+'.preflight.json']
-                subprocess.run(command+(['--gui','--migration-ready'] if args.gui else []), check=True)
+                subprocess.run(command+((['--gui'] if args.gui else [])+
+                                        (['--migration-ready'] if migration else [])), check=True)
         finally:
             for point in reversed(mounted):
                 subprocess.run(['fusermount3', '-u', str(point)], check=True)

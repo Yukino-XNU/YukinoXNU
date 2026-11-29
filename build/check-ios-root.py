@@ -63,10 +63,6 @@ def check(image, gui=False, migration=False, desktop=False):
         if not read(name, 16).startswith(b'dyld_v1'):
             raise ValueError('invalid shared cache part: '+name)
     if gui:
-        migration_path = '/private/var/mobile/Library/Preferences/com.apple.migration.plist'
-        metadata(migration_path, stat.S_IFREG | 0o600, (501, 501))
-        if plistlib.loads(read(migration_path)).get('LastSystemVersion') != pin['build']:
-            raise ValueError('GUI migration state differs from userland')
         metadata('/private/var/containers/Bundle', stat.S_IFDIR | 0o755, (33, 33))
     if migration:
         spec=importlib.util.spec_from_file_location('ios_identity',ROOT/'build/ios-identity.py')
