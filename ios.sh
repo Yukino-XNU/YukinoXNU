@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Build the pinned iOS userland from the IPSW. By default the result is a GUI
-# root with every feature enabled except migration and Setup completion: GUI
-# directories, containers and CPU-renderer settings are restored, but no
-# same-build migration preferences and no Setup Assistant state are written.
+# Build the pinned iOS userland from the IPSW into a flashable raw HFSX image
+# for the GPT partition XNU mounts as its root (userdata). By default the image
+# is a GUI root with every feature enabled except migration and Setup
+# completion: GUI directories, containers and CPU-renderer settings are
+# restored, but no same-build migration preferences and no Setup Assistant
+# state are written.
 # The pinned IPSW in ipsw/source.json is downloaded automatically when absent,
 # only the selected components are extracted, and the pinned APFS/HFS tools are
 # built on first use.
-#   ./ios.sh                 build the GUI root (no migration, no Setup state)
+#   ./ios.sh                 build out/ios-root/userdata.img (flash to userdata)
 #   ./ios.sh --plan-only     validate every source entry, write no image
 #   ./ios.sh --size-mib N    request an N MiB image
 # IOS_OUT overrides the output path; IOS_JOBS caps the tool build parallelism.
@@ -49,7 +51,7 @@ if [[ ! -x "build/tools/ios-root/bin/apfs-fuse" ]]; then
     echo "Building pinned iOS root tools" >&2
     python3 build/bootstrap-ios-tools.py --jobs "$jobs"
 fi
-out=${IOS_OUT:-out/ios-root/ios-20H392.hfs}
+out=${IOS_OUT:-out/ios-root/userdata.img}
 plan_only=0
 size_args=()
 while (( $# )); do
@@ -71,9 +73,12 @@ if (( plan_only )); then
 fi
 mkdir -p -- "$(dirname -- "$out")"
 if [[ ! -f "$out" ]]; then
-    echo "Building GUI root (no migration, no Setup state): $out" >&2
+    echo "Building userdata image (GUI root, no migration, no Setup state): $out" >&2
     python3 build/prepare-ios-root.py "${root_args[@]}" --output "$out"
 else
-    echo "GUI root ready: $out" >&2
+    echo "userdata image ready: $out" >&2
 fi
-echo "Output: $out" >&2
+if command -v sha256sum >/dev/null 2>&1; then
+    echo "sha256: $(sha256sum "$out" | cut -d' ' -f1)" >&2
+fi
+echo "Flash (erases the Android userdata partition): fastboot flash userdata $out" >&2
