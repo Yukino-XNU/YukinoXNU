@@ -241,7 +241,8 @@ def desktop_state(nodes, work):
     return list(nodes)
 
 
-def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host_uuid=None, rules=None):
+def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host_uuid=None,
+             rules=None, desktop=False):
     nodes = {}
     for role, prefix in [('OS', ''), ('SystemOS', '/private/preboot/Cryptexes/OS'),
                          ('AppOS', '/private/preboot/Cryptexes/App')]:
@@ -306,6 +307,8 @@ def assemble(mounts, boot_identity, gui=False, migration=False, build=None, host
     if gui:
         if not build:raise ValueError('GUI root needs an explicit firmware build')
         gui_restore(nodes,build,host_uuid,migration)
+        if desktop:
+            desktop_state(nodes,WORK/'desktop')
     if rules:
         apply_disables(nodes,rules,WORK/'disabled')
     for name in list(nodes):
@@ -332,9 +335,13 @@ def main():
     parser.add_argument('--plan-only', action='store_true', help='validate all source entries without creating the image')
     parser.add_argument('--gui', action='store_true', help='prepare restore-created GUI directories and CPU-renderer settings')
     parser.add_argument('--no-migration', action='store_true', help='omit same-build migration preferences from the GUI root')
+    parser.add_argument('--desktop', action='store_true', help='add the development Setup completion preferences (needs --gui)')
     parser.add_argument('--disabled', type=Path, help='device declaration of extra iOS userland disables')
     args = parser.parse_args()
+    if args.desktop and not args.gui:
+        parser.error('--desktop needs --gui')
     migration = args.gui and not args.no_migration
+    desktop = args.gui and args.desktop
     rules = load_disables(args.disabled) if args.disabled else None
     WORK.mkdir(parents=True, exist_ok=True)
     pin = json.loads((ROOT/'ipsw/source.json').read_text())
@@ -360,7 +367,8 @@ def main():
                     raise ValueError('APFS read-only mount failed: '+role)
                 points[role] = point
             boot_hashes = bootstrap_check(points)
-            items, data, aliases = assemble(points, boot_identity,args.gui,migration,pin['build'],host_uuid,rules=rules)
+            items, data, aliases = assemble(points, boot_identity,args.gui,migration,pin['build'],host_uuid,
+                                            rules=rules,desktop=desktop)
             provenance = {'firmware': pin, 'components': report['components'],
                           'local_boot_identity_sha384': boot_identity,
                           'cryptex_aliases': aliases, 'bootstrap_cdhashes': boot_hashes,
@@ -368,6 +376,7 @@ def main():
                           'gui_restore_state': args.gui,
                           'migration_state_prepared': migration,
                           'migration_platform_uuid': host_uuid if migration else None,
+                          'development_desktop_state': desktop,
                           'metadata_limits': ['hardlinks expanded', 'no extended attributes or file flags'],
                           'phone_storage_driver_ready': False, 'apple_launchd_started': False}
             plan = {'entries': len(items), 'data_bytes': data, **provenance}
@@ -378,7 +387,8 @@ def main():
                 command = ['python3', str(ROOT/'build/check-ios-root.py'), str(args.output),
                            '--report', str(args.output)+'.preflight.json']
                 subprocess.run(command+((['--gui'] if args.gui else [])+
-                                        (['--migration-ready'] if migration else [])), check=True)
+                                        (['--migration-ready'] if migration else [])+
+                                        (['--desktop'] if desktop else [])), check=True)
         finally:
             for point in reversed(mounted):
                 subprocess.run(['fusermount3', '-u', str(point)], check=True)
