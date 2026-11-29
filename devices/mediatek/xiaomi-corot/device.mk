@@ -30,18 +30,13 @@ ANDROID_TRAILER ?= inputs/xiaomi-corot/android-payload.gz
 # build/lk.mk derives the Android trailer offset from this (6 MiB with the
 # bundle, the historical 2 MiB without).
 XNU_BUNDLE := out/xiaomi-corot/xnu-ufs-root.bin
-# Full partition image: the packed result is padded to the real boot
-# partition size and carries its own AVB footer paired with the vbmeta
-# blob, so every AVB number the loader reads comes from this image
-# instead of the overwritten stock metadata.
+# Full partition image built on the factory boot_b base: the stock AVB
+# vbmeta and footer are preserved byte-for-byte (the loader verifies the
+# vbmeta against the OEM key and rejects any re-signed blob). Our boot
+# front overlays [0, front) and the Android trailer rides past the vbmeta
+# in the partition's spare space, where LK reads it back over UFS.
 BOOT_PARTITION_SIZE := 67108864
-# Self-sign the AVB chain with the AOSP avbtool: the vbmeta at the
-# captured offset carries a SHA256_RSA2048 signature and a hash
-# descriptor covering this image's own boot data. The unlocked loader
-# skips hash enforcement, but a structurally complete, signed vbmeta is
-# the closest match to what the stock metadata that used to boot always
-# provided. Test key - never trusted by any locked device.
-AVB_KEY := build/keys/xiaomi-corot-avb.pem
+BOOT_BASE ?= inputs/xiaomi-corot/boot_b.base.img
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 # Device boot policy; shared feature flags live in build/xnu.mk.

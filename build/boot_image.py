@@ -166,6 +166,58 @@ def empty_footer(image_data_size, vbmeta_offset, vbmeta_size):
     return bytes(footer)
 
 
+def avb_footer(image):
+    """Parse the AVB footer in the last 64 bytes of a partition image.
+
+    Returns (original_image_size, vbmeta_offset, vbmeta_size) exactly as the
+    stock footer encodes them (avb_footer.h, big-endian). This footer is the
+    authoritative description of where the OEM vbmeta lives, and it is the
+    one metadata blob the device loader will actually accept.
+    """
+    if len(image) < 64 or bytes(image[-64:-60]) != b"AVBf":
+        raise ValueError("base image carries no AVB footer")
+    data_size, vbmeta_offset, vbmeta_size = struct.unpack_from(">QQQ", image, len(image) - 64 + 12)
+    if not vbmeta_size or vbmeta_offset + vbmeta_size > len(image) - 64:
+        raise ValueError("base AVB footer describes an impossible vbmeta range")
+    return data_size, vbmeta_offset, vbmeta_size
+
+
+def overlay_on_base(base, front, trailer=None, trailer_offset=None):
+    """Overlay a packed boot front (and optional trailer) onto a factory
+    partition image, keeping its stock AVB vbmeta and footer byte-for-byte.
+
+    The loader verifies this partition's vbmeta against the OEM key, so a
+    re-signed blob (avbtool test key or an empty one) is rejected outright;
+    the only metadata that has ever booted is the stock one. Starting from
+    the factory image preserves it untouched. The Android trailer rides past
+    the vbmeta in the partition's spare space, where the loader never hashes
+    it but LK reads it back over UFS at the compiled-in offset.
+    """
+    image = bytearray(base)
+    data_size, vbmeta_offset, vbmeta_size = avb_footer(image)
+    if len(front) > vbmeta_offset:
+        raise ValueError("boot front collides with the stock vbmeta")
+    # Clear the signed data region so no partial stock kernel remains, then
+    # write the new boot header, kernel slot, ramdisk and DTB at the front.
+    image[:vbmeta_offset] = bytes(vbmeta_offset)
+    image[:len(front)] = front
+    if trailer:
+        if trailer_offset is None:
+            raise ValueError("a trailer needs an explicit offset")
+        end = trailer_offset + len(trailer)
+        vbmeta_end = vbmeta_offset + vbmeta_size
+        footer_start = len(image) - 64
+        if trailer_offset < len(front):
+            raise ValueError("trailer overlaps the boot front")
+        if not (end <= vbmeta_offset or trailer_offset >= vbmeta_end):
+            raise ValueError("trailer overlaps the stock vbmeta")
+        if end > footer_start:
+            raise ValueError("trailer reaches the stock AVB footer")
+        image[trailer_offset:end] = trailer
+    return bytes(image), {"image_data_size": data_size, "vbmeta_offset": vbmeta_offset,
+                          "vbmeta_size": vbmeta_size}
+
+
 def avbtool_resign(image, vbmeta_offset, trailer_offset, trailer_size, key_path,
                    partition_size, salt="00000000000000000000000000000000"):
     """Replace the empty vbmeta/footer pair with a self-signed AVB chain.

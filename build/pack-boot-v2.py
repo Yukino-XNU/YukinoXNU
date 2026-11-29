@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from boot_image import avbtool_resign, pack_v2
+from boot_image import avbtool_resign, overlay_on_base, pack_v2
 
 
 def main():
@@ -30,7 +30,12 @@ def main():
                              "empty blob there so the loader's AVB parse succeeds")
     parser.add_argument("--avb-key", type=Path,
                         help="self-sign the image with the AOSP avbtool using this RSA key; "
-                             "produces a real SHA256_RSA2048 vbmeta with a hash descriptor")
+                             "produces a real SHA256_RSA2048 vbmeta with a hash descriptor "
+                             "(rejected by the OEM-key-verifying loader; do not use)")
+    parser.add_argument("--base", type=Path,
+                        help="factory boot partition image to overlay onto; its stock AVB "
+                             "vbmeta and footer are preserved byte-for-byte, which is the only "
+                             "metadata the loader accepts")
     parser.add_argument("--compression", choices=("gzip", "none", "lz4"), default="gzip")
     parser.add_argument("--partition-size", type=int, help="captured device boot partition size in bytes")
     parser.add_argument("--output", type=Path, required=True)
@@ -38,7 +43,7 @@ def main():
     args = parser.parse_args()
     try:
         inputs = (args.header, args.kernel, args.vendor_boot, args.live_fdt, args.ramdisk,
-                  args.trailer, args.initramfs)
+                  args.trailer, args.initramfs, args.base)
         outputs = (args.output, args.report)
         if any(out.resolve() == source.resolve() for out in outputs if out for source in inputs if source):
             raise ValueError("output must not overwrite an input")
@@ -49,19 +54,37 @@ def main():
         live = args.live_fdt.read_bytes() if args.live_fdt else None
         trailer = args.trailer.read_bytes() if args.trailer else None
         initramfs = args.initramfs.read_bytes() if args.initramfs else None
-        image, source = pack_v2(**data, live_fdt=live,
-                                ramdisk=args.ramdisk.read_bytes() if args.ramdisk else None,
-                                compression=args.compression, partition_size=args.partition_size,
-                                trailer=trailer, initramfs=initramfs,
-                                trailer_offset=args.trailer_offset,
-                                vbmeta_offset=args.vbmeta_offset)
-        if args.avb_key:
-            if not (args.vbmeta_offset and args.partition_size):
-                parser.exit(1, "--avb-key needs --vbmeta-offset and --partition-size\n")
-            if not (args.trailer_offset and args.trailer_offset > args.vbmeta_offset):
-                parser.exit(1, "--avb-key needs a trailer offset past the vbmeta blob\n")
-            image = avbtool_resign(image, args.vbmeta_offset, args.trailer_offset,
-                                   len(trailer), args.avb_key, args.partition_size)
+        avb = None
+        avb_signature = False
+        if args.base:
+            # Preserve the factory AVB chain: overlay only our boot front and
+            # the Android trailer, leaving the stock vbmeta and footer as the
+            # loader reads them.
+            if args.avb_key:
+                parser.exit(1, "--base preserves the stock AVB metadata; drop --avb-key\n")
+            base = args.base.read_bytes()
+            if args.partition_size is not None and len(base) != args.partition_size:
+                raise ValueError("base image size differs from the captured partition size")
+            front, source = pack_v2(**data, live_fdt=live,
+                                    ramdisk=args.ramdisk.read_bytes() if args.ramdisk else None,
+                                    compression=args.compression)
+            image, avb = overlay_on_base(base, front, trailer=trailer,
+                                         trailer_offset=args.trailer_offset)
+        else:
+            image, source = pack_v2(**data, live_fdt=live,
+                                    ramdisk=args.ramdisk.read_bytes() if args.ramdisk else None,
+                                    compression=args.compression, partition_size=args.partition_size,
+                                    trailer=trailer, initramfs=initramfs,
+                                    trailer_offset=args.trailer_offset,
+                                    vbmeta_offset=args.vbmeta_offset)
+            if args.avb_key:
+                if not (args.vbmeta_offset and args.partition_size):
+                    parser.exit(1, "--avb-key needs --vbmeta-offset and --partition-size\n")
+                if not (args.trailer_offset and args.trailer_offset > args.vbmeta_offset):
+                    parser.exit(1, "--avb-key needs a trailer offset past the vbmeta blob\n")
+                image = avbtool_resign(image, args.vbmeta_offset, args.trailer_offset,
+                                       len(trailer), args.avb_key, args.partition_size)
+                avb_signature = True
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(image)
         report = {"header_version": 2, "size": len(image), "sha256": hashlib.sha256(image).hexdigest(),
@@ -77,7 +100,9 @@ def main():
                   "kernel_compression": args.compression,
                   "vbmeta_offset": args.vbmeta_offset,
                   "partition_size": args.partition_size,
-                  "avb_signature": bool(args.avb_key), "device_acceptance": "not tested"}
+                  "base_image": hashlib.sha256(args.base.read_bytes()).hexdigest() if args.base else None,
+                  "stock_avb": avb,
+                  "avb_signature": avb_signature, "device_acceptance": "not tested"}
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, indent=2) + "\n")
