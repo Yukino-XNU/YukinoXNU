@@ -17,7 +17,7 @@ CONTROLLER_MODULES += ufs
 # builds regardless of ANDROID_SUPPORT.
 DEVICE_SOURCES += devices/mediatek/xiaomi-corot/android/android_storage.c
 # This model chains the stock Android kernel from the Miuix menu.
-ANDROID_SUPPORT := true
+ANDROID_SUPPORT := false
 BOOT_HEADER ?= inputs/xiaomi-corot/boot_b.header
 VENDOR_BOOT ?= inputs/xiaomi-corot/vendor_boot_b.img
 LIVE_FDT ?= inputs/xiaomi-corot/live.dtb
@@ -39,6 +39,10 @@ BOOT_PARTITION_SIZE := 67108864
 BOOT_BASE ?= inputs/xiaomi-corot/boot_b.base.img
 DEVICE_DIAGNOSTICS := ramoops ramoops-watchdog ramoops-display
 XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
+# The menu's XNU entry is only usable with the native bring-up profile, so make
+# the default diagnostic build enable it. Other diagnostic variants fall back to
+# 0 because LK_XNU_BOOTSTRAP requires DIAGNOSTIC == XNU_BOOTSTRAP_DIAGNOSTIC.
+LK_XNU_BOOTSTRAP ?= $(if $(filter $(XNU_BOOTSTRAP_DIAGNOSTIC),$(DIAGNOSTIC)),1,0)
 # Device boot policy; shared feature flags live in build/xnu.mk.
 XNU_CPU_COUNT := 8
 # Full boot_b partition readback in the corot capture, not a generic SoC limit.
