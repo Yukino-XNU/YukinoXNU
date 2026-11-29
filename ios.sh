@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Build the pinned iOS userland (the HFSX root image) from the IPSW.
-# The pinned IPSW in ipsw/source.json is downloaded automatically when absent,
-# only the selected components are extracted, the pinned APFS/HFS tools are
-# built on first use, then the root image is assembled and verified.
-# Extra arguments are passed to build/prepare-ios-root.py (e.g. --gui,
-# --size-mib, --plan-only). Set IOS_JOBS to cap the tool build parallelism.
+# Build the pinned iOS userland from the IPSW. By default the result is the
+# fully usable desktop root: a GUI root is assembled and verified first, then
+# cloned with Setup completion so it boots straight to the desktop (boot it
+# with yukino-desktop=1). The pinned IPSW in ipsw/source.json is downloaded
+# automatically when absent, only the selected components are extracted, and
+# the pinned APFS/HFS tools are built on first use.
+#   ./ios.sh                 build the GUI base and the desktop root
+#   ./ios.sh --base-only     stop after the GUI base
+#   ./ios.sh --plan-only     validate every source entry, write no image
+#   ./ios.sh --size-mib N    request an N MiB base image
+# IOS_BASE_OUT / IOS_DESKTOP_OUT override the output paths; IOS_JOBS caps the
+# tool build parallelism. The device's XNU patches are applied by the kernel
+# build (devices/<...>/xnu), not here.
 entry=${BASH_SOURCE[0]}
 while [[ -L "$entry" ]]; do
     base=$(cd -P -- "$(dirname -- "$entry")" && pwd)
@@ -42,4 +49,45 @@ if [[ ! -x "build/tools/ios-root/bin/apfs-fuse" ]]; then
     echo "Building pinned iOS root tools" >&2
     python3 build/bootstrap-ios-tools.py --jobs "$jobs"
 fi
-exec python3 build/prepare-ios-root.py "$@"
+base_out=${IOS_BASE_OUT:-out/ios-root/ios-20H392.hfs}
+desktop_out=${IOS_DESKTOP_OUT:-out/ios-root/ios-20H392-desktop.hfs}
+plan_only=0
+base_only=0
+size_args=()
+while (( $# )); do
+    case $1 in
+        --plan-only) plan_only=1; shift ;;
+        --base-only) base_only=1; shift ;;
+        --size-mib)
+            [[ $# -ge 2 ]] || { echo 'ios.sh: --size-mib needs a value' >&2; exit 2; }
+            size_args=(--size-mib "$2"); shift 2 ;;
+        -h|--help) sed -n '3,15s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        *) echo "ios.sh: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+if (( plan_only )); then
+    exec python3 build/prepare-ios-root.py --gui --plan-only "${size_args[@]+"${size_args[@]}"}"
+fi
+mkdir -p -- "$(dirname -- "$base_out")"
+base_args=(--gui --output "$base_out")
+if (( ${#size_args[@]} )); then
+    base_args+=("${size_args[@]}")
+fi
+if [[ ! -f "$base_out" ]]; then
+    echo "Building GUI root base: $base_out" >&2
+    python3 build/prepare-ios-root.py "${base_args[@]}"
+else
+    echo "GUI root base ready: $base_out" >&2
+fi
+if (( base_only )); then
+    echo "Output: $base_out" >&2
+    exit 0
+fi
+if [[ -f "$desktop_out" ]]; then
+    echo "Desktop root ready: $desktop_out" >&2
+    echo "Output (boot with yukino-desktop=1): $desktop_out" >&2
+    exit 0
+fi
+echo "Building fully usable desktop root: $desktop_out" >&2
+python3 build/prepare-ios-desktop.py --base "$base_out" --output "$desktop_out"
+echo "Output (fully usable, boot with yukino-desktop=1): $desktop_out" >&2
