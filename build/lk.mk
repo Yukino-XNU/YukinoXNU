@@ -163,10 +163,6 @@ endif
 ifneq ($(strip $(XNU_UFS_ROOT_PARTITION)),)
 TARGET_FLAGS += -DLK_XNU_ROOT_PARTITION='"$(XNU_UFS_ROOT_PARTITION)"'
 endif
-# The compiled-in flash trailer offset must match what pack-boot-v2 writes.
-ifneq ($(strip $(ANDROID_TRAILER_OFFSET)),)
-TARGET_FLAGS += -DLK_ANDROID_FLASH_PAYLOAD_OFFSET=$(ANDROID_TRAILER_OFFSET)ULL
-endif
 ifneq ($(strip $(DISPLAY_DPI)),)
 TARGET_FLAGS += -DLK_DISPLAY_DPI=$(DISPLAY_DPI)
 endif
@@ -187,6 +183,12 @@ ifeq ($(strip $(XNU_BUNDLE)),)
 ANDROID_TRAILER_OFFSET ?= 2097152
 else
 ANDROID_TRAILER_OFFSET ?= 27262976
+endif
+# The compiled-in flash trailer offset must match what pack-boot-v2 writes.
+# This must come after the default above: TARGET_FLAGS is expanded into CFLAGS
+# late, but the conditional itself is evaluated here.
+ifneq ($(strip $(ANDROID_TRAILER_OFFSET)),)
+TARGET_FLAGS += -DLK_ANDROID_FLASH_PAYLOAD_OFFSET=$(ANDROID_TRAILER_OFFSET)ULL
 endif
 # The corot loader caps the ramdisk it will map, so both the stock initrd (init_boot
 # + vendor_boot ramdisks, 44.6 MiB) and the Android Image ride in the trailer
