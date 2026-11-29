@@ -45,6 +45,10 @@ XNU_BOOTSTRAP_DIAGNOSTIC := ramoops-display
 LK_XNU_BOOTSTRAP ?= $(if $(filter $(XNU_BOOTSTRAP_DIAGNOSTIC),$(DIAGNOSTIC)),1,0)
 # Device boot policy; shared feature flags live in build/xnu.mk.
 XNU_CPU_COUNT := 8
+# The iOS userland is a development desktop: the ADT must publish the
+# development serial/MAC/production status, otherwise MobileGestalt waits on
+# absent Apple radios and boot stalls at the white logo.
+XNU_DESKTOP ?= 1
 # Full boot_b partition readback in the corot capture, not a generic SoC limit.
 BOOT_PARTITION_SIZE := 67108864
 
