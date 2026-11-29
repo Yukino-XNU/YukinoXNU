@@ -12,7 +12,9 @@ set -euo pipefail
 #   ./ios.sh                 build out/ios-root/userdata.img (flash to userdata)
 #   ./ios.sh --plan-only     validate every source entry, write no image
 #   ./ios.sh --size-mib N    request an N MiB image
-# IOS_OUT overrides the output path; IOS_JOBS caps the tool build parallelism.
+#   ./ios.sh --device DIR    read DIR/ios-root.conf for extra disables
+# IOS_OUT / IOS_DEVICE override the output path and device dir; IOS_JOBS caps
+# the tool build parallelism.
 # The device's XNU patches are applied by the kernel build (devices/<...>/xnu),
 # not here.
 entry=${BASH_SOURCE[0]}
@@ -52,6 +54,7 @@ if [[ ! -x "build/tools/ios-root/bin/apfs-fuse" ]]; then
     python3 build/bootstrap-ios-tools.py --jobs "$jobs"
 fi
 out=${IOS_OUT:-out/ios-root/userdata.img}
+device=${IOS_DEVICE:-devices/mediatek/xiaomi-corot}
 plan_only=0
 size_args=()
 while (( $# )); do
@@ -60,11 +63,18 @@ while (( $# )); do
         --size-mib)
             [[ $# -ge 2 ]] || { echo 'ios.sh: --size-mib needs a value' >&2; exit 2; }
             size_args=(--size-mib "$2"); shift 2 ;;
+        --device)
+            [[ $# -ge 2 ]] || { echo 'ios.sh: --device needs a directory' >&2; exit 2; }
+            device=$2; shift 2 ;;
         -h|--help) sed -n '/^# Build the pinned/,/^# not here\./s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) echo "ios.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 root_args=(--gui --no-migration)
+if [[ -f "$device/ios-root.conf" ]]; then
+    echo "Applying device disables: $device/ios-root.conf" >&2
+    root_args+=(--disabled "$device/ios-root.conf")
+fi
 if (( ${#size_args[@]} )); then
     root_args+=("${size_args[@]}")
 fi
